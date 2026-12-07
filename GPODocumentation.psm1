@@ -825,6 +825,8 @@ function Export-GPOReportSet {
         Output of Get-GPOInventory.
     .PARAMETER ReportPath
         Folder that receives <name>.html and <name>.xml.
+    .PARAMETER SkipHtml
+        Write only the XML report (the settings are read from it); the native HTML report per GPO is skipped.
     .OUTPUTS
         System.Management.Automation.PSCustomObject
     #>
@@ -838,7 +840,8 @@ function Export-GPOReportSet {
         [string]$ReportPath,
 
         [string]$Domain,
-        [string]$Server
+        [string]$Server,
+        [switch]$SkipHtml
     )
 
     $common = @{}
@@ -860,13 +863,13 @@ function Export-GPOReportSet {
             $xmlText = Get-GPOReport -Guid $gpo.Id -ReportType Xml @common -ErrorAction Stop
             # The XML declares UTF-16, so the file is written as UTF-16 to stay loadable.
             [System.IO.File]::WriteAllText($xmlFile, $xmlText, [System.Text.Encoding]::Unicode)
-            Get-GPOReport -Guid $gpo.Id -ReportType Html -Path $htmlFile @common -ErrorAction Stop
+            if (-not $SkipHtml) { Get-GPOReport -Guid $gpo.Id -ReportType Html -Path $htmlFile @common -ErrorAction Stop }
 
             $parsed = ConvertFrom-GPOReportXml -XmlText $xmlText
             [pscustomobject]@{
                 GpoId              = $gpo.Id
                 BaseName           = $baseName
-                HtmlFile           = "$baseName.html"
+                HtmlFile           = $(if ($SkipHtml) { $null } else { "$baseName.html" })
                 XmlFile            = "$baseName.xml"
                 Hash               = $parsed.Hash
                 ComputerEnabled    = $parsed.ComputerEnabled
@@ -2036,8 +2039,12 @@ function Compare-GPOSnapshot {
                 -Detail ('{0} -> {1}' -f $old.WmiFilter, $g.WmiFilter) -Date $Date
         }
         if ($old.Hash -and $g.Hash -and $old.Hash -ne $g.Hash) {
-            New-GPOChange -Type SettingsChanged -GpoId $g.Id -GpoName $g.DisplayName `
-                -Detail ('Version (Computer/User) {0} -> {1}' -f $old.VersionAD, $g.VersionAD) -Date $Date
+            $detail = if ($old.VersionAD -eq $g.VersionAD) {
+                'Report content changed, GPO version unchanged ({0}); e.g. after a tool update' -f $g.VersionAD
+            } else {
+                'Version (Computer/User) {0} -> {1}' -f $old.VersionAD, $g.VersionAD
+            }
+            New-GPOChange -Type SettingsChanged -GpoId $g.Id -GpoName $g.DisplayName -Detail $detail -Date $Date
         }
     }
     foreach ($g in $Previous.Gpos) {
@@ -2519,6 +2526,7 @@ function New-GPOIndexPage {
         [object[]]$Conflict = @(),
 
         [string]$CustomerName,
+        [switch]$NoNativeReport,
         [int]$MaxChangeRows = 200
     )
 
@@ -2543,7 +2551,7 @@ function New-GPOIndexPage {
             '<span><b>{2}</b>deaktiviert</span><span><b>{3}</b>mit Hinweisen</span>' +
             '<span><b>{4}</b>Container mit Links</span></div>') -f
         $Inventory.Count, $unlinked, $disabled, $withFindings, @($Container | Where-Object { $_.Links.Count }).Count))
-    [void]$sb.AppendLine('<p><a href="AllGPOs.html">Nativer Gesamtreport (alle GPOs)</a> | ' +
+    [void]$sb.AppendLine('<p>' + $(if ($NoNativeReport) { '' } else { '<a href="AllGPOs.html">Nativer Gesamtreport (alle GPOs)</a> | ' }) +
         '<a href="Inventory.csv">Inventory.csv</a> | <a href="Links.csv">Links.csv</a> | ' +
         '<a href="Settings.csv">Settings.csv</a> | <a href="Findings.csv">Findings.csv</a> | ' +
         '<a href="Conflicts.csv">Conflicts.csv</a> | <a href="Summary.json">Summary.json</a> | ' +
@@ -4244,6 +4252,10 @@ function New-GPODocumentation {
         Do not read the registry values (registry.pol in SYSVOL: key, value name, type, data) of the GPOs. Without
         this switch they are documented in the category "Registry-Werte" and in RegistryValues.csv, so a setting
         can be looked up (for example at https://gpsearch.azurewebsites.net/).
+    .PARAMETER SkipHtmlReports
+        Do not write the native HTML reports (AllGPOs.html and Reports\*.html). The XML report per GPO is still
+        exported because all settings are read from it. This saves the most expensive part of the run in large
+        forests; the GPO pages then have no link to the native report.
     .PARAMETER ThrottleLimit
         Maximum number of parallel workers for reading the registry values (1-64, default 8). Parallel processing
         is only used on PowerShell 7+ and with at least 20 GPOs; Windows PowerShell 5.1 reads sequentially.
@@ -4293,6 +4305,7 @@ function New-GPODocumentation {
         [switch]$RequireComment,
         [switch]$SkipSysvolScan,
         [switch]$SkipRegistryPol,
+        [switch]$SkipHtmlReports,
 
         [ValidateRange(1, 64)]
         [int]$ThrottleLimit = 8,
@@ -4351,6 +4364,7 @@ function New-GPODocumentation {
         SkipSysvolScan = $SkipSysvolScan
         SkipRegistryPol = $SkipRegistryPol
         ThrottleLimit   = $ThrottleLimit
+        SkipHtmlReports = $SkipHtmlReports
         KeepRuns       = $KeepRuns
         Forest         = $target.Forest
         NetBiosName    = $target.NetBiosName
@@ -4396,6 +4410,7 @@ function Invoke-GPODocumentationCore {
         [string]$Forest,
         [string]$NetBiosName,
         [ValidateRange(1, 64)][int]$ThrottleLimit = 8,
+        [switch]$SkipHtmlReports,
         [System.Collections.Specialized.OrderedDictionary]$RunInfo
     )
 
@@ -4444,13 +4459,13 @@ function Invoke-GPODocumentationCore {
     & $step 2 'Reading links of domain, OUs and sites' ('{0} containers, {1} links' -f $containers.Count, @($containers | ForEach-Object { $_.Links }).Count)
 
     Write-Verbose 'Exporting native GPO reports'
-    Get-GPOReport -All -ReportType Html -Path (Join-Path $runPath 'AllGPOs.html') @common
+    if (-not $SkipHtmlReports) { Get-GPOReport -All -ReportType Html -Path (Join-Path $runPath 'AllGPOs.html') @common }
     $reportInfoById = @{}
-    foreach ($info in (Export-GPOReportSet -Inventory $inventory -ReportPath $reportPath @common)) {
+    foreach ($info in (Export-GPOReportSet -Inventory $inventory -ReportPath $reportPath -SkipHtml:$SkipHtmlReports @common)) {
         $reportInfoById[$info.GpoId] = $info
     }
     $reportFailures = @($reportInfoById.Values | Where-Object { $_.Error }).Count
-    & $step 3 'Exporting native GPO reports' ('{0} reports, {1} failed' -f $reportInfoById.Count, $reportFailures)
+    & $step 3 'Exporting native GPO reports' ('{0} reports{1}, {2} failed' -f $reportInfoById.Count, $(if ($SkipHtmlReports) { ' (XML only)' } else { '' }), $reportFailures)
 
     $backupById = @{}
     if (-not $SkipBackup) {
@@ -4553,7 +4568,7 @@ function Invoke-GPODocumentationCore {
     Write-Utf8File -Path $indexPath -Content (New-GPOIndexPage -DomainName $domainName -Inventory $inventory `
             -Container $containers -EffectiveOrder $effective -ChangeLog $changeLog -PageById $pageById `
             -FindingCountById $findingCountById -Finding $allFindings.ToArray() -BackupRelativePath $backupRelative -RunInfo $RunInfo `
-            -Conflict $conflicts -CustomerName $CustomerName)
+            -Conflict $conflicts -CustomerName $CustomerName -NoNativeReport:$SkipHtmlReports)
     Write-CsvFile -Path (Join-Path $runPath 'Findings.csv') -InputObject @(
         $allFindings | Select-Object GpoId, GpoName, Code,
         @{ Name = 'Finding'; Expression = { [System.Net.WebUtility]::HtmlDecode($_.Text) } }

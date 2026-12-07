@@ -185,7 +185,7 @@ forests is that the reports and the backup dominate.
 
 | Step | What happens | Cost driver | Switch |
 | --- | --- | --- | --- |
-| 3 Native reports | `Get-GPOReport -All` as HTML plus XML and HTML per GPO | (2 x GPOs) + 1 server-side report runs, usually the **most expensive** step | none (basis of all settings) |
+| 3 Native reports | `Get-GPOReport -All` as HTML plus XML and HTML per GPO | (2 x GPOs) + 1 server-side report runs, usually the **most expensive** step | `-SkipHtmlReports` (keeps the XML, which is the basis of all settings) |
 | 4 Backup | `Backup-GPO -All` copies every GPO incl. SYSVOL content | GPO size and number, disk and SMB I/O | `-SkipBackup` |
 | 6 SYSVOL scan | recursive search for `cpassword` in the SYSVOL folder of every GPO | many small files over SMB, slow over WAN/VPN | `-SkipSysvolScan` |
 | 6 Registry values | reads `registry.pol` of every GPO | 1-2 files per GPO, parallel on PowerShell 7 (`-ThrottleLimit`) | `-SkipRegistryPol` |
@@ -195,9 +195,11 @@ forests is that the reports and the backup dominate.
 
 **Recommended order**
 
-1. **First run, documentation only:** `New-GPODocumentation -OutputPath D:\GPO-Dokumentation -SkipBackup -SkipSysvolScan`.
+1. **First run, documentation only:** `New-GPODocumentation -OutputPath D:\GPO-Dokumentation -SkipBackup -SkipSysvolScan -SkipHtmlReports`.
    This gives index, GPO pages, links, link order, settings, registry values, findings, conflicts and the change
-   baseline without the two slowest optional steps. The GPO pages then show "Backup vorhanden: Nein".
+   baseline without the slowest optional steps (backup, SYSVOL scan, native HTML reports; in a lab run the native
+   reports took about 87 % of the time). The GPO pages then show "Backup vorhanden: Nein" and have no link to the
+   native report.
 2. **Then the complete run** (without the skip switches) when time is not an issue, for example at night or weekly:
    it adds the backup (needed for revision-proof rollback) and the `cpassword` security check.
 3. Run the tool on a domain controller or a server in the same site as the DC (or pass a close DC with `-Server`) and
@@ -360,6 +362,37 @@ Invoke-Pester -Path .\GPODocumentation.Tests.ps1, .\GPODocumentation.Contract.Te
   against the real cmdlet (or the documented parameter list when RSAT is not installed). End-to-end tests run the
   whole documentation, both comparisons and `Get-EmptyGPO` against mocks that keep the real parameter sets and
   fail on any warning. No RSAT and no domain are needed.
+
+## Command reference
+
+Main commands (all have comment-based help: `Get-Help <command> -Full`):
+
+| Command | Purpose |
+| --- | --- |
+| `New-GPODocumentation` | Documents a domain: index, GPO pages, CSV files, backup, change log |
+| `Compare-GPODocumentation` | Compares two documentation runs (what changed?) |
+| `Compare-GPO` | Compares two GPOs of a domain |
+| `Compare-GPOReportFile` | Compares two GPOs offline from report XML files or backup folders |
+| `Compare-GroupPolicySettings` | Compares the applied GPOs of two member servers |
+| `Get-EmptyGPO` | Finds GPOs without settings (linked ones without effect) |
+| `Get-GPOSettingConflict` | Settings configured differently in GPOs of the same container |
+| `Get-GPOCpassword` | SYSVOL scan for GPP `cpassword` (MS14-025) |
+| `Get-GPORegistryPolicy` | Reads a `registry.pol` file (key, value name, type, data) |
+| `Test-GPODocumentationIntegrity`, `Write-GPORunManifest` | Verify or write the SHA-256 manifest of a run |
+| `Remove-GPOOldRun` | Deletes old runs, keeps the newest n |
+| `Show-GPODocumentationSummary`, `Show-GPORunComparison`, `Show-GPOSettingComparison` | Console summaries of existing results |
+| `Resolve-GPOTarget`, `Invoke-AsCredential` | Target domain detection and alternate network credentials |
+
+Building blocks (exported for reuse and for the tests): `Get-GPOInventory`, `Get-GPOContainerInventory`,
+`Get-GPOSiteContainerInventory`, `ConvertFrom-GPLink`, `ConvertFrom-GPOReportXml`, `Export-GPOReportSet`, `Backup-GPOSet`,
+`ConvertTo-GPOLinkRow`, `Get-GPOEffectiveOrder`, `Get-GPOFinding`, `Get-GPOSettingRow`, `Compare-GPOSettingRow`,
+`Get-GPORegistrySettingRow`, `Get-GPOReportRegistryRow`, `Get-GPORegistryRowBatch`, `Get-AppliedGroupPolicies`,
+`Get-GroupPolicySettings`, `New-GPOSnapshot`, `Compare-GPOSnapshot`, `Save-GPOSnapshot`, `Get-LatestGPOSnapshot`,
+`Import-GPOMetadata`, `Update-GPOMetadataFile`, `Add-GPOChangeLog`, `Get-GPOChangeLog`, `Import-GPORun`,
+`Compare-GPORunData`, `New-GPODocumentPage`, `New-GPOIndexPage`, `New-GPOComparePage`, `New-GPORunComparePage`,
+`ConvertTo-SafeFileName`, `Write-Utf8File`.
+
+The release history is in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

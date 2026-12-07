@@ -510,6 +510,20 @@ Describe 'End to end with contract-enforcing mocks' {
         { New-GPODocumentation -OutputPath $out -Domain 'f.local' -Quiet -KeepRuns 1 } | Should -Throw '*KeepRuns must be 0*'
     }
 
+    It 'can skip the native HTML reports and still reads all settings from the XML' {
+        $out = Join-Path $TestDrive 'docs-xmlonly'
+        $result = New-GPODocumentation -OutputPath $out -Domain 'f.local' -Quiet -SkipHtmlReports -SkipSysvolScan
+        Should -Invoke -ModuleName GPODocumentation Get-GPOReport -Times 0 -Exactly -ParameterFilter { $ReportType -eq 'Html' }
+        Test-Path -LiteralPath (Join-Path $result.RunPath 'AllGPOs.html') | Should -BeFalse
+        @(Get-ChildItem -Path (Join-Path $result.RunPath 'Reports') -Filter *.html).Count | Should -Be 0
+        @(Get-ChildItem -Path (Join-Path $result.RunPath 'Reports') -Filter *.xml).Count | Should -Be @($global:GpoDocFake.Gpos).Count
+        $index = Get-Content -LiteralPath (Join-Path $result.RunPath 'index.html') -Raw
+        $index | Should -Not -Match 'AllGPOs\.html'
+        $page = Get-ChildItem -Path (Join-Path $result.RunPath 'GPOs') -Filter 'Baseline*.html' | Select-Object -First 1
+        (Get-Content -LiteralPath $page.FullName -Raw) | Should -Not -Match 'Nativer GPO-Report'
+        @(Import-Csv -LiteralPath (Join-Path $result.RunPath 'Settings.csv') -Delimiter ';').Count | Should -BeGreaterThan 0
+    }
+
     It 'keeps only the newest runs with -KeepRuns' {
         $out = Join-Path $TestDrive 'docs-keep'
         foreach ($i in 1..3) {

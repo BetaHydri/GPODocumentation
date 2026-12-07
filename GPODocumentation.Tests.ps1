@@ -266,6 +266,23 @@ Describe 'Compare-GPOSnapshot' {
         $types | Should -Contain 'InheritanceChanged'
     }
 
+    It 'explains a changed report with an unchanged GPO version instead of showing identical versions' {
+        $new = [pscustomobject]@{
+            Gpos   = @([pscustomobject]@{ Id = 'g1'; DisplayName = 'A'; Status = 'AllSettingsEnabled'; WmiFilter = $null; VersionAD = '1/1'; Hash = 'h2' })
+            Links  = $script:Old.Links
+            Blocks = $script:Old.Blocks
+        }
+        $change = @(Compare-GPOSnapshot -Previous $script:Old -Current $new)
+        $change.Count | Should -Be 1
+        $change[0].Detail | Should -Match 'GPO version unchanged \(1/1\)'
+        $versionChange = [pscustomobject]@{
+            Gpos   = @([pscustomobject]@{ Id = 'g1'; DisplayName = 'A'; Status = 'AllSettingsEnabled'; WmiFilter = $null; VersionAD = '2/1'; Hash = 'h2' })
+            Links  = $script:Old.Links
+            Blocks = $script:Old.Blocks
+        }
+        @(Compare-GPOSnapshot -Previous $script:Old -Current $versionChange)[0].Detail | Should -Be 'Version (Computer/User) 1/1 -> 2/1'
+    }
+
     It 'detects added and removed GPOs' {
         $new = [pscustomobject]@{
             Gpos   = @([pscustomobject]@{ Id = 'g2'; DisplayName = 'B'; Status = 'AllSettingsEnabled'; WmiFilter = $null; VersionAD = '1/1'; Hash = 'h' })

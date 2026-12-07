@@ -189,7 +189,7 @@ in großen Forests dominieren typischerweise Reports und Backup.
 
 | Schritt | Was passiert | Kostentreiber | Schalter |
 | --- | --- | --- | --- |
-| 3 Native Reports | `Get-GPOReport -All` als HTML plus XML und HTML je GPO | (2 x GPOs) + 1 serverseitige Report-Läufe, meist der **teuerste** Schritt | keiner (Basis aller Einstellungen) |
+| 3 Native Reports | `Get-GPOReport -All` als HTML plus XML und HTML je GPO | (2 x GPOs) + 1 serverseitige Report-Läufe, meist der **teuerste** Schritt | `-SkipHtmlReports` (behält das XML, die Basis aller Einstellungen) |
 | 4 Backup | `Backup-GPO -All` kopiert jede GPO inkl. SYSVOL-Inhalt | Größe und Anzahl der GPOs, Platten- und SMB-I/O | `-SkipBackup` |
 | 6 SYSVOL-Scan | rekursive Suche nach `cpassword` im SYSVOL-Ordner jeder GPO | viele kleine Dateien über SMB, langsam über WAN/VPN | `-SkipSysvolScan` |
 | 6 Registry-Werte | liest `registry.pol` jeder GPO | 1-2 Dateien je GPO, parallel unter PowerShell 7 (`-ThrottleLimit`) | `-SkipRegistryPol` |
@@ -199,10 +199,11 @@ in großen Forests dominieren typischerweise Reports und Backup.
 
 **Empfohlene Reihenfolge**
 
-1. **Erster Lauf, nur dokumentieren:** `New-GPODocumentation -OutputPath D:\GPO-Dokumentation -SkipBackup -SkipSysvolScan`.
+1. **Erster Lauf, nur dokumentieren:** `New-GPODocumentation -OutputPath D:\GPO-Dokumentation -SkipBackup -SkipSysvolScan -SkipHtmlReports`.
    Das liefert Index, GPO-Seiten, Verknüpfungen, Link-Order, Einstellungen, Registry-Werte, Findings, Konflikte und
-   die Basis für den Change Log, ohne die beiden langsamsten optionalen Schritte. Die GPO-Seiten zeigen dann
-   „Backup vorhanden: Nein“.
+   die Basis für den Change Log, ohne die langsamsten optionalen Schritte (Backup, SYSVOL-Scan, native HTML-Reports;
+   in einem Lab-Lauf entfielen etwa 87 % der Zeit auf die nativen Reports). Die GPO-Seiten zeigen dann „Backup
+   vorhanden: Nein“ und enthalten keinen Link zum nativen Report.
 2. **Danach der vollständige Lauf** (ohne Skip-Schalter), wenn Zeit keine Rolle spielt, z. B. nachts oder
    wöchentlich: Er ergänzt das Backup (für revisionssicheres Rollback nötig) und die `cpassword`-Sicherheitsprüfung.
 3. Das Tool auf einem Domänencontroller oder einem Server in derselben Site wie der DC ausführen (oder mit `-Server`
@@ -360,6 +361,37 @@ Invoke-Pester -Path .\GPODocumentation.Tests.ps1, .\GPODocumentation.Contract.Te
   gesplatteten Parameter mit dem echten Cmdlet ab (oder mit der dokumentierten Parameterliste, wenn RSAT fehlt).
   End-to-End-Tests lassen die komplette Dokumentation, beide Vergleiche und `Get-EmptyGPO` gegen Mocks laufen, die die
   echten Parametersätze behalten und bei jeder Warnung fehlschlagen. Weder RSAT noch eine Domäne sind nötig.
+
+## Befehlsübersicht
+
+Hauptbefehle (alle mit Hilfe im Quelltext: `Get-Help <Befehl> -Full`):
+
+| Befehl | Zweck |
+| --- | --- |
+| `New-GPODocumentation` | Dokumentiert eine Domäne: Index, GPO-Seiten, CSV-Dateien, Backup, Change Log |
+| `Compare-GPODocumentation` | Vergleicht zwei Dokumentationsläufe (was hat sich geändert?) |
+| `Compare-GPO` | Vergleicht zwei GPOs einer Domäne |
+| `Compare-GPOReportFile` | Vergleicht zwei GPOs offline aus Report-XML-Dateien oder Backup-Ordnern |
+| `Compare-GroupPolicySettings` | Vergleicht die angewendeten GPOs zweier Member-Server |
+| `Get-EmptyGPO` | Findet GPOs ohne Einstellungen (verknüpfte ohne Wirkung) |
+| `Get-GPOSettingConflict` | Einstellungen, die in GPOs desselben Containers unterschiedlich gesetzt sind |
+| `Get-GPOCpassword` | SYSVOL-Scan auf GPP-`cpassword` (MS14-025) |
+| `Get-GPORegistryPolicy` | Liest eine `registry.pol` (Schlüssel, Wertname, Typ, Daten) |
+| `Test-GPODocumentationIntegrity`, `Write-GPORunManifest` | SHA-256-Manifest eines Laufs prüfen bzw. schreiben |
+| `Remove-GPOOldRun` | Löscht alte Läufe, behält die neuesten n |
+| `Show-GPODocumentationSummary`, `Show-GPORunComparison`, `Show-GPOSettingComparison` | Konsolenübersichten vorhandener Ergebnisse |
+| `Resolve-GPOTarget`, `Invoke-AsCredential` | Ermittlung der Zieldomäne und alternative Netzwerk-Anmeldedaten |
+
+Bausteine (zur Wiederverwendung und für die Tests exportiert): `Get-GPOInventory`, `Get-GPOContainerInventory`,
+`Get-GPOSiteContainerInventory`, `ConvertFrom-GPLink`, `ConvertFrom-GPOReportXml`, `Export-GPOReportSet`, `Backup-GPOSet`,
+`ConvertTo-GPOLinkRow`, `Get-GPOEffectiveOrder`, `Get-GPOFinding`, `Get-GPOSettingRow`, `Compare-GPOSettingRow`,
+`Get-GPORegistrySettingRow`, `Get-GPOReportRegistryRow`, `Get-GPORegistryRowBatch`, `Get-AppliedGroupPolicies`,
+`Get-GroupPolicySettings`, `New-GPOSnapshot`, `Compare-GPOSnapshot`, `Save-GPOSnapshot`, `Get-LatestGPOSnapshot`,
+`Import-GPOMetadata`, `Update-GPOMetadataFile`, `Add-GPOChangeLog`, `Get-GPOChangeLog`, `Import-GPORun`,
+`Compare-GPORunData`, `New-GPODocumentPage`, `New-GPOIndexPage`, `New-GPOComparePage`, `New-GPORunComparePage`,
+`ConvertTo-SafeFileName`, `Write-Utf8File`.
+
+Die Versionshistorie steht in [CHANGELOG.md](CHANGELOG.md).
 
 ## Lizenz
 

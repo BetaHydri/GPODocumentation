@@ -1,0 +1,105 @@
+# Changelog
+
+All notable changes to GPODocumentation are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.7.0] - 2026-12-07
+
+### Added
+
+- `New-GPODocumentation -SkipHtmlReports` skips the native HTML reports (`AllGPOs.html`, `Reports\*.html`), the most
+  expensive step in large forests. The XML report per GPO is still exported, all settings are read from it.
+
+### Changed
+
+- A `SettingsChanged` entry in the change log whose GPO version did not change now says so
+  ("Report content changed, GPO version unchanged") instead of showing identical version numbers.
+
+## [1.6.0] - 2026-12-07
+
+### Added
+
+- `Compare-GPOReportFile` compares two GPOs offline from report XML files or GPO backup folders (Microsoft baselines,
+  old backups); registry values of backup folders are included.
+- Per-step timings: the console shows the seconds of every step, `Summary.json` contains `Timings` and
+  `DurationSeconds`, the result object has `DurationSeconds`.
+- Performance section in the README: which steps cost the most time and the recommended order of runs.
+- README section for the manually maintained fields in `GPOMetadata.csv`.
+- Registry values are read in parallel on PowerShell 7 (`-ThrottleLimit`, from 20 GPOs on, also with `-Credential`).
+
+### Changed
+
+- The change log column "Erfasst von" is now "Erstellt von".
+- The result object of `New-GPODocumentation` has plain-text findings (`GpoName`, `Code`, `Finding`) and a compact
+  default display; `Format-List *` shows all properties.
+- Long `REG_BINARY` values show the first 32 bytes and the size.
+
+## [1.5.0] - 2026-12-07
+
+### Added
+
+- Registry values (key, value name, type, data) from `registry.pol` in SYSVOL: category "Registry-Werte" on the GPO
+  page, `RegistryValues.csv`, part of comparisons and conflict detection, `-SkipRegistryPol`, `Get-GPORegistryPolicy`.
+  The result can be looked up in tools such as <https://gpsearch.azurewebsites.net/>.
+
+### Changed
+
+- Group Policy Preferences items get one named row each with readable key/value lines (for example "Folder: Install")
+  instead of one flat string; technical noise is dropped and actions and flags are translated.
+
+## [1.4.0] - 2026-12-07
+
+### Added
+
+- Security findings: `NoAuthenticatedUsersRead` (MS16-072), `NonAdminEdit`, `UnknownTrustee`, `CpasswordFound`
+  (SYSVOL scan for GPP `cpassword`, MS14-025), `DanglingLink`, `Stale` (`-StaleAfterDays`), `NoComment`
+  (`-RequireComment`).
+- Setting conflicts between effective GPOs (`Conflicts.csv`, `Get-GPOSettingConflict`).
+- GPMC comment and the comment of individual settings are read and shown.
+- `Summary.json`, `Manifest.sha256` and `Test-GPODocumentationIntegrity`, `Remove-GPOOldRun` / `-KeepRuns`,
+  `-FailOnFinding`, `-CustomerName`, a filter box in the index.
+
+## [1.3.0] - 2026-12-07
+
+### Added
+
+- Plain ASCII console output with colors for Windows PowerShell 5.1 and PowerShell 7, `Show-*` commands, `-Quiet`,
+  `NO_COLOR` support.
+
+## [1.2.2] - 2026-12-07
+
+### Fixed
+
+- `Get-GPPermission` needs `-DomainName` instead of `-Domain`.
+
+### Added
+
+- Input validation for names, paths and credentials; contract and end-to-end tests with signature-enforcing mocks.
+
+## [1.2.1] - 2026-12-07
+
+### Fixed
+
+- `Get-AppliedGroupPolicies` used the non-existent `-Domain` parameter of `Get-GPResultantSetOfPolicy`.
+
+## [1.2.0] - 2026-12-07
+
+### Added
+
+- `Get-EmptyGPO` and the `EmptyLinked` finding for linked GPOs without any setting; `Findings.csv`.
+
+## [1.1.0] - 2026-12-07
+
+### Added
+
+- `Compare-GPODocumentation` compares two documentation runs; German README.
+
+## [1.0.0] - 2026-12-07
+
+### Added
+
+- Initial release: GPO documentation following the documentation template (inventory, links, link order, effective
+  precedence, settings per category, change log between runs, backup), GPO comparison and server comparison,
+  documentation of other forests with a dedicated credential.
