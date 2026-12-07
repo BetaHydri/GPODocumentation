@@ -180,6 +180,38 @@ Voraussetzungen:
 - Nur Windows (RSAT). Für einen *lokalen* Dateipfad kann sich das Modul nicht als anderes Konto anmelden; als
   `-OutputPath` eine Freigabe verwenden, auf die der aktuelle Benutzer schreiben darf.
 
+## Performance: Was kostet Zeit, und was zuerst ausführen
+
+Jeder Lauf gibt die Dauer jedes Schritts auf der Konsole aus (`[3/7] ... (12.4 s)`), und `Summary.json` enthält
+`Timings` (Sekunden je Schritt) und `DurationSeconds`. So sieht man, wo in *der eigenen* Umgebung die Zeit bleibt. Die
+Reihenfolge unten ergibt sich aus der Anzahl der Remote-Aufrufe und der Datenmenge je Schritt, sie ist kein Benchmark;
+in großen Forests dominieren typischerweise Reports und Backup.
+
+| Schritt | Was passiert | Kostentreiber | Schalter |
+| --- | --- | --- | --- |
+| 3 Native Reports | `Get-GPOReport -All` als HTML plus XML und HTML je GPO | (2 x GPOs) + 1 serverseitige Report-Läufe, meist der **teuerste** Schritt | keiner (Basis aller Einstellungen) |
+| 4 Backup | `Backup-GPO -All` kopiert jede GPO inkl. SYSVOL-Inhalt | Größe und Anzahl der GPOs, Platten- und SMB-I/O | `-SkipBackup` |
+| 6 SYSVOL-Scan | rekursive Suche nach `cpassword` im SYSVOL-Ordner jeder GPO | viele kleine Dateien über SMB, langsam über WAN/VPN | `-SkipSysvolScan` |
+| 6 Registry-Werte | liest `registry.pol` jeder GPO | 1-2 Dateien je GPO, parallel unter PowerShell 7 (`-ThrottleLimit`) | `-SkipRegistryPol` |
+| 1 Inventar | `Get-GPO -All` und `Get-GPPermission` je GPO | 1 Aufruf je GPO | keiner |
+| 2 Verknüpfungen | `Get-GPInheritance` je OU, dazu die Site-Links | 1 Aufruf je OU/Site | `-SkipSites` (nur Sites) |
+| 5, 7 Änderungserkennung, Seiten, CSV | lokale Verarbeitung und Dateien schreiben | Anzahl der Einstellungen, nur CPU und Platte | keiner |
+
+**Empfohlene Reihenfolge**
+
+1. **Erster Lauf, nur dokumentieren:** `New-GPODocumentation -OutputPath D:\GPO-Dokumentation -SkipBackup -SkipSysvolScan`.
+   Das liefert Index, GPO-Seiten, Verknüpfungen, Link-Order, Einstellungen, Registry-Werte, Findings, Konflikte und
+   die Basis für den Change Log, ohne die beiden langsamsten optionalen Schritte. Die GPO-Seiten zeigen dann
+   „Backup vorhanden: Nein“.
+2. **Danach der vollständige Lauf** (ohne Skip-Schalter), wenn Zeit keine Rolle spielt, z. B. nachts oder
+   wöchentlich: Er ergänzt das Backup (für revisionssicheres Rollback nötig) und die `cpassword`-Sicherheitsprüfung.
+3. Das Tool auf einem Domänencontroller oder einem Server in derselben Site wie der DC ausführen (oder mit `-Server`
+   einen nahen DC angeben) und PowerShell 7 für das parallele Lesen der Registry-Werte verwenden. Nicht über VPN laufen
+   lassen.
+4. Mit `-KeepRuns` verhindern, dass alte Läufe samt Backup die Platte füllen.
+
+Change Log und Snapshots hängen nicht vom Backup ab, ein Wechsel aus schnellen und vollständigen Läufen funktioniert.
+
 ## Manuell gepflegte Felder (`GPOMetadata.csv`)
 
 AD weiß nicht, warum eine GPO existiert oder wer sie freigegeben hat. Diese Felder stehen in

@@ -437,6 +437,11 @@ Describe 'End to end with contract-enforcing mocks' {
         $summary.Counts.Gpos | Should -Be 3
         $summary.FindingsByCode.EmptyLinked | Should -Be 1
         $summary.FindingsByCode.CpasswordFound | Should -Be 1
+        @($summary.Timings.PSObject.Properties).Count | Should -Be 7
+        $summary.Timings.'Exporting native GPO reports' | Should -BeGreaterOrEqual 0
+        $summary.DurationSeconds | Should -BeGreaterOrEqual 0
+        $script:Run1.DurationSeconds | Should -BeGreaterOrEqual $summary.DurationSeconds
+        $script:ConsoleText | Should -Match '(?s)\[3/7\].*?\(\d+\.\d s\)'
         @($summary.Findings).Count | Should -Be $summary.Counts.Findings
         Test-GPODocumentationIntegrity -RunPath $run -Quiet | Should -BeTrue
     }

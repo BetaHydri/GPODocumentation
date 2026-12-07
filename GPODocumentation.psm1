@@ -4408,7 +4408,19 @@ function Invoke-GPODocumentationCore {
     $metadataPath = Join-Path $DomainRoot 'GPOMetadata.csv'
     $changeLogPath = Join-Path $DomainRoot 'ChangeLog.csv'
 
-    $step = { param($index, $text, $detail) if (-not $Quiet) { Write-ConsoleStep -Index $index -Total 7 -Text $text -Result $detail } }
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $timings = [ordered]@{}
+    $lastTick = @{ Seconds = 0.0 }
+    $step = {
+        param($index, $text, $detail)
+        $now = $clock.Elapsed.TotalSeconds
+        $timings[$text] = [math]::Round($now - $lastTick.Seconds, 1)
+        $lastTick.Seconds = $now
+        if (-not $Quiet) {
+            $seconds = [string]::Format([cultureinfo]::InvariantCulture, '{0:0.0}', $timings[$text])
+            Write-ConsoleStep -Index $index -Total 7 -Text $text -Result ('{0} ({1} s)' -f $detail, $seconds)
+        }
+    }
     Write-Verbose 'Reading GPO inventory'
     $inventory = @(Get-GPOInventory @common)
     if ($inventory.Count -eq 0) { throw "No GPOs found in '$domainName'." }
@@ -4581,6 +4593,9 @@ function Invoke-GPODocumentationCore {
         })
 
     $unlinkedCount = @($allFindings | Where-Object { $_.Code -eq 'Unlinked' }).Count
+    $summaryTimings = [ordered]@{}
+    foreach ($key in $timings.Keys) { $summaryTimings[$key] = $timings[$key] }
+    $summaryTimings['Writing pages and CSV files'] = [math]::Round($clock.Elapsed.TotalSeconds - $lastTick.Seconds, 1)
     $summary = [ordered]@{
         Tool           = 'GPODocumentation'
         Version        = [string]$ExecutionContext.SessionState.Module.Version
@@ -4591,6 +4606,8 @@ function Invoke-GPODocumentationCore {
         NetBiosName    = $NetBiosName
         DomainController = $Server
         CustomerName   = $CustomerName
+        DurationSeconds = [math]::Round($clock.Elapsed.TotalSeconds, 1)
+        Timings        = $summaryTimings
         Counts         = [ordered]@{
             Gpos        = $inventory.Count
             Containers  = $containers.Count
@@ -4625,6 +4642,7 @@ function Invoke-GPODocumentationCore {
         MetadataPath  = $metadataPath
         SnapshotPath  = $snapshotFile
         ManifestPath  = $manifestPath
+        DurationSeconds = [math]::Round($clock.Elapsed.TotalSeconds, 1)
     }
 }
 
