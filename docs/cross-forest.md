@@ -1,0 +1,97 @@
+# Admin forest / other domain (cross-forest)
+
+English | [Deutsch](cross-forest.de.md)
+
+[Documentation index](README.md) > Cross-forest
+
+How to document a domain or forest other than your own with the account of an admin forest. For many targets from one
+host see [Batch operation](batch.md).
+
+## Admin forest / other domain (cross-forest)
+
+Typical setup: the customer has a separate **admin forest**. You log on to a member server of the customer
+domain with a privileged admin forest account that has rights in the customer forest.
+
+**Which domain is documented?**
+
+| Call | Documented domain |
+| --- | --- |
+| no `-Domain`, no `-Server` | the domain of **this computer** (the member server), never the domain of the logged-on account |
+| `-Domain customer.local` | that domain |
+| `-Server dc01.customer.local` only | the domain of that domain controller |
+
+**Which account is used?**
+
+| Call | Account for all access to the target domain |
+| --- | --- |
+| no `-Credential` | the current account |
+| `-Credential (Get-Credential)` | the given account (UPN `adm@adminforest.local` or `ADMINFOREST\adm`) |
+
+```powershell
+# Run on a member server of customer.local, logged on as admin forest account
+Import-Module .\GPODocumentation.psd1
+$cred = Get-Credential 'adm-jt@adminforest.local'
+
+# Documents customer.local (domain of the member server) as the dedicated admin account
+New-GPODocumentation -OutputPath D:\Docs -Credential $cred -Verbose
+
+# Explicitly document another domain/forest
+New-GPODocumentation -Domain other.customer.com -Credential $cred -OutputPath D:\Docs
+
+# Compare / server comparison with the same options
+Compare-GPO -ReferenceName 'A' -DifferenceName 'B' -Credential $cred
+Compare-GroupPolicySettings -ServerName1 SRV01 -ServerName2 SRV02 -Credential $cred
+```
+
+## How the netonly credential works
+
+```mermaid
+flowchart LR
+    HOST["Central host or member server<br/>runs as the current user"]
+    CRED["-Credential<br/>admin forest account"]
+    LOGON["Netonly logon<br/>LogonUser with LOGON32_LOGON_NEW_CREDENTIALS<br/>impersonated on the current thread"]
+    RESOLVE["Resolve-GPOTarget<br/>locate one DC, test the account"]
+    DC["Domain controller of the target domain<br/>LDAP, ADWS, RPC, SMB to SYSVOL"]
+    OUT["Output folder<br/>local file access as the current user"]
+    FAIL["Clear error message<br/>wrong account or domain unreachable"]
+
+    HOST --> CRED
+    CRED --> LOGON
+    LOGON --> RESOLVE
+    RESOLVE -->|"account and DC are valid"| DC
+    RESOLVE -->|"not valid"| FAIL
+    DC -->|"all network access as the given account"| HOST
+    HOST -->|"local files as the current user"| OUT
+```
+
+How it works:
+
+- The `GroupPolicy` cmdlets have no `-Credential` parameter. The module therefore logs on with
+  `LOGON32_LOGON_NEW_CREDENTIALS` and impersonates it on the current thread, the same mechanism as
+  `runas /netonly`. Local file access (output folder) stays with the current user, every network access to the
+  target domain (LDAP, ADWS, RPC, SYSVOL) uses the given account. `Invoke-AsCredential` is exported if you
+  want to use it for your own GroupPolicy calls.
+- Before anything is read, `Resolve-GPOTarget` locates a domain controller, queries the domain with the
+  credential and fails with a clear message when the account is wrong or the domain is unreachable (the
+  netonly logon itself never validates a password).
+- One domain controller is used for the whole run, so inventory, links and reports are consistent.
+- Output goes to `<OutputPath>\<domain>\...`. Change log, metadata and snapshots are per domain, so several
+  customers can share one output root without mixing.
+- The index page lists forest, domain, domain controller, executing account and computer, and the change log
+  records the executing account (`RecordedBy`).
+
+Prerequisites:
+
+- Name resolution (DNS) for the target domain and network access to a domain controller (ADWS 9389, LDAP,
+  RPC, SMB to SYSVOL).
+- The account needs read access to the GPOs and containers (Domain Admin or delegated "read GPO"); for
+  `Compare-GroupPolicySettings` also WMI/RPC access to the servers.
+- With a trust, Kerberos is used when the admin forest's KDC is reachable, otherwise NTLM.
+- Windows only (RSAT). The module cannot authenticate as a different account for a *local* file path;
+  use a share the current user can write to as `-OutputPath`.
+
+## See also
+
+- [Batch operation](batch.md): the same netonly mechanism for many domains and forests from one admin host
+- [Input validation](console-and-validation.md): what `-Domain`, `-Server` and `-Credential` accept
+- [Who changed a GPO?](change-origin.md): `-ResolveChangedBy` needs read access to the Security log of the DC
