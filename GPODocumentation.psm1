@@ -3270,7 +3270,11 @@ function Get-GPORegistryPolicy {
             4 { if ($size -ge 4) { [string][System.BitConverter]::ToUInt32($data, 0) } else { '' } }
             5 { if ($size -ge 4) { [System.Array]::Reverse($data); [string][System.BitConverter]::ToUInt32($data, 0) } else { '' } }
             11 { if ($size -ge 8) { [string][System.BitConverter]::ToUInt64($data, 0) } else { '' } }
-            default { if ($size -gt 0) { [System.BitConverter]::ToString($data) } else { '' } }
+            default {
+                if ($size -le 0) { '' }
+                elseif ($size -le 32) { [System.BitConverter]::ToString($data) }
+                else { '{0} ... ({1} bytes)' -f [System.BitConverter]::ToString($data, 0, 32), $size }
+            }
         }
         if ($text.Length -gt 500) { $text = $text.Substring(0, 500) + '...' }
         [pscustomobject]@{

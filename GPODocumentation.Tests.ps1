@@ -1101,6 +1101,9 @@ Describe 'Registry values (registry.pol)' {
         ($result | Where-Object ValueName -eq 'Multi').Data | Should -Be 'one | two'
         ($result | Where-Object ValueName -eq 'Big').Data | Should -Be '5000000000'
         ($result | Where-Object { $_.Type -eq 'REG_BINARY' }).Data | Should -Be '01-02-FF'
+        $long = Join-Path $TestDrive 'long.pol'
+        [System.IO.File]::WriteAllBytes($long, (New-PRegBytes -Entry @(@{ Key = 'K'; Name = 'Blob'; Type = 3; Data = [byte[]](1..100) })))
+        (Get-GPORegistryPolicy -Path $long).Data | Should -Match '^01-02-03.*20 \.\.\. \(100 bytes\)$'
         $deleted = $result | Where-Object ValueName -eq 'OldValue'
         $deleted.Action | Should -Be 'DeleteValue'
         ($result | Where-Object Action -eq 'DeleteKeys').Key | Should -Be 'Software\Policies\Gone'
