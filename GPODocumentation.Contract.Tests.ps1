@@ -317,6 +317,16 @@ Describe 'End to end with contract-enforcing mocks' {
         Mock -ModuleName GPODocumentation Get-GPOCpassword {
             [pscustomobject]@{ GpoId = 'cccccccc-0000-0000-0000-000000000003'; File = 'Machine\Preferences\Groups\Groups.xml'; ReadError = $null }
         }
+        Mock -ModuleName GPODocumentation Get-GPORegistrySettingRow {
+            if ($GpoId -eq 'aaaaaaaa-0000-0000-0000-000000000001') {
+                [pscustomobject]@{
+                    Scope = 'Computer'; Category = 'Registry-Werte'; Extension = 'registry.pol'
+                    Setting = 'HKLM\Software\Policies\Microsoft\Edge\HomepageLocation'; Value = 'REG_SZ = https://intranet'; Comment = ''
+                    Lines = @('Type=REG_SZ', 'Data=https://intranet'); Source = ''; RegHive = 'HKLM'
+                    RegKey = 'Software\Policies\Microsoft\Edge'; RegValueName = 'HomepageLocation'; RegType = 'REG_SZ'; RegData = 'https://intranet'
+                }
+            }
+        }
         Mock -ModuleName GPODocumentation Get-GPInheritance {
             $links = @()
             if ($Target -like 'OU=*') {
@@ -379,7 +389,7 @@ Describe 'End to end with contract-enforcing mocks' {
     It 'creates the complete output structure per domain' {
         $run = $script:Run1.RunPath
         $run | Should -BeLike (Join-Path $script:Out 'f.local*')
-        foreach ($file in 'index.html', 'AllGPOs.html', 'Inventory.csv', 'Links.csv', 'Containers.csv', 'EffectivePolicy.csv', 'Settings.csv', 'Findings.csv', 'Conflicts.csv', 'Summary.json', 'Manifest.sha256') {
+        foreach ($file in 'index.html', 'AllGPOs.html', 'Inventory.csv', 'Links.csv', 'Containers.csv', 'EffectivePolicy.csv', 'Settings.csv', 'RegistryValues.csv', 'Findings.csv', 'Conflicts.csv', 'Summary.json', 'Manifest.sha256') {
             Test-Path -LiteralPath (Join-Path $run $file) | Should -BeTrue -Because $file
         }
         @(Get-ChildItem -Path (Join-Path $run 'GPOs') -Filter *.html).Count | Should -Be 3
@@ -398,8 +408,16 @@ Describe 'End to end with contract-enforcing mocks' {
         ($inventory | Where-Object DisplayName -eq 'Baseline').Description | Should -Match 'Baseline for clients'
         $settings = @(Import-Csv -LiteralPath (Join-Path $run 'Settings.csv') -Delimiter ';')
         $settings[0].PSObject.Properties.Name | Should -Contain 'Comment'
-        ($settings | Where-Object GpoName -eq 'Baseline').Comment | Should -Be 'Why this setting exists'
-        ($settings | Where-Object GpoName -eq 'Baseline').Value | Should -Not -Match 'Why this setting'
+        ($settings | Where-Object { $_.GpoName -eq 'Baseline' -and $_.Extension -eq 'Registry' }).Comment | Should -Be 'Why this setting exists'
+        ($settings | Where-Object { $_.GpoName -eq 'Baseline' -and $_.Extension -eq 'Registry' }).Value | Should -Not -Match 'Why this setting'
+        ($settings | Where-Object { $_.GpoName -eq 'Baseline' -and $_.Extension -eq 'registry.pol' }).Setting |
+            Should -Be 'HKLM\Software\Policies\Microsoft\Edge\HomepageLocation'
+        $registry = @(Import-Csv -LiteralPath (Join-Path $run 'RegistryValues.csv') -Delimiter ';')
+        $registry.Count | Should -Be 1
+        $registry[0].Key | Should -Be 'Software\Policies\Microsoft\Edge'
+        $registry[0].ValueName | Should -Be 'HomepageLocation'
+        $registry[0].Type | Should -Be 'REG_SZ'
+        $registry[0].Data | Should -Be 'https://intranet'
         $page = Get-ChildItem -Path (Join-Path $run 'GPOs') -Filter 'Baseline*.html' | Select-Object -First 1
         $html = Get-Content -LiteralPath $page.FullName -Raw
         $html | Should -Match 'Baseline for clients<br>Owner: IT &lt;ops&gt;'

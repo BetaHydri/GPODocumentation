@@ -50,9 +50,9 @@ $script:MetadataColumns = @(
 
 # Documentation template layout: categories shown per scope, in this order.
 $script:TemplateCategory = [ordered]@{
-    Computer = @('Windows-Einstellungen', 'Sicherheitseinstellungen', 'Administrative Vorlagen',
+    Computer = @('Windows-Einstellungen', 'Sicherheitseinstellungen', 'Administrative Vorlagen', 'Registry-Werte',
         'Softwareinstallation', 'Skripts')
-    User     = @('Windows-Einstellungen', 'Administrative Vorlagen', 'Ordnerumleitung', 'Skripts')
+    User     = @('Windows-Einstellungen', 'Administrative Vorlagen', 'Registry-Werte', 'Ordnerumleitung', 'Skripts')
 }
 
 $script:StatusLabel = @{
@@ -964,6 +964,56 @@ function Get-XmlLeafText {
     }
 }
 
+function ConvertTo-GPOSettingDetail {
+    <#
+    .SYNOPSIS
+        Turns the flattened "path=value" lines of a setting into readable key/value pairs for the reports.
+    .DESCRIPTION
+        Drops technical noise that is useless for a reader (clsid, uid, image, changed, bypassErrors,
+        GPOSettingOrder, status and the duplicate name), shortens the keys to the attribute or element name and
+        translates well known preference values (action C/R/U/D, 0/1 flags). The unchanged flat Value of a
+        setting row stays the basis of every comparison.
+    .PARAMETER Line
+        Lines as stored in the Lines property of a setting row (Get-GPOSettingRow).
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject with Key and Value
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [string[]]$Line = @()
+    )
+
+    $technical = 'clsid', 'uid', 'image', 'changed', 'bypassErrors', 'GPOSettingOrder', 'status'
+    $flag = 'readOnly', 'archive', 'hidden', 'deleteFolder', 'deleteSubFolders', 'deleteFiles', 'deleteReadOnly',
+    'deleteIgnoreErrors', 'disabled', 'noChange', 'neverExpires', 'acctDisabled', 'changeLogon', 'subFolders', 'recurse', 'overwrite'
+    $action = @{ C = 'Erstellen'; R = 'Ersetzen'; U = 'Aktualisieren'; D = ('L{0}schen' -f [char]0xF6) }
+    foreach ($entry in @($Line | Where-Object { $null -ne $_ })) {
+        $separator = $entry.IndexOf('=')
+        if ($separator -lt 1) {
+            [pscustomobject]@{ Key = ''; Value = $entry }
+            continue
+        }
+        $path = $entry.Substring(0, $separator)
+        $value = $entry.Substring($separator + 1)
+        $segments = @($path -split '[/@]' | Where-Object { $_ })
+        $last = if ($segments.Count -gt 0) { $segments[-1] } else { $path }
+        if ($technical -contains $last -or $path -eq '@name') { continue }
+        $key = $last
+        if ($path -notmatch '@' -and $segments.Count -ge 2 -and $last -in 'Name', 'Value', 'State', 'Text') {
+            $key = '{0}/{1}' -f $segments[-2], $last
+        }
+        if ($key -eq 'action' -and $action.ContainsKey($value)) {
+            $value = '{0} ({1})' -f $action[$value], $value
+        } elseif ($flag -contains $key -and $value -in '0', '1') {
+            $value = if ($value -eq '1') { 'Ja' } else { 'Nein' }
+        }
+        [pscustomobject]@{ Key = $key; Value = $value }
+    }
+}
+
 function Get-GPOSettingCategory {
     [CmdletBinding()]
     [OutputType([string])]
@@ -1021,9 +1071,39 @@ function Get-GPOSettingRow {
             if (-not $nameNode -or -not $extension) { continue }
             $extensionName = $nameNode.InnerText
             $used = @{}
+            $emit = {
+                param($settingName, $lines, $settingComment)
+                $text = $lines -join '; '
+                if ($text.Length -gt 3000) { $text = $text.Substring(0, 3000) + '...' }
+                $uniqueKey = '{0}|{1}|{2}' -f $scope, $category, $settingName
+                $used[$uniqueKey] = 1 + [int]$used[$uniqueKey]
+                if ($used[$uniqueKey] -gt 1) { $settingName = '{0} #{1}' -f $settingName, $used[$uniqueKey] }
+                [pscustomobject]@{
+                    Scope     = $scope
+                    Category  = $category
+                    Extension = $extensionName
+                    Setting   = $settingName
+                    Value     = $text
+                    Comment   = $settingComment
+                    Lines     = @($lines)
+                    Source    = $Source
+                }
+            }
 
             foreach ($item in @($extension.ChildNodes | Where-Object { $_.NodeType -eq 'Element' })) {
                 $category = Get-GPOSettingCategory -ExtensionName $extensionName -ItemName $item.LocalName
+
+                # Preference collections (Folders, Drive Maps, Registry, ...) hold several named items: one row per item.
+                if ($category -eq 'Einstellungen (Preferences)') {
+                    $named = @($item.ChildNodes | Where-Object { $_ -is [System.Xml.XmlElement] -and $_.GetAttribute('name') })
+                    if ($named.Count -gt 0) {
+                        foreach ($child in $named) {
+                            & $emit ('{0}: {1}' -f $child.LocalName, $child.GetAttribute('name')) @(Get-XmlLeafText -Node $child) ''
+                        }
+                        continue
+                    }
+                }
+
                 $skip = [System.Collections.Generic.List[string]]::new()
                 $skip.AddRange([string[]]@('Explain', 'Supported', 'Category', 'Comment'))
                 # Per-setting comment (the "Comment" field of an administrative template policy in the GPMC editor).
@@ -1047,22 +1127,7 @@ function Get-GPOSettingRow {
                     if ($policyCategory) { $name = '{0}\{1}' -f $policyCategory.InnerText.Trim(), $name }
                 }
 
-                $value = (Get-XmlLeafText -Node $item -SkipPath $skip) -join '; '
-                if ($value.Length -gt 3000) { $value = $value.Substring(0, 3000) + '...' }
-
-                $key = '{0}|{1}|{2}' -f $scope, $category, $name
-                $used[$key] = 1 + [int]$used[$key]
-                if ($used[$key] -gt 1) { $name = '{0} #{1}' -f $name, $used[$key] }
-
-                [pscustomobject]@{
-                    Scope     = $scope
-                    Category  = $category
-                    Extension = $extensionName
-                    Setting   = $name
-                    Value     = $value
-                    Comment   = $comment
-                    Source    = $Source
-                }
+                & $emit $name @(Get-XmlLeafText -Node $item -SkipPath $skip) $comment
             }
         }
     }
@@ -1212,6 +1277,8 @@ function Compare-GPO {
         Account for the target domain (UPN or DOMAIN\user). Default: the current account.
     .PARAMETER IncludeEqual
         Also return settings that are identical.
+    .PARAMETER SkipRegistryPol
+        Do not include the registry values (registry.pol in SYSVOL) in the comparison.
     .PARAMETER Quiet
         Suppress the console summary of the differences. The result objects are still returned.
     .EXAMPLE
@@ -1244,6 +1311,7 @@ function Compare-GPO {
         [pscredential]$Credential,
 
         [switch]$IncludeEqual,
+        [switch]$SkipRegistryPol,
         [switch]$Quiet
     )
 
@@ -1262,6 +1330,7 @@ function Compare-GPO {
         Domain         = $target.Domain
         Server         = $target.Server
         IncludeEqual   = $IncludeEqual
+        SkipRegistryPol = $SkipRegistryPol
     }
     $result = @(Invoke-AsCredential -Credential $Credential -ArgumentList (, $parameters) -ScriptBlock {
             param($p)
@@ -1274,6 +1343,28 @@ function Compare-GPO {
     $result
 }
 
+function Get-GPOReportRegistryRow {
+    # Registry values (registry.pol in SYSVOL) of the GPO described by a native XML report; empty when the report has no id.
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$XmlText,
+        [Parameter(Mandatory)][string]$Domain,
+        [Parameter(Mandatory)][string]$Server,
+        [string]$Source = ''
+    )
+
+    $doc = [xml]$XmlText
+    $idNode = $doc.SelectSingleNode("/*[local-name()='GPO']/*[local-name()='Identifier']/*[local-name()='Identifier']")
+    if (-not $idNode -or -not $idNode.InnerText) { return }
+    $policiesPath = '\\{0}\SYSVOL\{1}\Policies' -f $Server.Trim(), $Domain.Trim()
+    try {
+        Get-GPORegistrySettingRow -GpoId $idNode.InnerText.Trim().Trim('{', '}') -PoliciesPath $policiesPath -Source $Source
+    } catch {
+        Write-Warning "Registry values could not be read, they are not part of the comparison: $($_.Exception.Message)"
+    }
+}
+
 function Invoke-GPOCompareCore {
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -1283,7 +1374,8 @@ function Invoke-GPOCompareCore {
         [string]$OutputPath,
         [Parameter(Mandatory)][string]$Domain,
         [Parameter(Mandatory)][string]$Server,
-        [switch]$IncludeEqual
+        [switch]$IncludeEqual,
+        [switch]$SkipRegistryPol
     )
 
     $common = @{ Domain = $Domain; Server = $Server }
@@ -1292,6 +1384,7 @@ function Invoke-GPOCompareCore {
         param($name)
         $xml = Get-GPOReport -Name $name -ReportType Xml @common -ErrorAction Stop
         @(Get-GPOSettingRow -XmlText $xml)
+        if (-not $SkipRegistryPol) { @(Get-GPOReportRegistryRow -XmlText $xml @common) }
     }
     $result = @(Compare-GPOSettingRow -ReferenceRow (& $rowsOf $ReferenceName) `
             -DifferenceRow (& $rowsOf $DifferenceName) -IncludeEqual:$IncludeEqual)
@@ -1371,6 +1464,8 @@ function Get-GroupPolicySettings {
         Domain that holds the GPOs. Default: domain of the local computer.
     .PARAMETER Server
         Domain controller to use.
+    .PARAMETER SkipRegistryPol
+        Do not add the registry values (registry.pol in SYSVOL) of the GPOs.
     .OUTPUTS
         PSCustomObject as returned by Get-GPOSettingRow.
     #>
@@ -1385,7 +1480,9 @@ function Get-GroupPolicySettings {
         [string]$Domain,
 
         [ValidateScript({ Assert-DnsHostName $_ 'server name' })]
-        [string]$Server
+        [string]$Server,
+
+        [switch]$SkipRegistryPol
     )
 
     Import-Module GroupPolicy -ErrorAction Stop
@@ -1395,9 +1492,14 @@ function Get-GroupPolicySettings {
     $common = @{}
     if ($Domain) { $common.Domain = $Domain }
     if ($Server) { $common.Server = $Server }
+    # The domain name resolves to a domain controller (\\domain\SYSVOL), so it also works without -Server.
+    $sysvolServer = if ($Server) { $Server } else { $Domain }
     foreach ($gpo in $AppliedGPOs) {
         $xml = Get-GPOReport -Guid $gpo.GPOID -ReportType Xml @common -ErrorAction Stop
         Get-GPOSettingRow -XmlText $xml -Source $gpo.GPOName
+        if (-not $SkipRegistryPol -and $Domain) {
+            Get-GPOReportRegistryRow -XmlText $xml -Domain $Domain -Server $sysvolServer -Source $gpo.GPOName
+        }
     }
 }
 
@@ -1420,6 +1522,8 @@ function Compare-GroupPolicySettings {
         Account for the target domain (UPN or DOMAIN\user). Default: the current account.
     .PARAMETER OutputFilePath
         CSV file for the differences. A .html file with the same name is written next to it.
+    .PARAMETER SkipRegistryPol
+        Do not include the registry values (registry.pol in SYSVOL) in the comparison.
     .PARAMETER Quiet
         Suppress the console summary of the differences. The result objects are still returned.
     .EXAMPLE
@@ -1450,6 +1554,7 @@ function Compare-GroupPolicySettings {
         [ValidateScript({ Assert-NewFilePath $_ })]
         [string]$OutputFilePath,
 
+        [switch]$SkipRegistryPol,
         [switch]$Quiet
     )
 
@@ -1461,13 +1566,13 @@ function Compare-GroupPolicySettings {
     Import-Module GroupPolicy -ErrorAction Stop
     $target = Resolve-GPOTarget -Domain $DomainName -Server $Server -Credential $Credential
     Write-Verbose "Target domain $($target.Domain) via $($target.Server)"
-    $parameters = @{ ServerName1 = $ServerName1; ServerName2 = $ServerName2; Domain = $target.Domain; Server = $target.Server }
+    $parameters = @{ ServerName1 = $ServerName1; ServerName2 = $ServerName2; Domain = $target.Domain; Server = $target.Server; SkipRegistryPol = $SkipRegistryPol }
     $result = @(Invoke-AsCredential -Credential $Credential -ArgumentList (, $parameters) -ScriptBlock {
             param($p)
             $read = {
                 param($serverName)
                 $applied = @(Get-AppliedGroupPolicies -ServerName $serverName -DomainName $p.Domain)
-                @(Get-GroupPolicySettings -AppliedGPOs $applied -Domain $p.Domain -Server $p.Server)
+                @(Get-GroupPolicySettings -AppliedGPOs $applied -Domain $p.Domain -Server $p.Server -SkipRegistryPol:$p.SkipRegistryPol)
             }
             $settings1 = & $read $p.ServerName1
             $settings2 = & $read $p.ServerName2
@@ -2153,8 +2258,29 @@ function New-GPODocumentPage {
                 $categoryRows = @($scopeRows | Where-Object { $_.Category -eq $category } | Sort-Object Setting)
                 $withComment = @($categoryRows | Where-Object { $_.PSObject.Properties['Comment'] -and $_.Comment }).Count
                 $tableRows = [System.Collections.Generic.List[object]]::new()
+                if ($category -eq 'Registry-Werte' -and $categoryRows.Count -gt 0) {
+                    foreach ($s in $categoryRows) {
+                        $valueName = if ($s.RegValueName) { $s.RegValueName } else { '(Default)' }
+                        $tableRows.Add(@((& $e $s.RegHive), (& $e $s.RegKey), (& $e $valueName), (& $e $s.RegType), (& $e $s.RegData)))
+                    }
+                    [void]$sb.AppendLine("<details><summary>$(& $e $category) <span class=""badge"">$($categoryRows.Count)</span></summary>")
+                    [void]$sb.AppendLine('<p class="muted">Registrywerte aus registry.pol (SYSVOL). Zum Nachschlagen z.&nbsp;B. auf https://gpsearch.azurewebsites.net/ nach Schl&uuml;ssel oder Wertname suchen.</p>')
+                    [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Hive', 'Schl&uuml;ssel', 'Wertname', 'Typ / Aktion', 'Daten' -Row $tableRows))
+                    [void]$sb.AppendLine('</details>')
+                    continue
+                }
                 foreach ($s in $categoryRows) {
-                    $cells = @((& $e $s.Setting), (& $e $s.Value))
+                    $lines = if ($s.PSObject.Properties['Lines']) { @($s.Lines) } else { @(([string]$s.Value) -split '; ') }
+                    $detail = @(ConvertTo-GPOSettingDetail -Line $lines)
+                    $valueHtml = if ($detail.Count -gt 0) {
+                        (@($detail | ForEach-Object {
+                                    if ($_.Key) { '<div><span class="muted">{0}:</span> {1}</div>' -f (& $e $_.Key), (& $e $_.Value) }
+                                    else { '<div>{0}</div>' -f (& $e $_.Value) }
+                                })) -join ''
+                    } else {
+                        & $e $s.Value
+                    }
+                    $cells = @((& $e $s.Setting), $valueHtml)
                     if ($withComment) { $cells += (& $e $(if ($s.PSObject.Properties['Comment']) { $s.Comment } else { '' })) }
                     $tableRows.Add($cells)
                 }
@@ -2945,6 +3071,167 @@ function Get-GPOCpassword {
     }
 }
 
+function Get-GPORegistryPolicy {
+    <#
+    .SYNOPSIS
+        Reads the registry values of a registry.pol file (administrative templates and other registry based policies).
+    .DESCRIPTION
+        The GPO report does not contain the registry key and value that an administrative template setting writes,
+        they are only stored in registry.pol (PReg format) in SYSVOL (Machine\registry.pol and User\registry.pol)
+        and in GPO backups. The result (key, value name, type, data) is what tools such as
+        https://gpsearch.azurewebsites.net/ use to look a policy up.
+        Special entries are returned with their Action: Set, DeleteValue (**Del.), DeleteValues (**DeleteValues or
+        **DelVals), DeleteKeys (**DeleteKeys) and SecureKey (**SecureKey).
+    .PARAMETER Path
+        Path of a registry.pol file.
+    .EXAMPLE
+        Get-GPORegistryPolicy -Path '\\dc01\SYSVOL\corp.local\Policies\{GUID}\Machine\registry.pol'
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject with Key, ValueName, Type, Data, Action
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateScript({ if (Test-Path -LiteralPath $_ -PathType Leaf) { $true } else { throw "The file '$_' does not exist." } })]
+        [string]$Path
+    )
+
+    $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $Path).ProviderPath)
+    # "PReg" signature (0x67655250) followed by the version (1).
+    if ($bytes.Length -lt 8 -or [System.BitConverter]::ToUInt32($bytes, 0) -ne 0x67655250) {
+        throw "'$Path' is not a registry.pol (PReg) file."
+    }
+    $unicode = [System.Text.Encoding]::Unicode
+    $state = @{ Position = 8 }
+    $readString = {
+        $start = $state.Position
+        while ($state.Position + 1 -lt $bytes.Length -and -not ($bytes[$state.Position] -eq 0 -and $bytes[$state.Position + 1] -eq 0)) {
+            $state.Position += 2
+        }
+        if ($state.Position + 1 -ge $bytes.Length) { throw 'Truncated registry.pol.' }
+        $text = $unicode.GetString($bytes, $start, $state.Position - $start)
+        $state.Position += 2
+        $text
+    }
+    $typeName = @{ 0 = 'REG_NONE'; 1 = 'REG_SZ'; 2 = 'REG_EXPAND_SZ'; 3 = 'REG_BINARY'; 4 = 'REG_DWORD'; 5 = 'REG_DWORD_BIG_ENDIAN'
+        6 = 'REG_LINK'; 7 = 'REG_MULTI_SZ'; 8 = 'REG_RESOURCE_LIST'; 11 = 'REG_QWORD' }
+
+    while ($state.Position -lt $bytes.Length) {
+        if ($bytes[$state.Position] -ne 0x5B) { throw "Malformed registry.pol at offset $($state.Position)." }
+        $state.Position += 2
+        $key = & $readString
+        $state.Position += 2
+        $valueName = & $readString
+        $state.Position += 2
+        if ($state.Position + 12 -gt $bytes.Length) { throw 'Truncated registry.pol.' }
+        $type = [System.BitConverter]::ToUInt32($bytes, $state.Position)
+        $state.Position += 6
+        $size = [int][System.BitConverter]::ToUInt32($bytes, $state.Position)
+        $state.Position += 6
+        if ($state.Position + $size + 2 -gt $bytes.Length) { throw 'Truncated registry.pol.' }
+        $data = New-Object 'byte[]' $size
+        [System.Array]::Copy($bytes, $state.Position, $data, 0, $size)
+        $state.Position += $size + 2
+
+        $action = 'Set'
+        if ($valueName.StartsWith('**del.', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $action = 'DeleteValue'
+            $valueName = $valueName.Substring(6)
+        } elseif ($valueName -in '**DeleteValues', '**DelVals') {
+            $action = 'DeleteValues'
+            $valueName = ''
+        } elseif ($valueName -eq '**DeleteKeys') {
+            $action = 'DeleteKeys'
+            $valueName = ''
+        } elseif ($valueName -eq '**SecureKey') {
+            $action = 'SecureKey'
+            $valueName = ''
+        }
+
+        $text = switch ($type) {
+            { $_ -in 1, 2 } { $unicode.GetString($data).TrimEnd([char]0) }
+            7 { ($unicode.GetString($data).TrimEnd([char]0) -split [char]0 | Where-Object { $_ }) -join ' | ' }
+            4 { if ($size -ge 4) { [string][System.BitConverter]::ToUInt32($data, 0) } else { '' } }
+            5 { if ($size -ge 4) { [System.Array]::Reverse($data); [string][System.BitConverter]::ToUInt32($data, 0) } else { '' } }
+            11 { if ($size -ge 8) { [string][System.BitConverter]::ToUInt64($data, 0) } else { '' } }
+            default { if ($size -gt 0) { [System.BitConverter]::ToString($data) } else { '' } }
+        }
+        if ($text.Length -gt 500) { $text = $text.Substring(0, 500) + '...' }
+        [pscustomobject]@{
+            Key       = $key
+            ValueName = $valueName
+            Type      = if ($typeName.ContainsKey([int]$type)) { $typeName[[int]$type] } else { 'REG_{0}' -f $type }
+            Data      = $text
+            Action    = $action
+        }
+    }
+}
+
+function Get-GPORegistrySettingRow {
+    <#
+    .SYNOPSIS
+        Returns the registry values of a GPO (registry.pol in SYSVOL) as setting rows.
+    .DESCRIPTION
+        Category "Registry-Werte", Setting = <hive>\<key>\<value name>, Value = "<type> = <data>". The rows have
+        the same shape as Get-GPOSettingRow, so they appear in the reports, in Settings.csv, in comparisons and in
+        the conflict detection. A GPO without registry.pol simply has no rows; a GPO folder that cannot be found
+        raises an error (never silently treated as "no registry settings").
+    .PARAMETER GpoId
+        GPO id (GUID).
+    .PARAMETER PoliciesPath
+        Policies folder, e.g. \\dc01\SYSVOL\corp.local\Policies.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$GpoId,
+
+        [Parameter(Mandatory)]
+        [string]$PoliciesPath,
+
+        [string]$Source = ''
+    )
+
+    $folder = Join-Path $PoliciesPath ('{{{0}}}' -f $GpoId.Trim('{', '}'))
+    if (-not (Test-Path -LiteralPath $folder)) { throw "GPO folder not found: $folder" }
+    foreach ($scope in 'Computer', 'User') {
+        $subFolder = if ($scope -eq 'Computer') { 'Machine' } else { 'User' }
+        $hive = if ($scope -eq 'Computer') { 'HKLM' } else { 'HKCU' }
+        $file = Join-Path $folder "$subFolder\registry.pol"
+        if (-not (Test-Path -LiteralPath $file)) { continue }
+        foreach ($entry in (Get-GPORegistryPolicy -Path $file)) {
+            $setting = if ($entry.ValueName) { '{0}\{1}\{2}' -f $hive, $entry.Key, $entry.ValueName } else { '{0}\{1}' -f $hive, $entry.Key }
+            $value = switch ($entry.Action) {
+                'Set' { '{0} = {1}' -f $entry.Type, $entry.Data }
+                'DeleteValue' { 'Delete value' }
+                'DeleteValues' { 'Delete all values of the key' }
+                'DeleteKeys' { 'Delete key' }
+                default { 'Secure key' }
+            }
+            $lines = if ($entry.Action -eq 'Set') { @("Type=$($entry.Type)", "Data=$($entry.Data)") } else { @("Action=$($entry.Action)") }
+            [pscustomobject]@{
+                Scope        = $scope
+                Category     = 'Registry-Werte'
+                Extension    = 'registry.pol'
+                Setting      = $setting
+                Value        = $value
+                Comment      = ''
+                Lines        = $lines
+                Source       = $Source
+                RegHive      = $hive
+                RegKey       = $entry.Key
+                RegValueName = $entry.ValueName
+                RegType      = $(if ($entry.Action -eq 'Set') { $entry.Type } else { $entry.Action })
+                RegData      = $(if ($entry.Action -eq 'Set') { $entry.Data } else { '' })
+            }
+        }
+    }
+}
+
 function Get-GPOSettingConflict {
     <#
     .SYNOPSIS
@@ -2974,7 +3261,7 @@ function Get-GPOSettingConflict {
         [Parameter(Mandatory)]
         [hashtable]$SettingsByGpoId,
 
-        [string[]]$Category = @('Administrative Vorlagen', 'Sicherheitseinstellungen', 'Windows-Einstellungen'),
+        [string[]]$Category = @('Administrative Vorlagen', 'Registry-Werte', 'Sicherheitseinstellungen', 'Windows-Einstellungen'),
 
         [ValidateRange(1, 100)]
         [int]$MaxTarget = 5
@@ -3759,6 +4046,10 @@ function New-GPODocumentation {
         Report GPOs without a comment (GPMC tab "Comment", finding NoComment).
     .PARAMETER SkipSysvolScan
         Do not scan SYSVOL for GPP cpassword (MS14-025).
+    .PARAMETER SkipRegistryPol
+        Do not read the registry values (registry.pol in SYSVOL: key, value name, type, data) of the GPOs. Without
+        this switch they are documented in the category "Registry-Werte" and in RegistryValues.csv, so a setting
+        can be looked up (for example at https://gpsearch.azurewebsites.net/).
     .PARAMETER KeepRuns
         Keep only the newest n run folders of the domain after the run (minimum 2, 0 = keep all). ChangeLog.csv,
         GPOMetadata.csv and State are never deleted.
@@ -3804,6 +4095,7 @@ function New-GPODocumentation {
 
         [switch]$RequireComment,
         [switch]$SkipSysvolScan,
+        [switch]$SkipRegistryPol,
 
         [ValidateScript({ if ($_ -eq 0 -or ($_ -ge 2 -and $_ -le 1000)) { $true } else { throw 'KeepRuns must be 0 (keep all) or between 2 and 1000.' } })]
         [int]$KeepRuns = 0,
@@ -3857,6 +4149,7 @@ function New-GPODocumentation {
         StaleAfterDays = $StaleAfterDays
         RequireComment = $RequireComment
         SkipSysvolScan = $SkipSysvolScan
+        SkipRegistryPol = $SkipRegistryPol
         KeepRuns       = $KeepRuns
         Forest         = $target.Forest
         NetBiosName    = $target.NetBiosName
@@ -3897,6 +4190,7 @@ function Invoke-GPODocumentationCore {
         [int]$StaleAfterDays = 0,
         [switch]$RequireComment,
         [switch]$SkipSysvolScan,
+        [switch]$SkipRegistryPol,
         [int]$KeepRuns = 0,
         [string]$Forest,
         [string]$NetBiosName,
@@ -3978,13 +4272,31 @@ function Invoke-GPODocumentationCore {
         if ($sysvolErrors -gt 0) { Write-Warning "SYSVOL scan: $sysvolErrors GPO folder(s) could not be read, the cpassword check is incomplete." }
     }
     $settingsById = @{}
+    $registryErrors = 0
+    $registryValueCount = 0
+    if (-not $SkipRegistryPol) {
+        $policiesPath = '\\{0}\SYSVOL\{1}\Policies' -f $Server.Trim(), $Domain.Trim()
+        foreach ($gpo in $inventory) {
+            $info = $reportInfoById[$gpo.Id]
+            if (-not $info -or $info.Error) { continue }
+            try {
+                $registryRows = @(Get-GPORegistrySettingRow -GpoId $gpo.Id -PoliciesPath $policiesPath)
+                $registryValueCount += $registryRows.Count
+                $info.Settings = @($info.Settings) + $registryRows
+            } catch {
+                $registryErrors++
+                Write-Warning "Registry values of '$($gpo.DisplayName)' could not be read: $($_.Exception.Message)"
+            }
+        }
+    }
     foreach ($gpo in $inventory) {
         $info = $reportInfoById[$gpo.Id]
         if ($info -and -not $info.Error) { $settingsById[$gpo.Id] = @($info.Settings) }
     }
     $conflicts = @(Get-GPOSettingConflict -EffectiveOrder $effective -SettingsByGpoId $settingsById)
-    & $step 6 'Security checks and setting conflicts' ('{0} cpassword hit(s){1}, {2} conflict(s)' -f
-        $cpasswordByGpo.Count, $(if ($SkipSysvolScan) { ' (skipped)' } else { '' }), $conflicts.Count)
+    & $step 6 'Security checks, registry values and setting conflicts' ('{0} cpassword hit(s){1}, {2} registry value(s){3}, {4} conflict(s)' -f
+        $cpasswordByGpo.Count, $(if ($SkipSysvolScan) { ' (skipped)' } else { '' }), $registryValueCount,
+        $(if ($SkipRegistryPol) { ' (skipped)' } elseif ($registryErrors) { " ($registryErrors GPO(s) unreadable)" } else { '' }), $conflicts.Count)
 
     Write-Verbose 'Rendering pages'
     $pageById = @{}
@@ -4059,6 +4371,17 @@ function Invoke-GPODocumentationCore {
         }
     }
     Write-CsvFile -Path (Join-Path $runPath 'Settings.csv') -InputObject @($settingRows)
+    Write-CsvFile -Path (Join-Path $runPath 'RegistryValues.csv') -InputObject @(
+        foreach ($gpo in $inventory) {
+            $info = $reportInfoById[$gpo.Id]
+            if (-not $info) { continue }
+            foreach ($s in @($info.Settings | Where-Object { $_.Extension -eq 'registry.pol' })) {
+                [pscustomobject]@{
+                    GpoId = $gpo.Id; GpoName = $gpo.DisplayName; Scope = $s.Scope; Hive = $s.RegHive; Key = $s.RegKey
+                    ValueName = $s.RegValueName; Type = $s.RegType; Data = $s.RegData
+                }
+            }
+        })
 
     $unlinkedCount = @($allFindings | Where-Object { $_.Code -eq 'Unlinked' }).Count
     $summary = [ordered]@{
@@ -4113,7 +4436,8 @@ function Invoke-GPODocumentationCore {
 Export-ModuleMember -Function @(
     'New-GPODocumentation', 'Get-EmptyGPO', 'Compare-GPODocumentation', 'Compare-GPO', 'Compare-GroupPolicySettings',
     'Show-GPODocumentationSummary', 'Show-GPORunComparison', 'Show-GPOSettingComparison',
-    'Get-GPOCpassword', 'Get-GPOSettingConflict', 'Write-GPORunManifest', 'Test-GPODocumentationIntegrity', 'Remove-GPOOldRun',
+    'Get-GPOCpassword', 'Get-GPORegistryPolicy', 'Get-GPORegistrySettingRow', 'Get-GPOReportRegistryRow',
+    'Get-GPOSettingConflict', 'Write-GPORunManifest', 'Test-GPODocumentationIntegrity', 'Remove-GPOOldRun',
     'Import-GPORun', 'Compare-GPORunData', 'New-GPORunComparePage',
     'Resolve-GPOTarget', 'Invoke-AsCredential',
     'Get-AppliedGroupPolicies', 'Get-GroupPolicySettings',

@@ -42,7 +42,7 @@ Compare-GroupPolicySettings -ServerName1 SRV01 -ServerName2 SRV02 -DomainName co
 | `<run>\Reports\` | Native `Get-GPOReport` HTML and XML per GPO |
 | `<run>\AllGPOs.html` | Native report of all GPOs |
 | `<run>\Backup\` | `Backup-GPO -All` (restore commands are printed on each GPO page) |
-| `<run>\*.csv` | `Inventory`, `Links`, `Containers`, `EffectivePolicy`, `Settings`, `Findings` |
+| `<run>\*.csv` | `Inventory`, `Links`, `Containers`, `EffectivePolicy`, `Settings`, `RegistryValues`, `Findings`, `Conflicts` |
 | `<OutputPath>\<domain>\GPOMetadata.csv` | Manually maintained: owner, purpose, affected users/computers, side effects, test, approval |
 | `<OutputPath>\<domain>\ChangeLog.csv` | Changes detected between runs (settings, links, status, WMI filter, inheritance) |
 | `<OutputPath>\<domain>\State\` | Snapshots used for change detection |
@@ -199,6 +199,17 @@ the others are shown as overridden. Identical conflicts of several OUs are merge
 value per setting are checked (administrative templates, security settings, Windows settings), list-like
 categories (scripts, software installation, preferences) are skipped. Security filtering and WMI filters are not
 considered. `Get-GPOSettingConflict` is available as a command as well.
+
+## Registry values (key, value name, type, data)
+
+The native GPO report does not contain the registry key and value name of an administrative template. The tool reads
+`registry.pol` (`Machine` and `User`) of every GPO from SYSVOL and documents the result in the category
+**Registry-Werte** of the GPO page, in `Settings.csv` (`Extension` = `registry.pol`) and in `RegistryValues.csv`
+(`Hive`, `Key`, `ValueName`, `Type`, `Data`). With these values a setting can be looked up in tools such as
+<https://gpsearch.azurewebsites.net/> (search by registry key or value name). Delete markers (`**del.`,
+`**DeleteValues`, `**DeleteKeys`) are shown as such, a GPO folder that cannot be read raises a warning. The values take
+part in `Compare-GPO`, `Compare-GroupPolicySettings`, the run comparison and the conflict detection. Skip with
+`-SkipRegistryPol`; `Get-GPORegistryPolicy -Path <registry.pol>` reads a single file.
 
 ## Comments
 

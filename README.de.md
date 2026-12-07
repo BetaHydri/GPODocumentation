@@ -43,7 +43,7 @@ Compare-GroupPolicySettings -ServerName1 SRV01 -ServerName2 SRV02 -DomainName co
 | `<Lauf>\Reports\` | Nativer `Get-GPOReport` als HTML und XML je GPO |
 | `<Lauf>\AllGPOs.html` | Nativer Report aller GPOs |
 | `<Lauf>\Backup\` | `Backup-GPO -All` (Wiederherstellungsbefehle stehen auf jeder GPO-Seite) |
-| `<Lauf>\*.csv` | `Inventory`, `Links`, `Containers`, `EffectivePolicy`, `Settings`, `Findings` |
+| `<Lauf>\*.csv` | `Inventory`, `Links`, `Containers`, `EffectivePolicy`, `Settings`, `RegistryValues`, `Findings`, `Conflicts` |
 | `<OutputPath>\<Domäne>\GPOMetadata.csv` | Manuell gepflegt: Verantwortlicher, Zweck, betroffene Benutzer/Computer, Nebenwirkungen, Test, Freigabe |
 | `<OutputPath>\<Domäne>\ChangeLog.csv` | Zwischen Läufen erkannte Änderungen (Einstellungen, Links, Status, WMI-Filter, Vererbung) |
 | `<OutputPath>\<Domäne>\State\` | Snapshots für die Änderungserkennung |
@@ -204,6 +204,18 @@ zusammengefasst. Geprüft werden nur Kategorien mit genau einem Wert je Einstell
 Sicherheitseinstellungen, Windows-Einstellungen); listenartige Kategorien (Skripts, Softwareinstallation,
 Preferences) werden übersprungen. Sicherheitsfilterung und WMI-Filter fließen nicht ein. `Get-GPOSettingConflict`
 ist auch als eigener Befehl verfügbar.
+
+## Registry-Werte (Schlüssel, Wertname, Typ, Daten)
+
+Der native GPO-Report enthält weder Registry-Schlüssel noch Wertname einer Administrativen Vorlage. Das Tool liest
+`registry.pol` (`Machine` und `User`) jeder GPO aus SYSVOL und dokumentiert das Ergebnis in der Kategorie
+**Registry-Werte** der GPO-Seite, in `Settings.csv` (`Extension` = `registry.pol`) und in `RegistryValues.csv`
+(`Hive`, `Key`, `ValueName`, `Type`, `Data`). Mit diesen Werten lässt sich eine Einstellung in Tools wie
+<https://gpsearch.azurewebsites.net/> nachschlagen (Suche nach Registry-Schlüssel oder Wertname). Löschmarker
+(`**del.`, `**DeleteValues`, `**DeleteKeys`) werden als solche angezeigt, ein nicht lesbarer GPO-Ordner erzeugt eine
+Warnung. Die Werte fließen in `Compare-GPO`, `Compare-GroupPolicySettings`, den Lauf-Vergleich und die
+Konflikterkennung ein. Abschaltbar mit `-SkipRegistryPol`; `Get-GPORegistryPolicy -Path <registry.pol>` liest eine
+einzelne Datei.
 
 ## Kommentare
 

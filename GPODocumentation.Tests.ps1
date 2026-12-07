@@ -406,7 +406,7 @@ Describe 'Get-AppliedGroupPolicies' {
 Describe 'Get-EmptyGPO' {
     BeforeAll {
         # The GroupPolicy module is not installed on build machines, so a global stub makes the command mockable.
-        function global:Get-GPOReport { param($Guid, $ReportType, $Domain, $Server, $ErrorAction) }
+        function global:Get-GPOReport { param($Guid, $Name, $ReportType, $Path, $Domain, $Server, [switch]$All, $ErrorAction) }
         Mock -ModuleName GPODocumentation Get-GPOInventory {
             foreach ($row in @(@('e1', 'Empty linked'), @('e2', 'Empty unlinked'), @('f1', 'Filled linked'), @('b1', 'Broken linked'))) {
                 [pscustomobject]@{ Id = $row[0]; DisplayName = $row[1]; Status = 'AllSettingsEnabled'; ModificationTime = Get-Date }
@@ -960,5 +960,235 @@ Describe 'GPO and setting comments' {
         $html | Should -Match 'Contoso &lt;AG&gt;'
         $gpo.Description = ''
         (New-GPODocumentPage -Gpo $gpo -DomainName 'f.local' -ReportInfo $info -LinkRow @() -Metadata $null) | Should -Match 'kein Kommentar gepflegt'
+    }
+}
+
+Describe 'Readable preference settings' {
+    BeforeAll {
+        # Structure of a real GPP "Folders" item as returned by Get-GPOReport.
+        $script:FolderXml = @'
+<?xml version="1.0" encoding="utf-16"?>
+<GPO xmlns="http://www.microsoft.com/GroupPolicy/Settings">
+  <Name>Prefs</Name>
+  <Computer><Enabled>true</Enabled>
+    <ExtensionData>
+      <Extension xmlns:q1="http://www.microsoft.com/GroupPolicy/Settings/Folders">
+        <q1:Folders clsid="{77CC39E7-3D16-4f8f-AF86-ECOBBEE2C861}">
+          <q1:Folder clsid="{07DA02F5-F9CD-4397-A550-4AE21B6B4BD3}" name="Install" status="Install" image="2" changed="2026-12-07 17:05:42" uid="{4E799FF5-D17A-4A05-A4AC-F745638A3D54}" desc="Folder Update" bypassErrors="1">
+            <q1:GPOSettingOrder>1</q1:GPOSettingOrder>
+            <q1:Properties action="U" path="C:\Install" readOnly="0" archive="1" hidden="0" deleteFolder="0"/>
+          </q1:Folder>
+          <q1:Folder clsid="{07DA02F5-F9CD-4397-A550-4AE21B6B4BD3}" name="Tools" status="Tools" image="0" changed="2026-12-07 17:06:00" uid="{AAAAAAAA-D17A-4A05-A4AC-F745638A3D54}">
+            <q1:GPOSettingOrder>2</q1:GPOSettingOrder>
+            <q1:Properties action="C" path="C:\Tools"/>
+          </q1:Folder>
+        </q1:Folders>
+      </Extension>
+      <Name>Folders</Name>
+    </ExtensionData>
+  </Computer>
+  <User><Enabled>true</Enabled></User>
+</GPO>
+'@
+        $script:PrefRows = @(Get-GPOSettingRow -XmlText $script:FolderXml)
+    }
+
+    It 'creates one named row per preference item instead of one blob per collection' {
+        $script:PrefRows.Count | Should -Be 2
+        $script:PrefRows.Setting | Should -Be @('Folder: Install', 'Folder: Tools')
+        $script:PrefRows[0].Category | Should -Be 'Einstellungen (Preferences)'
+        $script:PrefRows[0].Value | Should -Match 'action=U'
+        $script:PrefRows[0].Lines.Count | Should -BeGreaterThan 5
+    }
+
+    It 'keeps the flat value as the basis of comparisons (a changed property is detected)' {
+        $changedXml = $script:FolderXml -replace 'path="C:\\Install"', 'path="D:\Install"'
+        $diff = @(Compare-GPOSettingRow -ReferenceRow $script:PrefRows -DifferenceRow @(Get-GPOSettingRow -XmlText $changedXml))
+        $diff.Count | Should -Be 1
+        $diff[0].Setting | Should -Be 'Folder: Install'
+    }
+
+    It 'shows readable key/value pairs without technical noise and translates actions and flags' {
+        $detail = InModuleScope GPODocumentation -Parameters @{ Lines = $script:PrefRows[0].Lines } { @(ConvertTo-GPOSettingDetail -Line $Lines) }
+        $keys = $detail.Key
+        foreach ($noise in 'clsid', 'uid', 'image', 'changed', 'bypassErrors', 'GPOSettingOrder', 'status', 'name') { $keys | Should -Not -Contain $noise }
+        ($detail | Where-Object Key -eq 'path').Value | Should -Be 'C:\Install'
+        ($detail | Where-Object Key -eq 'action').Value | Should -Be 'Aktualisieren (U)'
+        ($detail | Where-Object Key -eq 'archive').Value | Should -Be 'Ja'
+        ($detail | Where-Object Key -eq 'hidden').Value | Should -Be 'Nein'
+        ($detail | Where-Object Key -eq 'desc').Value | Should -Be 'Folder Update'
+    }
+
+    It 'keeps keys of administrative templates and security settings readable' {
+        $lines = 'State=Enabled', 'EditText/Name=Path', 'EditText/Value=C:\Temp', 'SettingNumber=14', 'Type=Password'
+        $detail = InModuleScope GPODocumentation -Parameters @{ Lines = $lines } { @(ConvertTo-GPOSettingDetail -Line $Lines) }
+        ($detail | Where-Object Key -eq 'State').Value | Should -Be 'Enabled'
+        ($detail | Where-Object Key -eq 'EditText/Value').Value | Should -Be 'C:\Temp'
+        ($detail | Where-Object Key -eq 'SettingNumber').Value | Should -Be '14'
+        ($detail | Where-Object Key -eq 'Type').Value | Should -Be 'Password'
+    }
+
+    It 'renders the preference as separate lines on the GPO page' {
+        $info = ConvertFrom-GPOReportXml -XmlText $script:FolderXml
+        $info | Add-Member -NotePropertyName Settings -NotePropertyValue $script:PrefRows -Force
+        $info | Add-Member -NotePropertyName Error -NotePropertyValue $null -Force
+        $gpo = [pscustomobject]@{
+            Id = '11111111-2222-3333-4444-555555555555'; DisplayName = 'Prefs'; Description = ''
+            Status = 'AllSettingsEnabled'; CreationTime = Get-Date; ModificationTime = Get-Date; Owner = 'F\Admins'
+            WmiFilterName = $null; ComputerVersionAD = 1; ComputerVersionSysvol = 1; UserVersionAD = 0; UserVersionSysvol = 0
+            SecurityFiltering = @('Authenticated Users')
+        }
+        $html = New-GPODocumentPage -Gpo $gpo -DomainName 'f.local' -ReportInfo $info -LinkRow @() -Metadata $null
+        $html | Should -Match '<span class="muted">path:</span> C:\\Install'
+        $html | Should -Match '<span class="muted">action:</span> Aktualisieren \(U\)'
+        $html | Should -Match 'Folder: Install'
+        $html | Should -Not -Match '77CC39E7'
+        $html | Should -Not -Match 'GPOSettingOrder'
+    }
+}
+
+Describe 'Registry values (registry.pol)' {
+    BeforeAll {
+        # Builds a registry.pol (PReg) file: header, then [key;value;type;size;data] entries in UTF-16LE.
+        function New-PRegBytes {
+            param([object[]]$Entry)
+            $u = [System.Text.Encoding]::Unicode
+            $list = [System.Collections.Generic.List[byte]]::new()
+            $list.AddRange([byte[]](0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0))
+            $semi = [byte[]](0x3B, 0)
+            foreach ($e in $Entry) {
+                $list.AddRange([byte[]](0x5B, 0))
+                $list.AddRange($u.GetBytes($e.Key + [char]0)); $list.AddRange($semi)
+                $list.AddRange($u.GetBytes($e.Name + [char]0)); $list.AddRange($semi)
+                $list.AddRange([System.BitConverter]::GetBytes([uint32]$e.Type)); $list.AddRange($semi)
+                $list.AddRange([System.BitConverter]::GetBytes([uint32]$e.Data.Length)); $list.AddRange($semi)
+                $list.AddRange([byte[]]$e.Data)
+                $list.AddRange([byte[]](0x5D, 0))
+            }
+            , $list.ToArray()
+        }
+        function ConvertTo-PRegString($text) { , [System.Text.Encoding]::Unicode.GetBytes($text + [char]0) }
+
+        $script:Entries = @(
+            @{ Key = 'Software\Policies\Microsoft\Edge'; Name = 'HomepageLocation'; Type = 1; Data = (ConvertTo-PRegString 'https://intranet') }
+            @{ Key = 'Software\Policies\Microsoft\Edge'; Name = 'BackgroundModeEnabled'; Type = 4; Data = [System.BitConverter]::GetBytes([uint32]0) }
+            @{ Key = 'Software\Policies\Test'; Name = 'Multi'; Type = 7; Data = (ConvertTo-PRegString "one$([char]0)two$([char]0)") }
+            @{ Key = 'Software\Policies\Test'; Name = 'Big'; Type = 11; Data = [System.BitConverter]::GetBytes([uint64]5000000000) }
+            @{ Key = 'Software\Policies\Test'; Name = '**del.OldValue'; Type = 1; Data = (ConvertTo-PRegString ' ') }
+            @{ Key = 'Software\Policies\Gone'; Name = '**DeleteKeys'; Type = 1; Data = (ConvertTo-PRegString ' ') }
+            @{ Key = 'Software\Policies\Test'; Name = ''; Type = 3; Data = [byte[]](1, 2, 255) }
+        )
+        $script:Policies = Join-Path $TestDrive 'RegSysvol\corp.local\Policies'
+        $gpoFolder = Join-Path $script:Policies '{AAAAAAAA-0000-0000-0000-00000000000A}'
+        $null = New-Item -ItemType Directory -Path (Join-Path $gpoFolder 'Machine'), (Join-Path $gpoFolder 'User') -Force
+        $script:MachinePol = Join-Path $gpoFolder 'Machine\registry.pol'
+        [System.IO.File]::WriteAllBytes($script:MachinePol, (New-PRegBytes -Entry $script:Entries))
+        [System.IO.File]::WriteAllBytes((Join-Path $gpoFolder 'User\registry.pol'), (New-PRegBytes -Entry @(
+                    @{ Key = 'Software\Policies\Microsoft\Office'; Name = 'Level'; Type = 4; Data = [System.BitConverter]::GetBytes([uint32]3) })))
+        $null = New-Item -ItemType Directory -Path (Join-Path $script:Policies '{BBBBBBBB-0000-0000-0000-00000000000B}') -Force
+    }
+
+    It 'parses strings, DWORD, QWORD, multi strings, binary and the delete markers' {
+        $result = @(Get-GPORegistryPolicy -Path $script:MachinePol)
+        $result.Count | Should -Be 7
+        $edge = $result | Where-Object ValueName -eq 'HomepageLocation'
+        $edge.Key | Should -Be 'Software\Policies\Microsoft\Edge'
+        $edge.Type | Should -Be 'REG_SZ'
+        $edge.Data | Should -Be 'https://intranet'
+        $dword = $result | Where-Object ValueName -eq 'BackgroundModeEnabled'
+        $dword.Type | Should -Be 'REG_DWORD'
+        $dword.Data | Should -Be '0'
+        ($result | Where-Object ValueName -eq 'Multi').Data | Should -Be 'one | two'
+        ($result | Where-Object ValueName -eq 'Big').Data | Should -Be '5000000000'
+        ($result | Where-Object { $_.Type -eq 'REG_BINARY' }).Data | Should -Be '01-02-FF'
+        $deleted = $result | Where-Object ValueName -eq 'OldValue'
+        $deleted.Action | Should -Be 'DeleteValue'
+        ($result | Where-Object Action -eq 'DeleteKeys').Key | Should -Be 'Software\Policies\Gone'
+        @($result | Where-Object Action -eq 'Set').Count | Should -Be 5
+    }
+
+    It 'rejects files that are not registry.pol and truncated files' {
+        $bad = Join-Path $TestDrive 'bad.pol'
+        Set-Content -LiteralPath $bad -Value 'not a policy file at all'
+        { Get-GPORegistryPolicy -Path $bad } | Should -Throw '*not a registry.pol*'
+        $truncated = Join-Path $TestDrive 'truncated.pol'
+        $bytes = [System.IO.File]::ReadAllBytes($script:MachinePol)
+        [System.IO.File]::WriteAllBytes($truncated, $bytes[0..40])
+        { Get-GPORegistryPolicy -Path $truncated } | Should -Throw '*registry.pol*'
+        { Get-GPORegistryPolicy -Path (Join-Path $TestDrive 'missing.pol') } | Should -Throw '*does not exist*'
+    }
+
+    It 'returns an empty file without entries' {
+        $empty = Join-Path $TestDrive 'empty.pol'
+        [System.IO.File]::WriteAllBytes($empty, [byte[]](0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0))
+        @(Get-GPORegistryPolicy -Path $empty).Count | Should -Be 0
+    }
+
+    It 'builds setting rows with hive, key, value name, type and data for both scopes' {
+        $rows = @(Get-GPORegistrySettingRow -GpoId 'aaaaaaaa-0000-0000-0000-00000000000a' -PoliciesPath $script:Policies)
+        $rows.Count | Should -Be 8
+        $edge = $rows | Where-Object RegValueName -eq 'HomepageLocation'
+        $edge.Scope | Should -Be 'Computer'
+        $edge.Category | Should -Be 'Registry-Werte'
+        $edge.Setting | Should -Be 'HKLM\Software\Policies\Microsoft\Edge\HomepageLocation'
+        $edge.Value | Should -Be 'REG_SZ = https://intranet'
+        $office = $rows | Where-Object RegHive -eq 'HKCU'
+        $office.Scope | Should -Be 'User'
+        $office.Setting | Should -Be 'HKCU\Software\Policies\Microsoft\Office\Level'
+        ($rows | Where-Object RegValueName -eq 'OldValue').Value | Should -Be 'Delete value'
+        ($rows | Where-Object RegType -eq 'DeleteKeys').Value | Should -Be 'Delete key'
+    }
+
+    It 'treats a GPO without registry.pol as empty but a missing GPO folder as an error' {
+        @(Get-GPORegistrySettingRow -GpoId 'bbbbbbbb-0000-0000-0000-00000000000b' -PoliciesPath $script:Policies).Count | Should -Be 0
+        { Get-GPORegistrySettingRow -GpoId 'cccccccc-0000-0000-0000-00000000000c' -PoliciesPath $script:Policies } | Should -Throw '*GPO folder not found*'
+    }
+
+    It 'finds the GPO id in a native report and reads its registry values' {
+        $xml = '<GPO xmlns="http://www.microsoft.com/GroupPolicy/Settings"><Identifier><Identifier xmlns="http://schemas.microsoft.com/2004/10/gpo/types">{AAAAAAAA-0000-0000-0000-00000000000A}</Identifier><Domain>corp.local</Domain></Identifier><Name>X</Name></GPO>'
+        Mock -ModuleName GPODocumentation Get-GPORegistrySettingRow { [pscustomobject]@{ Setting = "$GpoId|$PoliciesPath|$Source" } }
+        $row = InModuleScope GPODocumentation -Parameters @{ Xml = $xml } { Get-GPOReportRegistryRow -XmlText $Xml -Domain 'corp.local' -Server 'dc1.corp.local' -Source 'Src' }
+        $row.Setting | Should -Be 'AAAAAAAA-0000-0000-0000-00000000000A|\\dc1.corp.local\SYSVOL\corp.local\Policies|Src'
+        $noId = '<GPO xmlns="http://www.microsoft.com/GroupPolicy/Settings"><Name>X</Name></GPO>'
+        @(InModuleScope GPODocumentation -Parameters @{ Xml = $noId } { Get-GPOReportRegistryRow -XmlText $Xml -Domain 'corp.local' -Server 'dc1.corp.local' }).Count | Should -Be 0
+    }
+
+    It 'warns instead of failing when the registry values cannot be read for a comparison' {
+        $xml = '<GPO xmlns="http://www.microsoft.com/GroupPolicy/Settings"><Identifier><Identifier>{AAAAAAAA-0000-0000-0000-00000000000A}</Identifier></Identifier></GPO>'
+        Mock -ModuleName GPODocumentation Get-GPORegistrySettingRow { throw 'GPO folder not found: x' }
+        $rows = @(InModuleScope GPODocumentation -Parameters @{ Xml = $xml } { Get-GPOReportRegistryRow -XmlText $Xml -Domain 'corp.local' -Server 'dc1' -WarningVariable w -WarningAction SilentlyContinue; $w })
+        ($rows | Out-String) | Should -Match 'not part of the comparison'
+    }
+
+    It 'detects changed registry values in a comparison' {
+        $ref = @(Get-GPORegistrySettingRow -GpoId 'aaaaaaaa-0000-0000-0000-00000000000a' -PoliciesPath $script:Policies)
+        $dif = @($ref | ForEach-Object {
+                $copy = $_.PSObject.Copy()
+                if ($copy.RegValueName -eq 'HomepageLocation') { $copy.Value = 'REG_SZ = https://other' }
+                $copy
+            })
+        $diff = @(Compare-GPOSettingRow -ReferenceRow $ref -DifferenceRow $dif)
+        $diff.Count | Should -Be 1
+        $diff[0].Setting | Should -Match 'HomepageLocation'
+    }
+
+    It 'renders a registry table with key, value name, type and data on the GPO page' {
+        $rows = @(Get-GPORegistrySettingRow -GpoId 'aaaaaaaa-0000-0000-0000-00000000000a' -PoliciesPath $script:Policies)
+        $info = ConvertFrom-GPOReportXml -XmlText '<GPO xmlns="http://www.microsoft.com/GroupPolicy/Settings"><Name>R</Name><Computer><Enabled>true</Enabled></Computer><User><Enabled>true</Enabled></User></GPO>'
+        $info | Add-Member -NotePropertyName Settings -NotePropertyValue $rows -Force
+        $info | Add-Member -NotePropertyName Error -NotePropertyValue $null -Force
+        $gpo = [pscustomobject]@{
+            Id = '11111111-2222-3333-4444-555555555555'; DisplayName = 'R'; Description = ''
+            Status = 'AllSettingsEnabled'; CreationTime = Get-Date; ModificationTime = Get-Date; Owner = 'F\Admins'
+            WmiFilterName = $null; ComputerVersionAD = 1; ComputerVersionSysvol = 1; UserVersionAD = 0; UserVersionSysvol = 0
+            SecurityFiltering = @('Authenticated Users')
+        }
+        $html = New-GPODocumentPage -Gpo $gpo -DomainName 'f.local' -ReportInfo $info -LinkRow @() -Metadata $null
+        $html | Should -Match 'Registry-Werte'
+        $html | Should -Match '<th>Wertname</th>'
+        $html | Should -Match 'HomepageLocation'
+        $html | Should -Match 'https://intranet'
+        $html | Should -Match '\(Default\)'
+        $html | Should -Match 'gpsearch\.azurewebsites\.net'
     }
 }
