@@ -1221,3 +1221,78 @@ Describe 'Registry values (registry.pol)' {
         { Get-GPORegistryRowBatch -GpoId 'x' -PoliciesPath $script:Policies -ThrottleLimit 0 } | Should -Throw
     }
 }
+
+Describe 'Compare-GPOReportFile (offline)' {
+    BeforeAll {
+        function New-ReportXml($Name, $State) {
+            "<?xml version=""1.0"" encoding=""utf-16""?><GPO xmlns=""http://www.microsoft.com/GroupPolicy/Settings""><Name>$Name</Name><Computer><Enabled>true</Enabled><ExtensionData><Extension xmlns:q1=""http://www.microsoft.com/GroupPolicy/Settings/Registry""><q1:Policy><q1:Name>Turn off X</q1:Name><q1:State>$State</q1:State><q1:Category>Windows Components/Foo</q1:Category></q1:Policy></Extension><Name>Registry</Name></ExtensionData></Computer><User><Enabled>true</Enabled></User></GPO>"
+        }
+        function New-BackupFolder($Name, $State, $Homepage) {
+            $root = Join-Path $TestDrive "files\$Name"
+            $machine = Join-Path $root 'DomainSysvol\GPO\Machine'
+            $null = New-Item -ItemType Directory -Path $machine -Force
+            Set-Content -LiteralPath (Join-Path $root 'gpreport.xml') -Value (New-ReportXml 'Baseline' $State) -Encoding Unicode
+            # registry.pol with one REG_SZ value
+            $u = [System.Text.Encoding]::Unicode
+            $bytes = [System.Collections.Generic.List[byte]]::new()
+            $bytes.AddRange([byte[]](0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0))
+            $data = $u.GetBytes($Homepage + [char]0)
+            $semi = [byte[]](0x3B, 0)
+            $bytes.AddRange([byte[]](0x5B, 0)); $bytes.AddRange($u.GetBytes('Software\Policies\Edge' + [char]0)); $bytes.AddRange($semi)
+            $bytes.AddRange($u.GetBytes('HomepageLocation' + [char]0)); $bytes.AddRange($semi)
+            $bytes.AddRange([System.BitConverter]::GetBytes([uint32]1)); $bytes.AddRange($semi)
+            $bytes.AddRange([System.BitConverter]::GetBytes([uint32]$data.Length)); $bytes.AddRange($semi)
+            $bytes.AddRange($data); $bytes.AddRange([byte[]](0x5D, 0))
+            [System.IO.File]::WriteAllBytes((Join-Path $machine 'registry.pol'), $bytes.ToArray())
+            $root
+        }
+        $script:OldFile = Join-Path $TestDrive 'files\old.xml'
+        $script:NewFile = Join-Path $TestDrive 'files\new.xml'
+        $null = New-Item -ItemType Directory -Path (Join-Path $TestDrive 'files') -Force
+        Set-Content -LiteralPath $script:OldFile -Value (New-ReportXml 'Baseline' 'Enabled') -Encoding Unicode
+        Set-Content -LiteralPath $script:NewFile -Value (New-ReportXml 'Baseline' 'Disabled') -Encoding Unicode
+        $script:BackupA = New-BackupFolder 'backupA' 'Enabled' 'https://intranet'
+        $script:BackupB = New-BackupFolder 'backupB' 'Enabled' 'https://other'
+    }
+
+    It 'compares two report XML files without any domain access' {
+        $result = @(Compare-GPOReportFile -ReferencePath $script:OldFile -DifferencePath $script:NewFile -Quiet)
+        $result.Count | Should -Be 1
+        $result[0].Setting | Should -Match 'Turn off X'
+    }
+
+    It 'compares backup folders including their registry values and can skip them' {
+        $result = @(Compare-GPOReportFile -ReferencePath $script:BackupA -DifferencePath $script:BackupB -Quiet)
+        $result.Count | Should -Be 1
+        $result[0].Setting | Should -Match 'HomepageLocation'
+        @(Compare-GPOReportFile -ReferencePath $script:BackupA -DifferencePath $script:BackupB -Quiet -SkipRegistryPol).Count | Should -Be 0
+    }
+
+    It 'compares a backup folder with a report file and writes HTML and CSV with the GPO names as labels' {
+        $out = Join-Path $TestDrive 'files\out'
+        $null = Compare-GPOReportFile -ReferencePath $script:BackupA -DifferencePath $script:NewFile -OutputPath $out -Quiet
+        @(Get-ChildItem -Path $out -Filter 'GPOComparison_*.html').Count | Should -Be 1
+        @(Get-ChildItem -Path $out -Filter 'GPOComparison_*.csv').Count | Should -Be 1
+        (Get-Content -LiteralPath (Get-ChildItem -Path $out -Filter *.html).FullName -Raw) | Should -Match 'Baseline \(backupA\)'
+    }
+
+    It 'prints the console summary unless -Quiet is set' {
+        $console = @(Compare-GPOReportFile -ReferencePath $script:OldFile -DifferencePath $script:NewFile 6>&1 |
+                Where-Object { $_ -is [System.Management.Automation.InformationRecord] })
+        $console.Count | Should -BeGreaterThan 0
+    }
+
+    It 'rejects missing paths, identical paths, folders without gpreport.xml and files that are not GPO reports' {
+        { Compare-GPOReportFile -ReferencePath (Join-Path $TestDrive 'missing.xml') -DifferencePath $script:NewFile } | Should -Throw '*does not exist*'
+        { Compare-GPOReportFile -ReferencePath $script:OldFile -DifferencePath $script:OldFile } | Should -Throw '*nothing to compare*'
+        $empty = Join-Path $TestDrive 'files\emptyfolder'
+        $null = New-Item -ItemType Directory -Path $empty -Force
+        { Compare-GPOReportFile -ReferencePath $empty -DifferencePath $script:NewFile } | Should -Throw '*no gpreport.xml*'
+        $text = Join-Path $TestDrive 'files\note.txt'
+        Set-Content -LiteralPath $text -Value 'hello'
+        { Compare-GPOReportFile -ReferencePath $text -DifferencePath $script:NewFile } | Should -Throw '*not a valid XML*'
+        $other = Join-Path $TestDrive 'files\other.xml'
+        Set-Content -LiteralPath $other -Value '<Root><Name>x</Name></Root>'
+        { Compare-GPOReportFile -ReferencePath $other -DifferencePath $script:NewFile } | Should -Throw '*not a GPO report*'
+    }
+}

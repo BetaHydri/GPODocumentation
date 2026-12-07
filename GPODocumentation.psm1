@@ -1400,6 +1400,121 @@ function Invoke-GPOCompareCore {
     $result
 }
 
+function Resolve-GPOReportSource {
+    # Reads a GPO report XML file or a GPO backup folder (gpreport.xml, optionally DomainSysvol\GPO with registry.pol).
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param([Parameter(Mandatory)][string]$Path)
+
+    $item = Get-Item -LiteralPath $Path -ErrorAction Stop
+    $contentFolder = $null
+    if ($item.PSIsContainer) {
+        $xmlFile = Join-Path $item.FullName 'gpreport.xml'
+        if (-not (Test-Path -LiteralPath $xmlFile)) {
+            throw "'$Path' contains no gpreport.xml. Specify a GPO backup folder ({GUID}) or a GPO report XML file."
+        }
+        $candidate = Join-Path $item.FullName 'DomainSysvol\GPO'
+        if (Test-Path -LiteralPath $candidate) { $contentFolder = $candidate }
+    } else {
+        $xmlFile = $item.FullName
+    }
+    $text = Get-Content -LiteralPath $xmlFile -Raw -ErrorAction Stop
+    try {
+        $doc = [xml]$text
+    } catch {
+        throw "'$xmlFile' is not a valid XML file: $($_.Exception.Message)"
+    }
+    $nameNode = $doc.SelectSingleNode("/*[local-name()='GPO']/*[local-name()='Name']")
+    if (-not $nameNode) { throw "'$xmlFile' is not a GPO report (no GPO/Name element)." }
+    [pscustomobject]@{ Xml = $text; Name = $nameNode.InnerText; ContentFolder = $contentFolder; File = $xmlFile }
+}
+
+function Compare-GPOReportFile {
+    <#
+    .SYNOPSIS
+        Compares the settings of two GPOs from report XML files or GPO backup folders (offline, no domain needed).
+    .DESCRIPTION
+        Works without a domain, a domain controller or the GroupPolicy module. Typical uses: compare a GPO against a
+        Microsoft security baseline or a GPO backup, or compare the GPO as it was in an old backup with the current
+        report. Each path is either
+        - a GPO report XML file (Get-GPOReport -ReportType Xml, or <run>\Reports\*.xml of New-GPODocumentation), or
+        - a GPO backup folder ({GUID} with gpreport.xml, as written by Backup-GPO and in Microsoft baselines).
+        The registry values (registry.pol) are included when a backup folder contains them (DomainSysvol\GPO);
+        a report XML file alone does not contain registry keys and value names.
+    .PARAMETER ReferencePath
+        Report XML file or backup folder of the reference GPO.
+    .PARAMETER DifferencePath
+        Report XML file or backup folder of the GPO compared against the reference.
+    .PARAMETER OutputPath
+        Folder for GPOComparison_<timestamp>.html and .csv. Nothing is written when omitted.
+    .PARAMETER IncludeEqual
+        Also return settings that are identical.
+    .PARAMETER SkipRegistryPol
+        Do not include the registry values (registry.pol) of backup folders.
+    .PARAMETER Quiet
+        Suppress the console summary of the differences. The result objects are still returned.
+    .EXAMPLE
+        Compare-GPOReportFile -ReferencePath '.\Baseline\GPOs\{GUID}' -DifferencePath '.\Backup\{GUID}' -OutputPath C:\Reports
+    .EXAMPLE
+        Compare-GPOReportFile -ReferencePath .\old\Reports\Baseline.xml -DifferencePath .\new\Reports\Baseline.xml
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateScript({ if (Test-Path -LiteralPath $_) { $true } else { throw "The path '$_' does not exist." } })]
+        [string]$ReferencePath,
+
+        [Parameter(Mandatory)]
+        [ValidateScript({ if (Test-Path -LiteralPath $_) { $true } else { throw "The path '$_' does not exist." } })]
+        [string]$DifferencePath,
+
+        [ValidateScript({ Assert-FolderPath $_ })]
+        [string]$OutputPath,
+
+        [switch]$IncludeEqual,
+        [switch]$SkipRegistryPol,
+        [switch]$Quiet
+    )
+
+    $referenceFull = (Resolve-Path -LiteralPath $ReferencePath).ProviderPath.TrimEnd('\', '/')
+    $differenceFull = (Resolve-Path -LiteralPath $DifferencePath).ProviderPath.TrimEnd('\', '/')
+    if ($referenceFull -eq $differenceFull) {
+        throw "ReferencePath and DifferencePath are the same ('$ReferencePath'), there is nothing to compare."
+    }
+    if ($OutputPath) { $OutputPath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($OutputPath) }
+
+    $reference = Resolve-GPOReportSource -Path $referenceFull
+    $difference = Resolve-GPOReportSource -Path $differenceFull
+    $rowsOf = {
+        param($source)
+        @(Get-GPOSettingRow -XmlText $source.Xml)
+        if (-not $SkipRegistryPol -and $source.ContentFolder) { @(Get-GPORegistryFolderRow -Folder $source.ContentFolder) }
+    }
+    $result = @(Compare-GPOSettingRow -ReferenceRow (& $rowsOf $reference) -DifferenceRow (& $rowsOf $difference) -IncludeEqual:$IncludeEqual)
+
+    $referenceLabel = $reference.Name
+    $differenceLabel = $difference.Name
+    if ($referenceLabel -eq $differenceLabel) {
+        $referenceLabel = '{0} ({1})' -f $referenceLabel, (Split-Path -Path $referenceFull -Leaf)
+        $differenceLabel = '{0} ({1})' -f $differenceLabel, (Split-Path -Path $differenceFull -Leaf)
+    }
+    if ($OutputPath) {
+        $null = New-Item -ItemType Directory -Path $OutputPath -Force
+        $stem = Join-Path $OutputPath ('GPOComparison_{0}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        Write-Utf8File -Path "$stem.html" -Content (New-GPOComparePage -ReferenceLabel $referenceLabel `
+                -DifferenceLabel $differenceLabel -Result $result -Title 'GPO-Vergleich (Dateien)')
+        Write-CsvFile -Path "$stem.csv" -InputObject $result
+        Write-Verbose "Report written to $stem.html"
+    }
+    if (-not $Quiet) {
+        Show-GPOSettingComparison -Result $result -ReferenceLabel $referenceLabel -DifferenceLabel $differenceLabel
+    }
+    $result
+}
+
 function Get-AppliedGroupPolicies {
     <#
     .SYNOPSIS
@@ -3198,10 +3313,22 @@ function Get-GPORegistrySettingRow {
 
     $folder = Join-Path $PoliciesPath ('{{{0}}}' -f $GpoId.Trim('{', '}'))
     if (-not (Test-Path -LiteralPath $folder)) { throw "GPO folder not found: $folder" }
+    Get-GPORegistryFolderRow -Folder $folder -Source $Source
+}
+
+function Get-GPORegistryFolderRow {
+    # Registry values of a GPO content folder (SYSVOL GPO folder or <backup>\DomainSysvol\GPO) as setting rows.
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$Folder,
+        [string]$Source = ''
+    )
+
     foreach ($scope in 'Computer', 'User') {
         $subFolder = if ($scope -eq 'Computer') { 'Machine' } else { 'User' }
         $hive = if ($scope -eq 'Computer') { 'HKLM' } else { 'HKCU' }
-        $file = Join-Path $folder "$subFolder\registry.pol"
+        $file = Join-Path $Folder "$subFolder\registry.pol"
         if (-not (Test-Path -LiteralPath $file)) { continue }
         foreach ($entry in (Get-GPORegistryPolicy -Path $file)) {
             $setting = if ($entry.ValueName) { '{0}\{1}\{2}' -f $hive, $entry.Key, $entry.ValueName } else { '{0}\{1}' -f $hive, $entry.Key }
@@ -4504,7 +4631,7 @@ function Invoke-GPODocumentationCore {
 #endregion
 
 Export-ModuleMember -Function @(
-    'New-GPODocumentation', 'Get-EmptyGPO', 'Compare-GPODocumentation', 'Compare-GPO', 'Compare-GroupPolicySettings',
+    'New-GPODocumentation', 'Get-EmptyGPO', 'Compare-GPODocumentation', 'Compare-GPO', 'Compare-GPOReportFile', 'Compare-GroupPolicySettings',
     'Show-GPODocumentationSummary', 'Show-GPORunComparison', 'Show-GPOSettingComparison',
     'Get-GPOCpassword', 'Get-GPORegistryPolicy', 'Get-GPORegistrySettingRow', 'Get-GPOReportRegistryRow', 'Get-GPORegistryRowBatch',
     'Get-GPOSettingConflict', 'Write-GPORunManifest', 'Test-GPODocumentationIntegrity', 'Remove-GPOOldRun',

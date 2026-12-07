@@ -82,6 +82,21 @@ Läufe der Version 1.0.0 (ohne `GpoId` in `Settings.csv` und ohne `Containers.cs
 vergleichen. Dann werden Einstellungen über den GPO-Namen zugeordnet, und Container-Änderungen beschränken sich auf
 Block Inheritance von OUs mit Links.
 
+## GPOs aus Dateien vergleichen (offline, Baselines)
+
+`Compare-GPOReportFile` vergleicht zwei GPOs ohne Domäne, Domänencontroller oder GroupPolicy-Modul. Jeder Pfad ist
+eine GPO-Report-XML-Datei (`Get-GPOReport -ReportType Xml` oder `<Lauf>\Reports\*.xml`) oder ein GPO-Backup-Ordner
+(`{GUID}` mit `gpreport.xml`, wie von `Backup-GPO`, von diesem Tool in `<Lauf>\Backup\` und in den Microsoft Security
+Baselines geschrieben). Typische Einsätze: GPO gegen eine Microsoft-Baseline, GPO gegen ein altes Backup, GPO von
+Kunde A gegen Kunde B.
+
+```powershell
+Compare-GPOReportFile -ReferencePath '.\Baseline\GPOs\{GUID}' -DifferencePath '.\Backup\{GUID}' -OutputPath C:\Reports
+```
+
+Registry-Werte (`registry.pol`) werden bei Backup-Ordnern berücksichtigt, eine reine XML-Datei enthält sie nicht
+(`-SkipRegistryPol` lässt sie weg). Ergebnis, Konsolenübersicht und HTML/CSV-Report entsprechen `Compare-GPO`.
+
 ## GPOs ohne Einstellungen finden
 
 `Get-EmptyGPO` findet GPOs, die keine einzige konfigurierte Einstellung enthalten. Eine **verknüpfte** leere GPO

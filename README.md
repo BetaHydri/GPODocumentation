@@ -81,6 +81,21 @@ Runs created by version 1.0.0 (without `GpoId` in `Settings.csv` and without `Co
 well. In that case settings are matched via the GPO name, and container changes are limited to Block Inheritance
 of OUs that have links.
 
+## Compare GPOs from files (offline, baselines)
+
+`Compare-GPOReportFile` compares two GPOs without a domain, a domain controller or the GroupPolicy module. Each path is
+a GPO report XML file (`Get-GPOReport -ReportType Xml`, or `<run>\Reports\*.xml`) or a GPO backup folder (`{GUID}` with
+`gpreport.xml`, as written by `Backup-GPO`, by this tool in `<run>\Backup\` and in Microsoft security baselines).
+Typical uses: GPO versus a Microsoft baseline, GPO versus an old backup, GPO of customer A versus customer B.
+
+```powershell
+Compare-GPOReportFile -ReferencePath '.\Baseline\GPOs\{GUID}' -DifferencePath '.\Backup\{GUID}' -OutputPath C:\Reports
+```
+
+Registry values (`registry.pol`) are included for backup folders, a bare XML file does not contain them
+(`-SkipRegistryPol` leaves them out). The result, the console summary and the HTML/CSV report are the same as for
+`Compare-GPO`.
+
 ## Find GPOs without settings
 
 `Get-EmptyGPO` finds GPOs that do not contain a single configured setting. A **linked** empty GPO has no effect,
