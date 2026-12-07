@@ -295,7 +295,7 @@ Describe 'End to end with contract-enforcing mocks' {
         Mock -ModuleName GPODocumentation Get-ADObject { }
         Mock -ModuleName GPODocumentation Get-ADReplicationAttributeMetadata {
             [pscustomobject]@{
-                AttributeName = $Properties[0]
+                AttributeName = @($Properties)[0]
                 LastOriginatingChangeTime = [datetime]'2026-12-07 10:12:30'
                 LastOriginatingChangeDirectoryServerIdentity = 'CN=NTDS Settings,CN=DC2,CN=Servers,CN=Site1,CN=Sites,CN=Configuration,DC=f,DC=local'
             }

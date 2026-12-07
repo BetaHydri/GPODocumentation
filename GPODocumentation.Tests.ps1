@@ -129,6 +129,16 @@ Describe 'Invoke-AsCredential' {
 
 Describe 'Resolve-GPOTarget' {
     BeforeAll {
+        # Stubs with the real parameters for machines without RSAT, so the commands can be mocked.
+        $script:TargetStubs = [System.Collections.Generic.List[string]]::new()
+        if (-not (Get-Command Get-ADDomainController -ErrorAction SilentlyContinue)) {
+            function global:Get-ADDomainController { [CmdletBinding()] param($Identity, $DomainName, $Service, $SiteName, $Server, $Credential, [switch]$Discover, [switch]$ForceDiscover, [switch]$NextClosestSite) }
+            $script:TargetStubs.Add('Get-ADDomainController')
+        }
+        if (-not (Get-Command Get-ADDomain -ErrorAction SilentlyContinue)) {
+            function global:Get-ADDomain { [CmdletBinding()] param($Identity, $Server, $Credential, [switch]$Current) }
+            $script:TargetStubs.Add('Get-ADDomain')
+        }
         Mock -ModuleName GPODocumentation Get-CimInstance {
             [pscustomobject]@{ PartOfDomain = $true; Domain = 'computer.local'; Name = 'SRV01' }
         }
@@ -139,6 +149,10 @@ Describe 'Resolve-GPOTarget' {
                 DomainSID = [pscustomobject]@{ Value = 'S-1-5-21-1' }
             }
         }
+    }
+
+    AfterAll {
+        foreach ($name in $script:TargetStubs) { Remove-Item -Path "Function:\$name" -ErrorAction SilentlyContinue }
     }
 
     It 'uses the domain of the computer, not of the logged-on account' {
@@ -1350,7 +1364,7 @@ Describe 'Change origin (replication metadata and event 5136)' {
             $global:ChangeOriginFake.Calls.Add("$Object|$($Properties -join ',')")
             if ($global:ChangeOriginFake.Fail) { throw 'Insufficient access rights' }
             [pscustomobject]@{
-                AttributeName = $Properties[0]
+                AttributeName = @($Properties)[0]
                 LastOriginatingChangeTime = [datetime]'2026-12-07 10:12:30'
                 LastOriginatingChangeDirectoryServerIdentity = 'CN=NTDS Settings,CN=DC2,CN=Servers,CN=Site1,CN=Sites,CN=Configuration,DC=corp,DC=local'
             }
@@ -1448,8 +1462,12 @@ Describe 'Change origin (replication metadata and event 5136)' {
         $actor.Actor | Should -Be 'CORP\jan.admin'
         $global:ChangeOriginFake.Computer | Should -Be 'dc2.corp.local'
         $global:ChangeOriginFake.Query | Should -Match 'EventID=5136'
-        $global:ChangeOriginFake.Query | Should -Match "@SystemTime>='2026-12-07T09:10:30\.000Z'"
-        $global:ChangeOriginFake.Query | Should -Match "@SystemTime<='2026-12-07T09:14:30\.000Z'"
+        # the module converts the local change time to UTC, so the expected window depends on the time zone of the machine
+        $changeUtc = ([datetime]'2026-12-07 10:12:30').ToUniversalTime()
+        $from = $changeUtc.AddSeconds(-120).ToString("yyyy-MM-dd'T'HH:mm:ss.000'Z'", [cultureinfo]::InvariantCulture)
+        $to = $changeUtc.AddSeconds(120).ToString("yyyy-MM-dd'T'HH:mm:ss.000'Z'", [cultureinfo]::InvariantCulture)
+        $global:ChangeOriginFake.Query | Should -Match ([regex]::Escape("@SystemTime>='$from'"))
+        $global:ChangeOriginFake.Query | Should -Match ([regex]::Escape("@SystemTime<='$to'"))
     }
 
     It 'explains why no account was found instead of guessing' {
