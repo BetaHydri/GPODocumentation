@@ -59,8 +59,13 @@ Die Versionshistorie steht in [CHANGELOG.md](../CHANGELOG.md). Eine Beispielkonf
 ## Tests
 
 ```powershell
+.\tools\Invoke-Tests.ps1            # installiert bei Bedarf Pester 5.7.1 und PSScriptAnalyzer, führt alle Tests aus, Exitcode 1 bei Fehlern
 Invoke-Pester -Path .\GPODocumentation.Tests.ps1, .\GPODocumentation.Contract.Tests.ps1, .\GPODocumentation.Batch.Tests.ps1
 ```
+
+Jeder Push und jeder Pull Request führt die Tests unter PowerShell 7 und unter Windows PowerShell 5.1 aus (GitHub
+Actions, [ci.yml](../.github/workflows/ci.yml)) und prüft die Dokumentationslinks (`tools/Test-DocLinks.ps1`: relative
+Links und das deutsche/englische Gegenstück jedes Dokuments).
 
 - `GPODocumentation.Tests.ps1`: Unit-Tests der Logik (Parsing, Vergleich, Rendering, Validierung).
 - `GPODocumentation.Batch.Tests.ps1`: Batch-Betrieb (JSON-Konfiguration, Geheimnis-Verweise, Ziele, Benachrichtigungen).

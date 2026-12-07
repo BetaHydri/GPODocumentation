@@ -3,6 +3,7 @@ GPODocumentation/
 GPO-Dokumentation/
 *.log
 testResults.xml
+TestResults/
 
 # Previous script, kept locally only
 Legacy/

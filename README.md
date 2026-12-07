@@ -2,6 +2,8 @@
 
 **English** | [Deutsch](README.de.md)
 
+[![CI](https://github.com/BetaHydri/GPODocumentation/actions/workflows/ci.yml/badge.svg)](https://github.com/BetaHydri/GPODocumentation/actions/workflows/ci.yml)
+
 PowerShell module that creates **revision-proof documentation of Active Directory Group Policy** (inventory,
 links and Link Order per OU, effective precedence, settings, change log, backup/rollback) and **compares GPOs**,
 the applied GPOs of servers, and **two assessments over time** (what changed since the last documentation).

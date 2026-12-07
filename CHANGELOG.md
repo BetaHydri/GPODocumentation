@@ -5,7 +5,18 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.10.2] - 2026-12-07
+
+### Added
+
+- Continuous integration (GitHub Actions, `.github/workflows/ci.yml`): every push and pull request runs all Pester
+  tests and PSScriptAnalyzer on PowerShell 7 and on Windows PowerShell 5.1, and checks the documentation links and the
+  German/English twins. `tools/Invoke-Tests.ps1` runs the same locally (installs missing modules, exit code 1 on failure).
+
+### Fixed
+
+- A test assumed that `.Count` exists on a single object; it failed on Windows PowerShell 5.1 (found when the test suite
+  was run on 5.1 for the first time; the module itself was not affected).
 
 ### Documentation
 

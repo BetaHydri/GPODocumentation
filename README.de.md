@@ -2,6 +2,8 @@
 
 [English](README.md) | **Deutsch**
 
+[![CI](https://github.com/BetaHydri/GPODocumentation/actions/workflows/ci.yml/badge.svg)](https://github.com/BetaHydri/GPODocumentation/actions/workflows/ci.yml)
+
 PowerShell-Modul, das eine **revisionssichere Dokumentation der Active-Directory-Gruppenrichtlinien** erstellt
 (Inventar, Verknüpfungen und Link-Order je OU, effektive Reihenfolge, Einstellungen, Change Log,
 Backup/Rollback) und **GPOs vergleicht**, die angewendeten GPOs von Servern sowie **zwei Assessments im

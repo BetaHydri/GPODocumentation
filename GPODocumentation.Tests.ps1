@@ -561,9 +561,9 @@ Describe 'Compare-GPODocumentation' {
 
     It 'reports setting changes using the GPO name mapping of an old run' {
         (& $script:Find 'Setting' 'Changed' 'Setting2').NewValue | Should -Match 'B'
-        (& $script:Find 'Setting' 'Added' 'Added').Count | Should -Be 1
-        (& $script:Find 'Setting' 'Removed' 'Gone').Count | Should -Be 1
-        (& $script:Find 'Setting' 'Changed' 'Setting1').Count | Should -Be 0
+        @(& $script:Find 'Setting' 'Added' 'Added').Count | Should -Be 1
+        @(& $script:Find 'Setting' 'Removed' 'Gone').Count | Should -Be 1
+        @(& $script:Find 'Setting' 'Changed' 'Setting1').Count | Should -Be 0
     }
 
     It 'reports a Block Inheritance change even if only one run has Containers.csv' {
