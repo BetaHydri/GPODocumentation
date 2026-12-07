@@ -209,7 +209,9 @@ The native GPO report does not contain the registry key and value name of an adm
 <https://gpsearch.azurewebsites.net/> (search by registry key or value name). Delete markers (`**del.`,
 `**DeleteValues`, `**DeleteKeys`) are shown as such, a GPO folder that cannot be read raises a warning. The values take
 part in `Compare-GPO`, `Compare-GroupPolicySettings`, the run comparison and the conflict detection. Skip with
-`-SkipRegistryPol`; `Get-GPORegistryPolicy -Path <registry.pol>` reads a single file.
+`-SkipRegistryPol`; `Get-GPORegistryPolicy -Path <registry.pol>` reads a single file. On PowerShell 7+ the files of
+20 or more GPOs are read in parallel (`-ThrottleLimit`, default 8, also with `-Credential`); Windows PowerShell 5.1 reads
+sequentially.
 
 ## Comments
 

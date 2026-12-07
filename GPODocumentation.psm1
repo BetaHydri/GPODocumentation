@@ -2335,7 +2335,7 @@ function New-GPODocumentPage {
     foreach ($c in ($ChangeLog | Where-Object { $_.GpoId -eq $Gpo.Id } | Sort-Object Date -Descending)) {
         $changeRows.Add((Format-ChangeRow -Change $c))
     }
-    [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Datum', '&Auml;nderung', 'Details', 'Erfasst von' `
+    [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Datum', '&Auml;nderung', 'Details', 'Erstellt von' `
                 -Row $changeRows -EmptyText 'Keine &Auml;nderungen seit Beginn der Dokumentation erkannt.'))
 
     [void]$sb.AppendLine('<h2>Wiederherstellung / Rollback</h2>')
@@ -2543,7 +2543,7 @@ function New-GPOIndexPage {
     foreach ($c in ($ChangeLog | Sort-Object Date -Descending | Select-Object -First $MaxChangeRows)) {
         $changeRows.Add((Format-ChangeRow -Change $c -IncludeGpo))
     }
-    [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Datum', '&Auml;nderung', 'GPO', 'Details', 'Erfasst von' -Row $changeRows))
+    [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Datum', '&Auml;nderung', 'GPO', 'Details', 'Erstellt von' -Row $changeRows))
 
     ConvertTo-HtmlPage -Title "GPO-Dokumentation $DomainName" -Body $sb.ToString()
 }
@@ -3228,6 +3228,69 @@ function Get-GPORegistrySettingRow {
                 RegType      = $(if ($entry.Action -eq 'Set') { $entry.Type } else { $entry.Action })
                 RegData      = $(if ($entry.Action -eq 'Set') { $entry.Data } else { '' })
             }
+        }
+    }
+}
+
+function Get-GPORegistryRowBatch {
+    <#
+    .SYNOPSIS
+        Reads the registry values of many GPOs, in parallel on PowerShell 7 and sequentially on Windows PowerShell 5.1.
+    .DESCRIPTION
+        Returns one object per GPO with GpoId, Row and Error. Parallel processing (ForEach-Object -Parallel) is only
+        used on PowerShell 7+ with at least 20 GPOs and -ThrottleLimit greater than 1. Impersonation of an alternate
+        credential is bound to a thread, so every parallel worker logs on with the credential itself.
+    .PARAMETER GpoId
+        GPO ids (GUIDs).
+    .PARAMETER PoliciesPath
+        Policies folder, e.g. \\dc01\SYSVOL\corp.local\Policies.
+    .PARAMETER Credential
+        Alternate network credential (as in New-GPODocumentation), applied in every worker.
+    .PARAMETER ThrottleLimit
+        Maximum number of parallel workers (1 = sequential).
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [string[]]$GpoId,
+
+        [Parameter(Mandatory)]
+        [string]$PoliciesPath,
+
+        [pscredential]$Credential,
+
+        [ValidateRange(1, 64)]
+        [int]$ThrottleLimit = 8
+    )
+
+    $parallel = $PSVersionTable.PSVersion.Major -ge 7 -and $ThrottleLimit -gt 1 -and $GpoId.Count -ge 20
+    if (-not $parallel) {
+        foreach ($id in $GpoId) {
+            try {
+                [pscustomobject]@{ GpoId = $id; Row = @(Get-GPORegistrySettingRow -GpoId $id -PoliciesPath $PoliciesPath); Error = $null }
+            } catch {
+                [pscustomobject]@{ GpoId = $id; Row = @(); Error = $_.Exception.Message }
+            }
+        }
+        return
+    }
+
+    $modulePath = $ExecutionContext.SessionState.Module.Path
+    $GpoId | ForEach-Object -ThrottleLimit $ThrottleLimit -Parallel {
+        $id = $_
+        if (-not (Get-Module -Name GPODocumentation)) { Import-Module -Name $using:modulePath }
+        try {
+            $rows = @(Invoke-AsCredential -Credential $using:Credential -ArgumentList $id, $using:PoliciesPath -ScriptBlock {
+                    param($gpoId, $policies)
+                    Get-GPORegistrySettingRow -GpoId $gpoId -PoliciesPath $policies
+                })
+            [pscustomobject]@{ GpoId = $id; Row = $rows; Error = $null }
+        } catch {
+            [pscustomobject]@{ GpoId = $id; Row = @(); Error = $_.Exception.Message }
         }
     }
 }
@@ -4050,6 +4113,9 @@ function New-GPODocumentation {
         Do not read the registry values (registry.pol in SYSVOL: key, value name, type, data) of the GPOs. Without
         this switch they are documented in the category "Registry-Werte" and in RegistryValues.csv, so a setting
         can be looked up (for example at https://gpsearch.azurewebsites.net/).
+    .PARAMETER ThrottleLimit
+        Maximum number of parallel workers for reading the registry values (1-64, default 8). Parallel processing
+        is only used on PowerShell 7+ and with at least 20 GPOs; Windows PowerShell 5.1 reads sequentially.
     .PARAMETER KeepRuns
         Keep only the newest n run folders of the domain after the run (minimum 2, 0 = keep all). ChangeLog.csv,
         GPOMetadata.csv and State are never deleted.
@@ -4096,6 +4162,9 @@ function New-GPODocumentation {
         [switch]$RequireComment,
         [switch]$SkipSysvolScan,
         [switch]$SkipRegistryPol,
+
+        [ValidateRange(1, 64)]
+        [int]$ThrottleLimit = 8,
 
         [ValidateScript({ if ($_ -eq 0 -or ($_ -ge 2 -and $_ -le 1000)) { $true } else { throw 'KeepRuns must be 0 (keep all) or between 2 and 1000.' } })]
         [int]$KeepRuns = 0,
@@ -4150,6 +4219,7 @@ function New-GPODocumentation {
         RequireComment = $RequireComment
         SkipSysvolScan = $SkipSysvolScan
         SkipRegistryPol = $SkipRegistryPol
+        ThrottleLimit   = $ThrottleLimit
         KeepRuns       = $KeepRuns
         Forest         = $target.Forest
         NetBiosName    = $target.NetBiosName
@@ -4194,6 +4264,7 @@ function Invoke-GPODocumentationCore {
         [int]$KeepRuns = 0,
         [string]$Forest,
         [string]$NetBiosName,
+        [ValidateRange(1, 64)][int]$ThrottleLimit = 8,
         [System.Collections.Specialized.OrderedDictionary]$RunInfo
     )
 
@@ -4276,17 +4347,16 @@ function Invoke-GPODocumentationCore {
     $registryValueCount = 0
     if (-not $SkipRegistryPol) {
         $policiesPath = '\\{0}\SYSVOL\{1}\Policies' -f $Server.Trim(), $Domain.Trim()
-        foreach ($gpo in $inventory) {
-            $info = $reportInfoById[$gpo.Id]
-            if (-not $info -or $info.Error) { continue }
-            try {
-                $registryRows = @(Get-GPORegistrySettingRow -GpoId $gpo.Id -PoliciesPath $policiesPath)
-                $registryValueCount += $registryRows.Count
-                $info.Settings = @($info.Settings) + $registryRows
-            } catch {
+        $readableIds = @($inventory | Where-Object { $reportInfoById[$_.Id] -and -not $reportInfoById[$_.Id].Error } | ForEach-Object { $_.Id })
+        foreach ($result in @(Get-GPORegistryRowBatch -GpoId $readableIds -PoliciesPath $policiesPath -Credential $Credential -ThrottleLimit $ThrottleLimit)) {
+            if ($result.Error) {
                 $registryErrors++
-                Write-Warning "Registry values of '$($gpo.DisplayName)' could not be read: $($_.Exception.Message)"
+                Write-Warning "Registry values of '$($nameById[$result.GpoId])' could not be read: $($result.Error)"
+                continue
             }
+            $registryValueCount += @($result.Row).Count
+            $info = $reportInfoById[$result.GpoId]
+            $info.Settings = @($info.Settings) + @($result.Row)
         }
     }
     foreach ($gpo in $inventory) {
@@ -4436,7 +4506,7 @@ function Invoke-GPODocumentationCore {
 Export-ModuleMember -Function @(
     'New-GPODocumentation', 'Get-EmptyGPO', 'Compare-GPODocumentation', 'Compare-GPO', 'Compare-GroupPolicySettings',
     'Show-GPODocumentationSummary', 'Show-GPORunComparison', 'Show-GPOSettingComparison',
-    'Get-GPOCpassword', 'Get-GPORegistryPolicy', 'Get-GPORegistrySettingRow', 'Get-GPOReportRegistryRow',
+    'Get-GPOCpassword', 'Get-GPORegistryPolicy', 'Get-GPORegistrySettingRow', 'Get-GPOReportRegistryRow', 'Get-GPORegistryRowBatch',
     'Get-GPOSettingConflict', 'Write-GPORunManifest', 'Test-GPODocumentationIntegrity', 'Remove-GPOOldRun',
     'Import-GPORun', 'Compare-GPORunData', 'New-GPORunComparePage',
     'Resolve-GPOTarget', 'Invoke-AsCredential',

@@ -1191,4 +1191,33 @@ Describe 'Registry values (registry.pol)' {
         $html | Should -Match '\(Default\)'
         $html | Should -Match 'gpsearch\.azurewebsites\.net'
     }
+
+    It 'reads many GPOs in parallel on PowerShell 7 with the same result as sequentially and reports unreadable ones' -Skip:($PSVersionTable.PSVersion.Major -lt 7) {
+        $ids = foreach ($n in 1..24) { 'dddddddd-0000-0000-0000-{0:D12}' -f $n }
+        foreach ($gpoNumber in 1..24) {
+            $folder = Join-Path $script:Policies ('{{{0}}}\Machine' -f $ids[$gpoNumber - 1])
+            $null = New-Item -ItemType Directory -Path $folder -Force
+            [System.IO.File]::WriteAllBytes((Join-Path $folder 'registry.pol'), (New-PRegBytes -Entry @(
+                        @{ Key = 'Software\Policies\Bulk'; Name = "Value$gpoNumber"; Type = 4; Data = [System.BitConverter]::GetBytes([uint32]$gpoNumber) })))
+        }
+        $requested = @($ids) + 'dddddddd-0000-0000-0000-999999999999'
+        $parallel = @(Get-GPORegistryRowBatch -GpoId $requested -PoliciesPath $script:Policies -ThrottleLimit 4)
+        $sequential = @(Get-GPORegistryRowBatch -GpoId $requested -PoliciesPath $script:Policies -ThrottleLimit 1)
+        $parallel.Count | Should -Be 25
+        $sequential.Count | Should -Be 25
+        foreach ($id in $ids) {
+            $p = $parallel | Where-Object GpoId -eq $id
+            $s = $sequential | Where-Object GpoId -eq $id
+            $p.Error | Should -BeNullOrEmpty
+            @($p.Row).Count | Should -Be 1
+            $p.Row[0].Setting | Should -Be $s.Row[0].Setting
+            $p.Row[0].Value | Should -Be $s.Row[0].Value
+        }
+        ($parallel | Where-Object GpoId -eq 'dddddddd-0000-0000-0000-999999999999').Error | Should -Match 'GPO folder not found'
+    }
+
+    It 'handles an empty GPO list and rejects an invalid throttle limit' {
+        @(Get-GPORegistryRowBatch -GpoId @() -PoliciesPath $script:Policies).Count | Should -Be 0
+        { Get-GPORegistryRowBatch -GpoId 'x' -PoliciesPath $script:Policies -ThrottleLimit 0 } | Should -Throw
+    }
 }

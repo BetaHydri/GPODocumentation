@@ -215,7 +215,8 @@ Der native GPO-Report enthält weder Registry-Schlüssel noch Wertname einer Adm
 (`**del.`, `**DeleteValues`, `**DeleteKeys`) werden als solche angezeigt, ein nicht lesbarer GPO-Ordner erzeugt eine
 Warnung. Die Werte fließen in `Compare-GPO`, `Compare-GroupPolicySettings`, den Lauf-Vergleich und die
 Konflikterkennung ein. Abschaltbar mit `-SkipRegistryPol`; `Get-GPORegistryPolicy -Path <registry.pol>` liest eine
-einzelne Datei.
+einzelne Datei. Unter PowerShell 7+ werden die Dateien ab 20 GPOs parallel gelesen (`-ThrottleLimit`, Standard 8,
+auch mit `-Credential`); Windows PowerShell 5.1 liest sequenziell.
 
 ## Kommentare
 

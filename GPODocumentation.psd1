@@ -15,6 +15,7 @@
         'Get-GPORegistryPolicy'
         'Get-GPORegistrySettingRow'
         'Get-GPOReportRegistryRow'
+        'Get-GPORegistryRowBatch'
         'Get-GPOSettingConflict'
         'Write-GPORunManifest'
         'Test-GPODocumentationIntegrity'
