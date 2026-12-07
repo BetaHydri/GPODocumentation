@@ -486,6 +486,15 @@ Describe 'End to end with contract-enforcing mocks' {
         $second = $all2 | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] } | Select-Object -Last 1
         $w2 | Should -BeNullOrEmpty
         $second.ChangeCount | Should -BeGreaterThan 0
+        # The result carries the changes of this run, ready for Send-GPODocumentationNotification.
+        @($second.Changes | Where-Object Type -eq 'SettingsChanged').ChangedOnDc | Should -Be 'DC2'
+        $second.Forest | Should -Be 'f.local'
+        $second.DomainController | Should -Be 'dc1.f.local'
+        Mock -ModuleName GPODocumentation Invoke-RestMethod { $global:GpoDocFake.WebhookBody = [System.Text.Encoding]::UTF8.GetString($Body); 'ok' }
+        $notification = $second | Send-GPODocumentationNotification -Uri 'https://hooks.example.com/gpo' -Format Generic
+        $notification.Sent | Should -BeTrue
+        $global:GpoDocFake.WebhookBody | Should -Match 'SettingsChanged'
+        $global:GpoDocFake.WebhookBody | Should -Match '"changedOnDc":"DC2"'
         $log = Get-Content -LiteralPath (Join-Path $script:Out 'f.local\ChangeLog.csv') -Raw
         $log | Should -Match 'GpoRemoved'
         $log | Should -Match 'SettingsChanged'

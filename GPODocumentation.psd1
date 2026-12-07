@@ -1,6 +1,6 @@
 @{
     RootModule            = 'GPODocumentation.psm1'
-    ModuleVersion         = '1.8.1'
+    ModuleVersion         = '1.9.0'
     GUID                  = '6f0d3c1e-4b52-4a7e-9d0b-2c5a8e7f1a43'
     Author                = 'Jan Tiedemann'
     Copyright             = '(c) 2026 Jan Tiedemann. Licensed under the MIT License.'
@@ -8,6 +8,10 @@
     PowerShellVersion     = '5.1'
     FunctionsToExport     = @(
         'New-GPODocumentation'
+        'Send-GPODocumentationNotification'
+        'New-GPONotice'
+        'New-GPONotificationPayload'
+        'Get-GPONotificationState'
         'Show-GPODocumentationSummary'
         'Show-GPORunComparison'
         'Show-GPOSettingComparison'

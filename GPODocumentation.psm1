@@ -4287,6 +4287,477 @@ function Show-GPOSettingComparison {
 
 #endregion
 
+#region Notifications (webhooks and ticket systems)
+
+# Findings that are reported as critical (severity "critical") by Send-GPODocumentationNotification.
+$script:CriticalFindingCode = @('CpasswordFound', 'NonAdminEdit', 'NoAuthenticatedUsersRead', 'UnknownTrustee')
+
+function Get-GPONotificationState {
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param([Parameter(Mandatory)][string]$Path)
+
+    $state = @{}
+    if (Test-Path -LiteralPath $Path) {
+        try {
+            $json = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($property in $json.PSObject.Properties) { $state[$property.Name] = [string]$property.Value }
+        } catch {
+            Write-Warning "Notification state '$Path' is unreadable and is ignored: $($_.Exception.Message)"
+        }
+    }
+    $state
+}
+
+function New-GPONotice {
+    <#
+    .SYNOPSIS
+        Decides whether a documentation result is worth a notification and builds the message content.
+    .DESCRIPTION
+        Returns nothing when there is nothing to report. Findings that were already reported (state in $Notified) are
+        left out unless -Repeat is set, so a nightly run does not create the same ticket again and again.
+    .PARAMETER Result
+        Output of New-GPODocumentation.
+    .PARAMETER NotifyOn
+        Changes, CriticalFindings, Findings or Always.
+    .PARAMETER CriticalFinding
+        Finding codes that count as critical.
+    .PARAMETER Notified
+        Hashtable of already reported findings (key GpoId|Code).
+    .PARAMETER Repeat
+        Report findings again although they were reported before.
+    .PARAMETER MaxItem
+        Maximum number of changes and of findings listed in the text.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][object]$Result,
+        [string[]]$NotifyOn = @('Changes', 'CriticalFindings'),
+        [string[]]$CriticalFinding = $script:CriticalFindingCode,
+        [AllowNull()][hashtable]$Notified,
+        [switch]$Repeat,
+        [ValidateRange(1, 200)][int]$MaxItem = 20
+    )
+
+    if (-not $Notified) { $Notified = @{} }
+    $always = $NotifyOn -contains 'Always'
+    $value = { param($o, $name) if ($o.PSObject.Properties[$name]) { [string]$o.$name } else { '' } }
+
+    $changes = @(if ($Result.PSObject.Properties['Changes'] -and $Result.Changes) { @($Result.Changes) | Where-Object { $_.Type -ne 'Initial' } })
+    $allFindings = @(if ($Result.PSObject.Properties['Findings'] -and $Result.Findings) { @($Result.Findings) })
+    $candidate = @(if ($NotifyOn -contains 'Findings' -or $always) { $allFindings }
+        elseif ($NotifyOn -contains 'CriticalFindings') { $allFindings | Where-Object { $_.Code -in $CriticalFinding } })
+    $newFinding = @($candidate | Where-Object { $Repeat -or -not $Notified.ContainsKey(('{0}|{1}' -f $_.GpoId, $_.Code)) })
+    $reportChange = @(if ($NotifyOn -contains 'Changes' -or $always) { $changes })
+    if ($reportChange.Count -eq 0 -and $newFinding.Count -eq 0 -and -not $always) { return }
+
+    $criticalCount = @($newFinding | Where-Object { $_.Code -in $CriticalFinding }).Count
+    $severity = if ($criticalCount -gt 0) { 'critical' } elseif ($newFinding.Count -gt 0 -or $reportChange.Count -gt 0) { 'warning' } else { 'info' }
+    $parts = @(
+        if ($reportChange.Count -gt 0) { '{0} change(s)' -f $reportChange.Count }
+        if ($newFinding.Count -gt 0) { '{0} new finding(s)' -f $newFinding.Count + $(if ($criticalCount -gt 0) { " ($criticalCount critical)" } else { '' }) }
+    )
+    if ($parts.Count -eq 0) { $parts = @('no changes') }
+    $title = 'GPO documentation {0}: {1}' -f $Result.Domain, ($parts -join ', ')
+
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $forest = & $value $Result 'Forest'
+    $dc = & $value $Result 'DomainController'
+    $lines.Add(('Domain: {0}{1}' -f $Result.Domain, $(if ($forest) { " (forest $forest)" } else { '' })))
+    $lines.Add(('Run: {0}{1}' -f (Split-Path -Path ([string]$Result.RunPath) -Leaf), $(if ($dc) { " via $dc" } else { '' })))
+    $lines.Add(('GPOs: {0}, findings: {1}' -f $Result.GpoCount, $Result.FindingCount))
+    if ($reportChange.Count -gt 0) {
+        $lines.Add('')
+        $lines.Add('Changes:')
+        foreach ($c in ($reportChange | Select-Object -First $MaxItem)) {
+            $origin = @(foreach ($name in 'ChangedAt', 'ChangedOnDc', 'ChangedBy') { $text = & $value $c $name; if ($text) { $text } }) -join ' / '
+            $line = '- {0} {1}: {2}' -f (& $value $c 'Date'), (& $value $c 'Type'), (& $value $c 'GpoName')
+            foreach ($extra in (& $value $c 'Target'), (& $value $c 'Detail')) { if ($extra) { $line += ' - ' + $extra } }
+            if ($origin) { $line += " [$origin]" }
+            $lines.Add($line)
+        }
+        if ($reportChange.Count -gt $MaxItem) { $lines.Add('... and {0} more (see ChangeLog.csv)' -f ($reportChange.Count - $MaxItem)) }
+    }
+    if ($newFinding.Count -gt 0) {
+        $lines.Add('')
+        $lines.Add('New findings:')
+        foreach ($f in ($newFinding | Select-Object -First $MaxItem)) {
+            $lines.Add(('- {0}: {1} - {2}' -f $f.Code, $f.GpoName, $f.Finding))
+        }
+        if ($newFinding.Count -gt $MaxItem) { $lines.Add('... and {0} more (see Findings.csv)' -f ($newFinding.Count - $MaxItem)) }
+    }
+    $lines.Add('')
+    $lines.Add('Report: {0}' -f (& $value $Result 'IndexPath'))
+
+    [pscustomobject]@{
+        Title            = $title
+        Severity         = $severity
+        Domain           = [string]$Result.Domain
+        Forest           = $forest
+        DomainController = $dc
+        Run              = Split-Path -Path ([string]$Result.RunPath) -Leaf
+        RunPath          = & $value $Result 'RunPath'
+        IndexPath        = & $value $Result 'IndexPath'
+        Generated        = (Get-Date).ToString('o')
+        DurationSeconds  = $(if ($Result.PSObject.Properties['DurationSeconds']) { $Result.DurationSeconds } else { $null })
+        GpoCount         = $Result.GpoCount
+        ChangeCount      = $reportChange.Count
+        FindingCount     = $newFinding.Count
+        Lines            = $lines.ToArray()
+        Text             = ($lines -join "`n")
+        Changes          = @($reportChange | Select-Object -First 500)
+        Findings         = @($newFinding | Select-Object -First 500)
+        NewFindingKey    = @($newFinding | ForEach-Object { '{0}|{1}' -f $_.GpoId, $_.Code })
+    }
+}
+
+function New-GPONotificationPayload {
+    <#
+    .SYNOPSIS
+        Builds the request body for a webhook or ticket system from a notice (New-GPONotice).
+    .PARAMETER Notice
+        Output of New-GPONotice.
+    .PARAMETER Format
+        Generic, Teams, Slack, ServiceNow, Jira, PagerDuty, Opsgenie or Splunk.
+    .PARAMETER Option
+        Format specific settings: ServiceNow (any table field, e.g. assignment_group, category), Jira (ProjectKey,
+        IssueType, Labels, Priority), PagerDuty (RoutingKey, Severity), Opsgenie (Priority, Tags, Responders, Alias),
+        Splunk (Index, SourceType).
+    .OUTPUTS
+        System.Collections.Specialized.OrderedDictionary
+    #>
+    [CmdletBinding()]
+    [OutputType([System.Collections.Specialized.OrderedDictionary])]
+    param(
+        [Parameter(Mandatory)][object]$Notice,
+        [Parameter(Mandatory)][ValidateSet('Generic', 'Teams', 'Slack', 'ServiceNow', 'Jira', 'PagerDuty', 'Opsgenie', 'Splunk')][string]$Format,
+        [hashtable]$Option = @{}
+    )
+
+    $limit = { param($text, $length) if ($text.Length -gt $length) { $text.Substring(0, $length - 3) + '...' } else { $text } }
+    $generic = [ordered]@{
+        tool             = 'GPODocumentation'
+        version          = [string]$ExecutionContext.SessionState.Module.Version
+        severity         = $Notice.Severity
+        title            = $Notice.Title
+        domain           = $Notice.Domain
+        forest           = $Notice.Forest
+        domainController = $Notice.DomainController
+        run              = $Notice.Run
+        generated        = $Notice.Generated
+        reportPath       = $Notice.IndexPath
+        durationSeconds  = $Notice.DurationSeconds
+        gpoCount         = $Notice.GpoCount
+        changes          = @($Notice.Changes | ForEach-Object {
+                [ordered]@{
+                    date = $_.Date; type = $_.Type; gpo = $_.GpoName; gpoId = $_.GpoId; target = $_.Target; detail = $_.Detail
+                    changedAt = $(if ($_.PSObject.Properties['ChangedAt']) { $_.ChangedAt } else { '' })
+                    changedOnDc = $(if ($_.PSObject.Properties['ChangedOnDc']) { $_.ChangedOnDc } else { '' })
+                    changedBy = $(if ($_.PSObject.Properties['ChangedBy']) { $_.ChangedBy } else { '' })
+                }
+            })
+        findings         = @($Notice.Findings | ForEach-Object { [ordered]@{ code = $_.Code; gpo = $_.GpoName; gpoId = $_.GpoId; finding = $_.Finding } })
+    }
+    # Strict mode throws for a missing key on a hashtable, so the known options are normalized once.
+    $opt = [pscustomobject]@{
+        SourceType = $null; Index = $null; ProjectKey = $null; Labels = $null; IssueType = $null; Priority = $null
+        RoutingKey = $null; Severity = $null; Alias = $null; Tags = $null; Responders = $null
+    }
+    if ($Option) { foreach ($key in $Option.Keys) { if ($opt.PSObject.Properties[[string]$key]) { $opt.([string]$key) = $Option[$key] } } }
+
+    switch ($Format) {
+        'Generic' { $generic }
+        'Splunk' {
+            $body = [ordered]@{
+                time       = [math]::Round(([datetimeoffset]::Now).ToUnixTimeSeconds())
+                host       = $env:COMPUTERNAME
+                source     = 'GPODocumentation'
+                sourcetype = $(if ($opt.SourceType) { [string]$opt.SourceType } else { '_json' })
+            }
+            if ($opt.Index) { $body.index = [string]$opt.Index }
+            $body.event = $generic
+            $body
+        }
+        'Slack' {
+            $escape = { param($t) $t.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;') }
+            [ordered]@{ text = (& $limit ('*{0}*' -f (& $escape $Notice.Title)) 3000) + "`n" + (& $limit (& $escape ($Notice.Lines -join "`n")) 35000) }
+        }
+        'Teams' {
+            $facts = @(
+                [ordered]@{ title = 'Domain'; value = $Notice.Domain }
+                [ordered]@{ title = 'Run'; value = $Notice.Run }
+                [ordered]@{ title = 'Changes'; value = [string]$Notice.ChangeCount }
+                [ordered]@{ title = 'New findings'; value = [string]$Notice.FindingCount }
+            )
+            $color = switch ($Notice.Severity) { 'critical' { 'Attention' } 'warning' { 'Warning' } default { 'Good' } }
+            $card = [ordered]@{
+                '$schema' = 'http://adaptivecards.io/schemas/adaptive-card.json'
+                type      = 'AdaptiveCard'
+                version   = '1.4'
+                msteams   = [ordered]@{ width = 'Full' }
+                body      = @(
+                    [ordered]@{ type = 'TextBlock'; text = $Notice.Title; weight = 'Bolder'; size = 'Medium'; wrap = $true; color = $color }
+                    [ordered]@{ type = 'FactSet'; facts = $facts }
+                    [ordered]@{ type = 'TextBlock'; text = (& $limit (($Notice.Lines | Select-Object -Skip 3) -join "`n`n") 20000); wrap = $true }
+                )
+            }
+            [ordered]@{
+                type        = 'message'
+                attachments = @([ordered]@{ contentType = 'application/vnd.microsoft.card.adaptive'; contentUrl = $null; content = $card })
+            }
+        }
+        'ServiceNow' {
+            $level = switch ($Notice.Severity) { 'critical' { '1' } 'warning' { '2' } default { '3' } }
+            $body = [ordered]@{
+                short_description = & $limit $Notice.Title 160
+                description       = & $limit $Notice.Text 4000
+                urgency           = $level
+                impact            = $level
+            }
+            if ($Option) { foreach ($key in $Option.Keys) { $body[[string]$key] = $Option[$key] } }
+            $body
+        }
+        'Jira' {
+            if (-not $opt.ProjectKey) { throw "Format Jira needs -Option @{ ProjectKey = 'ABC' } (and optionally IssueType, Labels, Priority)." }
+            $labels = if ($opt.Labels) { @($opt.Labels) } else { @('gpo-documentation') }
+            $fields = [ordered]@{
+                project     = [ordered]@{ key = [string]$opt.ProjectKey }
+                summary     = & $limit $Notice.Title 250
+                description = & $limit $Notice.Text 30000
+                issuetype   = [ordered]@{ name = $(if ($opt.IssueType) { [string]$opt.IssueType } else { 'Task' }) }
+                labels      = $labels
+            }
+            if ($opt.Priority) { $fields.priority = [ordered]@{ name = [string]$opt.Priority } }
+            [ordered]@{ fields = $fields }
+        }
+        'PagerDuty' {
+            if (-not $opt.RoutingKey) { throw "Format PagerDuty needs -Option @{ RoutingKey = '<Events API v2 integration key>' } (and optionally Severity)." }
+            $severity = if ($opt.Severity) { [string]$opt.Severity } else { switch ($Notice.Severity) { 'critical' { 'critical' } 'warning' { 'warning' } default { 'info' } } }
+            [ordered]@{
+                routing_key  = [string]$opt.RoutingKey
+                event_action = 'trigger'
+                dedup_key    = 'gpodoc-{0}-{1}' -f $Notice.Domain, $Notice.Run
+                payload      = [ordered]@{
+                    summary        = & $limit $Notice.Title 1024
+                    source         = $(if ($Notice.DomainController) { $Notice.DomainController } else { $Notice.Domain })
+                    severity       = $severity
+                    component      = 'Group Policy'
+                    group          = $Notice.Domain
+                    class          = 'GPO documentation'
+                    custom_details = $generic
+                }
+            }
+        }
+        'Opsgenie' {
+            $priority = if ($opt.Priority) { [string]$opt.Priority } else { switch ($Notice.Severity) { 'critical' { 'P1' } 'warning' { 'P3' } default { 'P5' } } }
+            $body = [ordered]@{
+                message     = & $limit $Notice.Title 130
+                alias       = $(if ($opt.Alias) { [string]$opt.Alias } else { 'gpodoc-{0}-{1}' -f $Notice.Domain, $Notice.Run })
+                description = & $limit $Notice.Text 15000
+                priority    = $priority
+                tags        = $(if ($opt.Tags) { @($opt.Tags) } else { @('GPO', 'ActiveDirectory') })
+                source      = 'GPODocumentation'
+                details     = [ordered]@{ domain = $Notice.Domain; run = $Notice.Run; report = $Notice.IndexPath }
+            }
+            if ($opt.Responders) { $body.responders = @($opt.Responders) }
+            $body
+        }
+    }
+}
+
+function Send-GPODocumentationNotification {
+    <#
+    .SYNOPSIS
+        Sends a notification about a documentation run to a webhook or ticket system (Teams, Slack, ServiceNow, Jira,
+        PagerDuty, Opsgenie, Splunk or any JSON endpoint).
+    .DESCRIPTION
+        Takes the result object of New-GPODocumentation. Nothing is sent when there is nothing to report: by default
+        only when the run found changes (change log) or NEW critical findings (CpasswordFound, NonAdminEdit,
+        NoAuthenticatedUsersRead, UnknownTrustee). Findings that were already reported to the same destination are not
+        reported again (state file Notifications-<hash>.json in the State folder of the domain), so a nightly run does
+        not open the same ticket every night; -Repeat disables this.
+        The URI usually contains a secret. It is never written to a file or shown in messages (only the host name),
+        and tokens in -Header, -Credential and -Option (PagerDuty routing key) are masked in the returned Payload.
+        A failed send is a non-terminating error (use -ErrorAction Stop to fail a scheduled task), it never changes the
+        documentation that was already written. Server errors and HTTP 429 are retried.
+    .PARAMETER Result
+        Output of New-GPODocumentation (pipeline).
+    .PARAMETER Uri
+        https URL of the webhook or API endpoint.
+    .PARAMETER Format
+        Generic (default, full JSON), Teams (Adaptive Card for a Workflows webhook), Slack, ServiceNow (Table API),
+        Jira (REST API v2 issue), PagerDuty (Events API v2), Opsgenie (Alert API), Splunk (HTTP Event Collector).
+    .PARAMETER Header
+        Additional HTTP headers, for example @{ Authorization = 'Bearer <token>' } or @{ Authorization = 'GenieKey <key>' }.
+    .PARAMETER Credential
+        User and password (or user and API token) sent as HTTP Basic authentication, for example ServiceNow or Jira Cloud.
+    .PARAMETER Option
+        Format specific settings, see the README: Jira ProjectKey/IssueType/Labels/Priority, PagerDuty RoutingKey/Severity,
+        ServiceNow table fields (assignment_group, category, ...), Opsgenie Priority/Tags/Responders, Splunk Index/SourceType.
+    .PARAMETER NotifyOn
+        Changes, CriticalFindings, Findings or Always (default: Changes and CriticalFindings).
+    .PARAMETER CriticalFinding
+        Finding codes that count as critical.
+    .PARAMETER Repeat
+        Report findings again although they were reported before.
+    .PARAMETER AllowHttp
+        Allow a plain http URL (test systems only).
+    .PARAMETER MaxItem
+        Maximum number of changes and of findings listed in the message text.
+    .PARAMETER RetryCount
+        Number of retries after a network error, HTTP 429 or a 5xx answer (default 2).
+    .PARAMETER RetryDelaySeconds
+        Wait before a retry (multiplied by the attempt number).
+    .PARAMETER TimeoutSeconds
+        Timeout of one request.
+    .EXAMPLE
+        New-GPODocumentation -OutputPath D:\Docs | Send-GPODocumentationNotification -Uri $teamsUri -Format Teams
+    .EXAMPLE
+        $result | Send-GPODocumentationNotification -Uri 'https://dev12345.service-now.com/api/now/table/incident' `
+            -Format ServiceNow -Credential $snowCredential -Option @{ assignment_group = 'Windows Server'; category = 'Software' }
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject with Sent, Reason, Severity, Title, Format, Payload and Response.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory, ValueFromPipeline)]
+        [ValidateScript({
+                if ($_.PSObject.Properties['RunPath'] -and $_.PSObject.Properties['Domain'] -and $_.PSObject.Properties['Findings']) { $true }
+                else { throw 'Pass the result object of New-GPODocumentation.' }
+            })]
+        [object]$Result,
+
+        [Parameter(Mandatory)]
+        [string]$Uri,
+
+        [ValidateSet('Generic', 'Teams', 'Slack', 'ServiceNow', 'Jira', 'PagerDuty', 'Opsgenie', 'Splunk')]
+        [string]$Format = 'Generic',
+
+        [hashtable]$Header = @{},
+        [pscredential]$Credential,
+        [hashtable]$Option = @{},
+
+        [ValidateSet('Changes', 'CriticalFindings', 'Findings', 'Always')]
+        [string[]]$NotifyOn = @('Changes', 'CriticalFindings'),
+
+        [string[]]$CriticalFinding = $script:CriticalFindingCode,
+        [switch]$Repeat,
+        [switch]$AllowHttp,
+
+        [ValidateRange(1, 200)]
+        [int]$MaxItem = 20,
+
+        [ValidateRange(0, 5)]
+        [int]$RetryCount = 2,
+
+        [ValidateRange(0, 120)]
+        [int]$RetryDelaySeconds = 3,
+
+        [ValidateRange(5, 300)]
+        [int]$TimeoutSeconds = 30
+    )
+
+    process {
+        $parsed = $null
+        if (-not [uri]::TryCreate($Uri, [System.UriKind]::Absolute, [ref]$parsed) -or $parsed.Scheme -notin 'https', 'http') {
+            throw 'The webhook URI is not a valid absolute http(s) URL.'
+        }
+        if ($parsed.Scheme -eq 'http' -and -not $AllowHttp) {
+            throw 'The webhook URI uses http. Secrets would be sent unencrypted; use https (or -AllowHttp for a test system).'
+        }
+        $destination = $parsed.Host
+        $statePath = $null
+        $notified = @{}
+        $runFolder = [string]$Result.RunPath
+        if ($runFolder -and (Test-Path -LiteralPath (Split-Path -Path $runFolder -Parent))) {
+            $hash = [System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash([System.Text.Encoding]::UTF8.GetBytes("$Format|$Uri"))).Replace('-', '').Substring(0, 8).ToLowerInvariant()
+            $stateFolder = Join-Path (Split-Path -Path $runFolder -Parent) 'State'
+            $statePath = Join-Path $stateFolder "Notifications-$hash.json"
+            if (-not $Repeat) { $notified = Get-GPONotificationState -Path $statePath }
+        }
+
+        $notice = New-GPONotice -Result $Result -NotifyOn $NotifyOn -CriticalFinding $CriticalFinding -Notified $notified -Repeat:$Repeat -MaxItem $MaxItem
+        $currentKey = @(@($Result.Findings) | ForEach-Object { '{0}|{1}' -f $_.GpoId, $_.Code })
+        $saveState = {
+            param($sentKey)
+            if (-not $statePath) { return }
+            $keep = [ordered]@{}
+            foreach ($key in $notified.Keys) { if ($currentKey -contains $key) { $keep[$key] = $notified[$key] } }
+            foreach ($key in $sentKey) { if (-not $keep.Contains($key)) { $keep[$key] = (Get-Date).ToString('o') } }
+            $null = New-Item -ItemType Directory -Path (Split-Path -Path $statePath -Parent) -Force
+            Write-Utf8File -Path $statePath -Content ($keep | ConvertTo-Json)
+        }
+        if (-not $notice) {
+            if (-not $WhatIfPreference) { & $saveState @() }
+            return [pscustomobject]@{ Sent = $false; Reason = 'nothing to report'; Format = $Format; Severity = $null; Title = $null; Payload = $null; Response = $null }
+        }
+
+        $payload = New-GPONotificationPayload -Notice $notice -Format $Format -Option $Option
+        $display = [ordered]@{}
+        foreach ($key in $payload.Keys) { $display[$key] = $payload[$key] }
+        if ($display.Contains('routing_key')) { $display['routing_key'] = '***' }
+        $json = $payload | ConvertTo-Json -Depth 10 -Compress
+        $displayJson = $display | ConvertTo-Json -Depth 10 -Compress
+        $outcome = [pscustomobject]@{ Sent = $false; Reason = $null; Format = $Format; Severity = $notice.Severity; Title = $notice.Title; Payload = $displayJson; Response = $null }
+
+        if (-not $PSCmdlet.ShouldProcess($destination, "Send $Format notification: $($notice.Title)")) {
+            $outcome.Reason = 'not sent (WhatIf)'
+            return $outcome
+        }
+
+        $headers = @{}
+        foreach ($key in $Header.Keys) { $headers[[string]$key] = [string]$Header[$key] }
+        if ($Credential -and -not $headers.ContainsKey('Authorization')) {
+            $network = $Credential.GetNetworkCredential()
+            $headers['Authorization'] = 'Basic ' + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes(('{0}:{1}' -f $network.UserName, $network.Password)))
+        }
+        if (-not $headers.ContainsKey('Accept')) { $headers['Accept'] = 'application/json' }
+        # Windows PowerShell 5.1 negotiates TLS 1.0 by default, most services require TLS 1.2.
+        if ($PSVersionTable.PSVersion.Major -lt 6) {
+            [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+        }
+        $body = [System.Text.Encoding]::UTF8.GetBytes($json)
+
+        $lastError = $null
+        for ($attempt = 0; $attempt -le $RetryCount; $attempt++) {
+            if ($attempt -gt 0 -and $RetryDelaySeconds -gt 0) { Start-Sleep -Seconds ($RetryDelaySeconds * $attempt) }
+            try {
+                $outcome.Response = Invoke-RestMethod -Method Post -Uri $Uri -Body $body -ContentType 'application/json; charset=utf-8' `
+                    -Headers $headers -TimeoutSec $TimeoutSeconds -ErrorAction Stop
+                $outcome.Sent = $true
+                $outcome.Reason = if ($attempt -gt 0) { "sent after $attempt retry(ies)" } else { 'sent' }
+                $lastError = $null
+                break
+            } catch {
+                $status = $null
+                try { $status = [int]$_.Exception.Response.StatusCode } catch { Write-Verbose 'No HTTP status in the error.' }
+                $lastError = ($_.Exception.Message).Replace($Uri, "<webhook $destination>")
+                # The raw error can contain the URL (and with it the secret), so it is not left in $Error.
+                try {
+                    for ($i = [math]::Min(4, $global:Error.Count - 1); $i -ge 0; $i--) {
+                        if ("$($global:Error[$i].Exception.Message)".Contains($Uri)) { $global:Error.RemoveAt($i) }
+                    }
+                } catch { Write-Verbose 'The error list could not be cleaned.' }
+                Write-Verbose "Notification attempt $($attempt + 1) to $destination failed: $lastError"
+                if ($status -and $status -ne 429 -and $status -lt 500) { break }
+            }
+        }
+        if ($outcome.Sent) {
+            & $saveState $notice.NewFindingKey
+        } else {
+            $outcome.Reason = "failed: $lastError"
+            Write-Error "Notification to $destination failed: $lastError"
+        }
+        $outcome
+    }
+}
+
+#endregion
+
 #region Orchestration
 
 function Get-EmptyGPO {
@@ -4886,6 +5357,9 @@ function Invoke-GPODocumentationCore {
         Findings      = @($allFindings | ForEach-Object {
                 [pscustomobject]@{ GpoName = $_.GpoName; Code = $_.Code; Finding = [System.Net.WebUtility]::HtmlDecode($_.Text); GpoId = $_.GpoId }
             })
+        Changes       = @($changes)
+        Forest        = $Forest
+        DomainController = $Server
         ConflictCount = $conflicts.Count
         ChangeLogPath = $changeLogPath
         MetadataPath  = $metadataPath
@@ -4903,7 +5377,8 @@ function Invoke-GPODocumentationCore {
 #endregion
 
 Export-ModuleMember -Function @(
-    'New-GPODocumentation', 'Get-EmptyGPO', 'Compare-GPODocumentation', 'Compare-GPO', 'Compare-GPOReportFile', 'Compare-GroupPolicySettings',
+    'New-GPODocumentation', 'Send-GPODocumentationNotification', 'New-GPONotice', 'New-GPONotificationPayload', 'Get-GPONotificationState',
+    'Get-EmptyGPO', 'Compare-GPODocumentation', 'Compare-GPO', 'Compare-GPOReportFile', 'Compare-GroupPolicySettings',
     'Show-GPODocumentationSummary', 'Show-GPORunComparison', 'Show-GPOSettingComparison',
     'Get-GPOCpassword', 'Get-GPORegistryPolicy', 'Get-GPORegistrySettingRow', 'Get-GPOReportRegistryRow', 'Get-GPORegistryRowBatch',
     'Get-GPOSettingConflict', 'Write-GPORunManifest', 'Test-GPODocumentationIntegrity', 'Remove-GPOOldRun',

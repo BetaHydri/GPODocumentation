@@ -5,6 +5,23 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.0] - 2026-12-07
+
+### Added
+
+- `Send-GPODocumentationNotification` sends changes and new critical findings of a run to a webhook or ticket system:
+  Microsoft Teams (Adaptive Card for a Workflows webhook), Slack, ServiceNow (Table API), Jira (REST API v2),
+  PagerDuty (Events API v2), Opsgenie, Splunk (HEC) and a generic JSON format for everything else (Power Automate,
+  Logic Apps, n8n, Zapier, SIEM). Basic authentication (`-Credential`), custom headers (`-Header`), format specific
+  `-Option`, `-NotifyOn`, retries on network errors/HTTP 429/5xx, `-WhatIf` preview of the payload.
+- Findings that were already reported to the same destination are not reported again (state per destination without the
+  URL), so scheduled runs do not create duplicate tickets; `-Repeat` disables this.
+- The URL is treated as a secret: https is required (`-AllowHttp` for tests), messages show only the host name, the
+  PagerDuty routing key is masked in the returned payload, the raw error is removed from `$Error`.
+- The result object of `New-GPODocumentation` now contains `Changes`, `Forest` and `DomainController`.
+- New helper commands `New-GPONotice`, `New-GPONotificationPayload`, `Get-GPONotificationState`.
+- README (EN/DE): section "Notifications and ticket systems" with examples for each system and a scheduled task.
+
 ## [1.8.1] - 2026-12-07
 
 ### Changed

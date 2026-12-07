@@ -1475,3 +1475,249 @@ Describe 'Change origin (replication metadata and event 5136)' {
         $rows[1][-1] | Should -Be '2026-12-07 10:12 / DC2 / CORP\jan'
     }
 }
+
+        Describe 'Notifications (webhooks and ticket systems)' {
+            BeforeAll {
+                $global:NotifyFake = @{ Calls = 0; Fail = 0; Status = $null; Uri = $null; Headers = $null; Body = $null; ContentType = $null }
+                Mock -ModuleName GPODocumentation Invoke-RestMethod {
+                    $global:NotifyFake.Calls++
+                    $global:NotifyFake.Uri = $Uri
+                    $global:NotifyFake.Headers = $Headers
+                    $global:NotifyFake.ContentType = $ContentType
+                    $global:NotifyFake.Body = [System.Text.Encoding]::UTF8.GetString($Body)
+                    if ($global:NotifyFake.Fail -gt 0) {
+                        $global:NotifyFake.Fail--
+                        $ex = [System.Exception]::new("request to $Uri failed")
+                        if ($global:NotifyFake.Status) { $ex | Add-Member -NotePropertyName Response -NotePropertyValue ([pscustomobject]@{ StatusCode = $global:NotifyFake.Status }) }
+                        throw $ex
+                    }
+                    [pscustomobject]@{ result = [pscustomobject]@{ number = 'INC0012345' } }
+                }
+                $script:Domain = Join-Path $TestDrive 'notify\corp.local'
+                $script:RunPath = Join-Path $script:Domain '20261207-120000'
+                $null = New-Item -ItemType Directory -Path $script:RunPath -Force
+                $script:Secret = 'https://hooks.example.com/services/T000/B000/secret-token'
+
+                function New-NotifyResult {
+                    param([object[]]$Change = @(), [object[]]$Finding = @())
+                    [pscustomobject]@{
+                        Domain = 'corp.local'; Forest = 'corp.local'; DomainController = 'dc1.corp.local'; RunPath = $script:RunPath
+                        IndexPath = (Join-Path $script:RunPath 'index.html'); GpoCount = 4; FindingCount = $Finding.Count
+                        DurationSeconds = 8.4; Findings = $Finding; Changes = $Change
+                    }
+                }
+                function New-NotifyChange {
+                    param($Type = 'SettingsChanged', $Gpo = 'Baseline <1>')
+                    [pscustomobject]@{
+                        Date = '2026-12-07 12:04'; Type = $Type; GpoId = 'g1'; GpoName = $Gpo; Target = 'OU=Server,DC=corp,DC=local'; Detail = 'Order 1 -> 2'
+                        RecordedBy = 'CORP\svc'; ChangedAt = '2026-12-07 12:03'; ChangedOnDc = 'DC1'; ChangedBy = 'CORP\jan'
+                    }
+                }
+                function New-NotifyFinding {
+                    param($Code = 'CpasswordFound', $Gpo = 'Legacy', $Id = 'g9')
+                    [pscustomobject]@{ GpoName = $Gpo; Code = $Code; Finding = 'GPP cpassword in SYSVOL'; GpoId = $Id }
+                }
+                $script:Notice = {
+                    param($Result, $Parameters = @{})
+                    InModuleScope GPODocumentation -Parameters @{ Result = $Result; Parameters = $Parameters } { New-GPONotice -Result $Result @Parameters }
+                }
+                $script:Payload = {
+                    param($Notice, $Format, $Option = @{})
+                    InModuleScope GPODocumentation -Parameters @{ Notice = $Notice; Format = $Format; Option = $Option } {
+                        New-GPONotificationPayload -Notice $Notice -Format $Format -Option $Option
+                    }
+                }
+                $script:Full = New-NotifyResult -Change @((New-NotifyChange), (New-NotifyChange -Type LinkChanged -Gpo 'Edge')) -Finding @(
+                    (New-NotifyFinding), (New-NotifyFinding -Code NoComment -Gpo 'Other' -Id 'g8'))
+            }
+
+            AfterAll { Remove-Variable -Name NotifyFake -Scope Global -ErrorAction SilentlyContinue }
+
+            BeforeEach {
+                $global:NotifyFake.Calls = 0
+                $global:NotifyFake.Fail = 0
+                $global:NotifyFake.Status = $null
+                Remove-Item -Path (Join-Path $script:Domain 'State') -Recurse -Force -ErrorAction SilentlyContinue
+            }
+
+            It 'builds nothing when there are only the initial record and uncritical findings' {
+                $result = New-NotifyResult -Change @([pscustomobject]@{ Type = 'Initial'; Date = 'x' }) -Finding @(New-NotifyFinding -Code NoComment)
+                & $script:Notice $result | Should -BeNullOrEmpty
+                (& $script:Notice (New-NotifyResult) @{ NotifyOn = 'Always' }).Title | Should -Match 'no changes'
+        (& $script:Notice $result @{ NotifyOn = 'Always' }).Title | Should -Match '1 new finding'
+                (& $script:Notice $result @{ NotifyOn = 'Findings' }).FindingCount | Should -Be 1
+            }
+
+            It 'reports changes and new critical findings with severity, counts and a readable text' {
+                $notice = & $script:Notice $script:Full
+                $notice.Severity | Should -Be 'critical'
+                $notice.Title | Should -Be 'GPO documentation corp.local: 2 change(s), 1 new finding(s) (1 critical)'
+                $notice.FindingCount | Should -Be 1
+                $notice.Text | Should -Match '- 2026-12-07 12:04 SettingsChanged: Baseline <1> - OU=Server,DC=corp,DC=local - Order 1 -> 2 \[2026-12-07 12:03 / DC1 / CORP\\jan\]'
+                $notice.Text | Should -Match '- CpasswordFound: Legacy - GPP cpassword in SYSVOL'
+                $notice.Text | Should -Match 'Report: .*index\.html'
+                $notice.Text | Should -Not -Match 'NoComment'
+            }
+
+            It 'limits the listed items and says how many more exist' {
+                $many = @(1..30 | ForEach-Object { New-NotifyChange -Gpo "GPO $_" })
+                $notice = & $script:Notice (New-NotifyResult -Change $many) @{ MaxItem = 5 }
+                $notice.Text | Should -Match '\.\.\. and 25 more \(see ChangeLog\.csv\)'
+                @($notice.Lines | Where-Object { $_ -like '- 2026*' }).Count | Should -Be 5
+            }
+
+            It 'builds a generic JSON with machine readable changes and findings' {
+                $notice = & $script:Notice $script:Full
+                $json = (& $script:Payload $notice 'Generic') | ConvertTo-Json -Depth 8 | ConvertFrom-Json
+                $json.tool | Should -Be 'GPODocumentation'
+                $json.severity | Should -Be 'critical'
+                @($json.changes).Count | Should -Be 2
+                $json.changes[0].changedBy | Should -Be 'CORP\jan'
+                $json.findings[0].code | Should -Be 'CpasswordFound'
+                $json.domain | Should -Be 'corp.local'
+            }
+
+            It 'builds the format specific bodies' {
+                $notice = & $script:Notice $script:Full
+                $slack = & $script:Payload $notice 'Slack'
+                $slack.text | Should -Match '^\*GPO documentation corp\.local'
+                $slack.text | Should -Match 'Baseline &lt;1&gt;'
+                $teams = & $script:Payload $notice 'Teams'
+                $teams.type | Should -Be 'message'
+                $teams.attachments[0].contentType | Should -Be 'application/vnd.microsoft.card.adaptive'
+                $teams.attachments[0].content.type | Should -Be 'AdaptiveCard'
+                $teams.attachments[0].content.body[0].color | Should -Be 'Attention'
+                $snow = & $script:Payload $notice 'ServiceNow' @{ assignment_group = 'Windows Server'; category = 'Software' }
+                $snow.short_description.Length | Should -BeLessOrEqual 160
+                $snow.urgency | Should -Be '1'
+                $snow.assignment_group | Should -Be 'Windows Server'
+                $snow.description | Should -Match 'CpasswordFound'
+                $jira = & $script:Payload $notice 'Jira' @{ ProjectKey = 'OPS'; IssueType = 'Incident'; Priority = 'High' }
+                $jira.fields.project.key | Should -Be 'OPS'
+                $jira.fields.issuetype.name | Should -Be 'Incident'
+                $jira.fields.priority.name | Should -Be 'High'
+                $jira.fields.labels | Should -Contain 'gpo-documentation'
+                $pd = & $script:Payload $notice 'PagerDuty' @{ RoutingKey = 'R0UT1NG' }
+                $pd.routing_key | Should -Be 'R0UT1NG'
+                $pd.event_action | Should -Be 'trigger'
+                $pd.payload.severity | Should -Be 'critical'
+                $pd.dedup_key | Should -Be 'gpodoc-corp.local-20261207-120000'
+                $og = & $script:Payload $notice 'Opsgenie' @{ Tags = 'ad', 'gpo' }
+                $og.message.Length | Should -BeLessOrEqual 130
+                $og.priority | Should -Be 'P1'
+                $og.tags | Should -Contain 'gpo'
+                $splunk = & $script:Payload $notice 'Splunk' @{ Index = 'ad_audit' }
+                $splunk.sourcetype | Should -Be '_json'
+                $splunk.index | Should -Be 'ad_audit'
+                $splunk.event.title | Should -Match 'corp\.local'
+            }
+
+            It 'rejects missing mandatory options for Jira and PagerDuty' {
+                $notice = & $script:Notice $script:Full
+                { & $script:Payload $notice 'Jira' } | Should -Throw '*ProjectKey*'
+                { & $script:Payload $notice 'PagerDuty' } | Should -Throw '*RoutingKey*'
+            }
+
+            It 'sends UTF-8 JSON with the default headers and returns the response of the ticket system' {
+                $out = $script:Full | Send-GPODocumentationNotification -Uri $script:Secret -Format ServiceNow -Option @{ assignment_group = 'Win' }
+                $out.Sent | Should -BeTrue
+                $out.Response.result.number | Should -Be 'INC0012345'
+                $global:NotifyFake.Uri | Should -Be $script:Secret
+                $global:NotifyFake.ContentType | Should -Be 'application/json; charset=utf-8'
+                $global:NotifyFake.Headers['Accept'] | Should -Be 'application/json'
+                ($global:NotifyFake.Body | ConvertFrom-Json).assignment_group | Should -Be 'Win'
+            }
+
+            It 'uses basic authentication for a credential and passes custom headers' {
+                $credential = [pscredential]::new('api.user', (ConvertTo-SecureString 'p@ss word' -AsPlainText -Force))
+                $null = $script:Full | Send-GPODocumentationNotification -Uri $script:Secret -Credential $credential -Header @{ 'X-Env' = 'prod' }
+                $expected = 'Basic ' + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes('api.user:p@ss word'))
+                $global:NotifyFake.Headers['Authorization'] | Should -Be $expected
+                $global:NotifyFake.Headers['X-Env'] | Should -Be 'prod'
+                $null = $script:Full | Send-GPODocumentationNotification -Uri $script:Secret -Credential $credential -Header @{ Authorization = 'Bearer token' }
+                $global:NotifyFake.Headers['Authorization'] | Should -Be 'Bearer token'
+            }
+
+            It 'masks the PagerDuty routing key in the returned payload but sends it' {
+                $out = $script:Full | Send-GPODocumentationNotification -Uri 'https://events.pagerduty.com/v2/enqueue' -Format PagerDuty -Option @{ RoutingKey = 'R0UT1NG' }
+                $out.Payload | Should -Not -Match 'R0UT1NG'
+                $out.Payload | Should -Match '"routing_key":"\*\*\*"'
+                $global:NotifyFake.Body | Should -Match 'R0UT1NG'
+            }
+
+            It 'does not report the same finding again, but reports it again after it was resolved or with -Repeat' {
+                $result = New-NotifyResult -Finding @(New-NotifyFinding)
+                ($result | Send-GPODocumentationNotification -Uri $script:Secret).Sent | Should -BeTrue
+                $again = $result | Send-GPODocumentationNotification -Uri $script:Secret
+                $again.Sent | Should -BeFalse
+                $again.Reason | Should -Be 'nothing to report'
+                ($result | Send-GPODocumentationNotification -Uri $script:Secret -Repeat).Sent | Should -BeTrue
+                $global:NotifyFake.Calls | Should -Be 2
+                # finding resolved in a later run: the state forgets it, so a returning finding is reported again
+                $null = (New-NotifyResult) | Send-GPODocumentationNotification -Uri $script:Secret
+                ($result | Send-GPODocumentationNotification -Uri $script:Secret).Sent | Should -BeTrue
+            }
+
+            It 'keeps the state per destination and never writes the URL into the state' {
+                $result = New-NotifyResult -Finding @(New-NotifyFinding)
+                $null = $result | Send-GPODocumentationNotification -Uri $script:Secret
+                ($result | Send-GPODocumentationNotification -Uri 'https://other.example.com/hook').Sent | Should -BeTrue
+                $files = @(Get-ChildItem -Path (Join-Path $script:Domain 'State') -Filter 'Notifications-*.json')
+                $files.Count | Should -Be 2
+                ($files | Get-Content -Raw) -join '' | Should -Not -Match 'secret-token|hooks\.example\.com'
+            }
+
+            It 'sends nothing with -WhatIf and does not remember anything' {
+                $result = New-NotifyResult -Finding @(New-NotifyFinding)
+                $out = $result | Send-GPODocumentationNotification -Uri $script:Secret -WhatIf
+                $out.Sent | Should -BeFalse
+                $out.Reason | Should -Match 'WhatIf'
+                $out.Payload | Should -Match 'CpasswordFound'
+                $global:NotifyFake.Calls | Should -Be 0
+                ($result | Send-GPODocumentationNotification -Uri $script:Secret).Sent | Should -BeTrue
+            }
+
+            It 'sends an empty report with -NotifyOn Always' {
+                $out = (New-NotifyResult) | Send-GPODocumentationNotification -Uri $script:Secret -NotifyOn Always
+                $out.Sent | Should -BeTrue
+                $out.Severity | Should -Be 'info'
+            }
+
+            It 'requires https and a valid URL' {
+                { $script:Full | Send-GPODocumentationNotification -Uri 'http://hooks.example.com/x' } | Should -Throw '*uses http*'
+                { $script:Full | Send-GPODocumentationNotification -Uri 'not a url' } | Should -Throw '*not a valid*'
+                ($script:Full | Send-GPODocumentationNotification -Uri 'http://hooks.example.com/x' -AllowHttp).Sent | Should -BeTrue
+            }
+
+            It 'rejects an object that is not the result of New-GPODocumentation' {
+                { Send-GPODocumentationNotification -Result ([pscustomobject]@{ A = 1 }) -Uri $script:Secret } | Should -Throw '*result object*'
+            }
+
+            It 'retries after network errors and server errors' {
+                $global:NotifyFake.Fail = 2
+                $out = $script:Full | Send-GPODocumentationNotification -Uri $script:Secret -RetryDelaySeconds 0
+                $out.Sent | Should -BeTrue
+                $out.Reason | Should -Match 'after 2 retry'
+                $global:NotifyFake.Calls | Should -Be 3
+                $global:NotifyFake.Calls = 0
+                $global:NotifyFake.Fail = 1
+                $global:NotifyFake.Status = 503
+                ($script:Full | Send-GPODocumentationNotification -Uri $script:Secret -RetryDelaySeconds 0).Sent | Should -BeTrue
+            }
+
+            It 'does not retry client errors, reports a non-terminating error without the secret URL and remembers nothing' {
+                $global:NotifyFake.Fail = 5
+                $global:NotifyFake.Status = 401
+                $result = New-NotifyResult -Finding @(New-NotifyFinding)
+                $out = $result | Send-GPODocumentationNotification -Uri $script:Secret -RetryDelaySeconds 0 -ErrorAction SilentlyContinue -ErrorVariable sendError
+                $out.Sent | Should -BeFalse
+                $out.Reason | Should -Match '^failed: request to <webhook hooks\.example\.com> failed'
+                $out.Reason | Should -Not -Match 'secret-token'
+                @($sendError | Where-Object { "$_" -like 'Notification to*' }).Count | Should -Be 1
+        ($sendError | Where-Object { "$_" -like 'Notification to*' } | ForEach-Object { "$_" }) | Should -Not -Match 'secret-token'
+        $global:Error | Where-Object { "$($_.Exception.Message)" -match 'secret-token' } | Should -BeNullOrEmpty
+                $global:NotifyFake.Calls | Should -Be 1
+                $global:NotifyFake.Fail = 0
+                ($result | Send-GPODocumentationNotification -Uri $script:Secret).Sent | Should -BeTrue
+            }
+        }
