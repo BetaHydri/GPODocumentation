@@ -366,6 +366,43 @@ Describe 'Get-GPOFinding (empty GPOs)' {
     }
 }
 
+Describe 'Get-AppliedGroupPolicies' {
+    BeforeAll {
+        # Stub with the real parameter set (no -Domain), so a call with an invalid parameter fails like in production.
+        function global:Get-GPResultantSetOfPolicy {
+            param([string]$Computer, [string]$User, [Parameter(Mandatory)][string]$ReportType, [Parameter(Mandatory)][string]$Path)
+        }
+        Mock -ModuleName GPODocumentation Import-Module { }
+        Mock -ModuleName GPODocumentation Get-GPResultantSetOfPolicy {
+            $xml = '<Rsop><ComputerResults>' +
+            '<GPO><Name>Allowed</Name><Path><Identifier>{AAAAAAAA-0000-0000-0000-000000000001}</Identifier></Path><FilterAllowed>true</FilterAllowed><AccessDenied>false</AccessDenied></GPO>' +
+            '<GPO><Name>Denied</Name><Path><Identifier>{BBBBBBBB-0000-0000-0000-000000000002}</Identifier></Path><FilterAllowed>false</FilterAllowed><AccessDenied>false</AccessDenied></GPO>' +
+            '</ComputerResults></Rsop>'
+            Set-Content -LiteralPath $Path -Value $xml -Encoding Unicode
+        }
+    }
+
+    It 'qualifies a host name with the domain and returns only GPOs that really apply' {
+        $result = @(Get-AppliedGroupPolicies -ServerName 'SRV01' -DomainName 'forest2.net')
+        $result.Count | Should -Be 1
+        $result[0].GPOName | Should -Be 'Allowed'
+        $result[0].GPOID | Should -Be 'aaaaaaaa-0000-0000-0000-000000000001'
+        Should -Invoke -ModuleName GPODocumentation Get-GPResultantSetOfPolicy -ParameterFilter { $Computer -eq 'forest2.net\SRV01' }
+    }
+
+    It 'passes an FQDN unchanged and works without a domain name' {
+        $null = Get-AppliedGroupPolicies -ServerName 'srv01.forest2.net' -DomainName 'forest2.net'
+        $null = Get-AppliedGroupPolicies -ServerName 'SRV02'
+        Should -Invoke -ModuleName GPODocumentation Get-GPResultantSetOfPolicy -ParameterFilter { $Computer -eq 'srv01.forest2.net' }
+        Should -Invoke -ModuleName GPODocumentation Get-GPResultantSetOfPolicy -ParameterFilter { $Computer -eq 'SRV02' }
+    }
+
+    It 'stops with a clear error when RSoP fails instead of continuing' {
+        Mock -ModuleName GPODocumentation Get-GPResultantSetOfPolicy { throw 'RPC server unavailable' }
+        { Get-AppliedGroupPolicies -ServerName 'SRV01' } | Should -Throw '*could not be read*RPC server unavailable*'
+    }
+}
+
 Describe 'Get-EmptyGPO' {
     BeforeAll {
         # The GroupPolicy module is not installed on build machines, so a global stub makes the command mockable.

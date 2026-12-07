@@ -1161,9 +1161,11 @@ function Get-AppliedGroupPolicies {
     .SYNOPSIS
         Enumerates the GPOs applied to the computer part of a server (Resultant Set of Policy).
     .PARAMETER ServerName
-        Member server to query (remote RSoP needs WMI/RPC access).
+        Member server to query (remote RSoP needs WMI/RPC access). Host name or FQDN.
     .PARAMETER DomainName
-        Domain of the server.
+        Domain of the server. Used to qualify a plain host name as domain\computer, because
+        Get-GPResultantSetOfPolicy has no -Domain parameter. Ignored when ServerName already
+        contains a domain (FQDN or domain\computer).
     .OUTPUTS
         PSCustomObject with GPOName and GPOID.
     .EXAMPLE
@@ -1175,17 +1177,19 @@ function Get-AppliedGroupPolicies {
         [Parameter(Mandatory)]
         [string]$ServerName,
 
-        [Parameter(Mandatory)]
         [string]$DomainName
     )
 
     Import-Module GroupPolicy -ErrorAction Stop
+    $computer = if ($DomainName -and $ServerName -notmatch '[\\.]') { '{0}\{1}' -f $DomainName, $ServerName } else { $ServerName }
     $tempFile = Join-Path ([System.IO.Path]::GetTempPath()) ('rsop_{0}.xml' -f [guid]::NewGuid())
     try {
         # Get-GPResultantSetOfPolicy only writes to a file (-Path is mandatory).
-        $null = Get-GPResultantSetOfPolicy -Computer $ServerName -Domain $DomainName -ReportType Xml `
-            -Path $tempFile -ErrorAction Stop
-        $doc = [xml](Get-Content -LiteralPath $tempFile -Raw)
+        $null = Get-GPResultantSetOfPolicy -Computer $computer -ReportType Xml -Path $tempFile -ErrorAction Stop
+        $doc = [xml](Get-Content -LiteralPath $tempFile -Raw -ErrorAction Stop)
+    } catch {
+        # Parameter binding errors are statement-terminating only, so stop explicitly instead of continuing.
+        throw "RSoP of '$computer' could not be read: $($_.Exception.Message)"
     } finally {
         Remove-Item -LiteralPath $tempFile -ErrorAction SilentlyContinue
     }
