@@ -1,0 +1,51 @@
+{
+  "outputPath": "D:\\GPO-Dokumentation",
+  "defaults": {
+    "skipBackup": true,
+    "skipHtmlReports": true,
+    "keepRuns": 30,
+    "throttleLimit": 8,
+    "failOnFinding": [ "CpasswordFound" ],
+    "notification": {
+      "format": "ServiceNow",
+      "uri": "https://contoso.service-now.com/api/now/table/incident",
+      "credential": { "secret": "ServiceNowIntegration" },
+      "options": { "assignment_group": "Windows Server", "category": "Software" },
+      "notifyOn": [ "Changes", "CriticalFindings" ],
+      "onFailure": true
+    }
+  },
+  "targets": [
+    {
+      "name": "Contoso",
+      "domain": "contoso.local",
+      "server": "dc01.contoso.local",
+      "credential": { "secret": "Contoso-GpoDoc" },
+      "customerName": "Contoso AG",
+      "resolveChangedBy": true
+    },
+    {
+      "name": "Fabrikam",
+      "domain": "corp.fabrikam.com",
+      "credential": { "clixml": "D:\\Secrets\\fabrikam-gpodoc.xml" },
+      "customerName": "Fabrikam Inc.",
+      "skipBackup": false,
+      "notification": {
+        "format": "Teams",
+        "uri": { "secret": "Fabrikam-TeamsWebhook" },
+        "options": {}
+      }
+    },
+    {
+      "name": "Local",
+      "customerName": "Own domain (this server is a member)",
+      "notification": false
+    },
+    {
+      "name": "Archived",
+      "domain": "old.example.com",
+      "enabled": false,
+      "credential": { "secret": "Old-GpoDoc" }
+    }
+  ]
+}

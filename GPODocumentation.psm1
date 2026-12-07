@@ -4605,6 +4605,9 @@ function Send-GPODocumentationNotification {
         Report findings again although they were reported before.
     .PARAMETER AllowHttp
         Allow a plain http URL (test systems only).
+    .PARAMETER StatePath
+        Folder for the memory of reported findings. Default: the State folder next to the run folder. The batch mode
+        uses one folder per target so that the memory does not depend on the run folder.
     .PARAMETER MaxItem
         Maximum number of changes and of findings listed in the message text.
     .PARAMETER RetryCount
@@ -4648,6 +4651,8 @@ function Send-GPODocumentationNotification {
         [switch]$Repeat,
         [switch]$AllowHttp,
 
+        [string]$StatePath,
+
         [ValidateRange(1, 200)]
         [int]$MaxItem = 20,
 
@@ -4670,26 +4675,31 @@ function Send-GPODocumentationNotification {
             throw 'The webhook URI uses http. Secrets would be sent unencrypted; use https (or -AllowHttp for a test system).'
         }
         $destination = $parsed.Host
-        $statePath = $null
+        $stateFile = $null
         $notified = @{}
         $runFolder = [string]$Result.RunPath
-        if ($runFolder -and (Test-Path -LiteralPath (Split-Path -Path $runFolder -Parent))) {
-            $hash = [System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash([System.Text.Encoding]::UTF8.GetBytes("$Format|$Uri"))).Replace('-', '').Substring(0, 8).ToLowerInvariant()
+        $stateFolder = $null
+        if ($StatePath) {
+            $stateFolder = $StatePath
+        } elseif ($runFolder -and (Test-Path -LiteralPath (Split-Path -Path $runFolder -Parent))) {
             $stateFolder = Join-Path (Split-Path -Path $runFolder -Parent) 'State'
-            $statePath = Join-Path $stateFolder "Notifications-$hash.json"
-            if (-not $Repeat) { $notified = Get-GPONotificationState -Path $statePath }
+        }
+        if ($stateFolder) {
+            $hash = [System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash([System.Text.Encoding]::UTF8.GetBytes("$Format|$Uri"))).Replace('-', '').Substring(0, 8).ToLowerInvariant()
+            $stateFile = Join-Path $stateFolder "Notifications-$hash.json"
+            if (-not $Repeat) { $notified = Get-GPONotificationState -Path $stateFile }
         }
 
         $notice = New-GPONotice -Result $Result -NotifyOn $NotifyOn -CriticalFinding $CriticalFinding -Notified $notified -Repeat:$Repeat -MaxItem $MaxItem
         $currentKey = @(@($Result.Findings) | ForEach-Object { '{0}|{1}' -f $_.GpoId, $_.Code })
         $saveState = {
             param($sentKey)
-            if (-not $statePath) { return }
+            if (-not $stateFile) { return }
             $keep = [ordered]@{}
             foreach ($key in $notified.Keys) { if ($currentKey -contains $key) { $keep[$key] = $notified[$key] } }
             foreach ($key in $sentKey) { if (-not $keep.Contains($key)) { $keep[$key] = (Get-Date).ToString('o') } }
-            $null = New-Item -ItemType Directory -Path (Split-Path -Path $statePath -Parent) -Force
-            Write-Utf8File -Path $statePath -Content ($keep | ConvertTo-Json)
+            $null = New-Item -ItemType Directory -Path (Split-Path -Path $stateFile -Parent) -Force
+            Write-Utf8File -Path $stateFile -Content ($keep | ConvertTo-Json)
         }
         if (-not $notice) {
             if (-not $WhatIfPreference) { & $saveState @() }
@@ -4753,6 +4763,492 @@ function Send-GPODocumentationNotification {
             Write-Error "Notification to $destination failed: $lastError"
         }
         $outcome
+    }
+}
+
+#endregion
+
+#region Batch operation (several domains from one admin host)
+
+function ConvertTo-GPOHashtable {
+    # JSON objects become ordered hashtables, arrays stay arrays (ConvertFrom-Json -AsHashtable does not exist in Windows PowerShell 5.1).
+    [CmdletBinding()]
+    param([AllowNull()]$InputObject)
+
+    if ($null -eq $InputObject) { return $null }
+    if ($InputObject -is [System.Management.Automation.PSCustomObject]) {
+        $table = [ordered]@{}
+        foreach ($property in $InputObject.PSObject.Properties) { $table[$property.Name] = ConvertTo-GPOHashtable -InputObject $property.Value }
+        return $table
+    }
+    if ($InputObject -is [System.Collections.IEnumerable] -and $InputObject -isnot [string]) {
+        return , @($InputObject | ForEach-Object { ConvertTo-GPOHashtable -InputObject $_ })
+    }
+    $InputObject
+}
+
+function Resolve-GPOBatchReference {
+    <#
+    .SYNOPSIS
+        Resolves a secret reference of the batch configuration (a password, URL, token or credential is never stored in the file).
+    .DESCRIPTION
+        A reference is a JSON object with exactly one of: secret (name in a Microsoft.PowerShell.SecretManagement vault,
+        optional vault), clixml (path of an Export-Clixml file, protected by DPAPI for the account and computer that
+        created it) or env (environment variable, only for strings). A plain string is a literal value (not for credentials).
+    .PARAMETER Reference
+        String or dictionary.
+    .PARAMETER As
+        String or Credential.
+    .OUTPUTS
+        System.String or System.Management.Automation.PSCredential
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][AllowNull()]$Reference,
+        [ValidateSet('String', 'Credential')][string]$As = 'String'
+    )
+
+    if ($Reference -is [string]) {
+        if ($As -eq 'Credential') { throw 'A credential must be a reference (secret or clixml), not a literal value.' }
+        return $Reference
+    }
+    if ($Reference -isnot [System.Collections.IDictionary]) { throw 'A reference must be a string or an object with secret, clixml or env.' }
+    $name = $null
+    foreach ($key in 'secret', 'clixml', 'env') { if ($Reference.Contains($key)) { $name = $key; break } }
+    if (-not $name) { throw 'A reference needs one of: secret, clixml, env.' }
+
+    switch ($name) {
+        'env' {
+            if ($As -eq 'Credential') { throw 'A credential cannot come from an environment variable, use secret or clixml.' }
+            $value = [Environment]::GetEnvironmentVariable([string]$Reference['env'])
+            if ([string]::IsNullOrEmpty($value)) { throw "Environment variable '$($Reference['env'])' is not set." }
+            $value
+        }
+        'clixml' {
+            $path = [Environment]::ExpandEnvironmentVariables([string]$Reference['clixml'])
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Credential file '$path' not found." }
+            $value = Import-Clixml -LiteralPath $path
+            if ($As -eq 'Credential') {
+                if ($value -isnot [pscredential]) { throw "'$path' does not contain a PSCredential (create it with Get-Credential | Export-Clixml)." }
+                $value
+            } elseif ($value -is [securestring]) {
+                [pscredential]::new('x', $value).GetNetworkCredential().Password
+            } else {
+                [string]$value
+            }
+        }
+        'secret' {
+            if (-not (Get-Command -Name Get-Secret -ErrorAction SilentlyContinue)) {
+                throw "Secret '$($Reference['secret'])' needs the module Microsoft.PowerShell.SecretManagement (Install-Module Microsoft.PowerShell.SecretManagement)."
+            }
+            $request = @{ Name = [string]$Reference['secret'] }
+            if ($Reference.Contains('vault')) { $request.Vault = [string]$Reference['vault'] }
+            if ($As -eq 'Credential') {
+                $value = Get-Secret @request -ErrorAction Stop
+                if ($value -isnot [pscredential]) { throw "Secret '$($request.Name)' is not a PSCredential." }
+                $value
+            } else {
+                [string](Get-Secret @request -AsPlainText -ErrorAction Stop)
+            }
+        }
+    }
+}
+
+function Read-GPOBatchConfig {
+    <#
+    .SYNOPSIS
+        Reads and validates the JSON configuration of Invoke-GPODocumentationBatch (no AD access, no secrets are resolved).
+    .PARAMETER Path
+        JSON file.
+    .PARAMETER OutputPath
+        Overrides outputPath of the file.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject with OutputPath and Targets (merged settings per target).
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [string]$OutputPath
+    )
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "The config file '$Path' does not exist." }
+    try {
+        $json = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+    } catch {
+        throw "The config file '$Path' is not valid JSON: $($_.Exception.Message)"
+    }
+    $config = ConvertTo-GPOHashtable -InputObject $json
+    if ($config -isnot [System.Collections.IDictionary]) { throw "The config file '$Path' must contain a JSON object." }
+
+    $switchKey = [ordered]@{
+        skipBackup = 'SkipBackup'; skipSites = 'SkipSites'; skipSysvolScan = 'SkipSysvolScan'; skipRegistryPol = 'SkipRegistryPol'
+        skipHtmlReports = 'SkipHtmlReports'; skipChangeOrigin = 'SkipChangeOrigin'; resolveChangedBy = 'ResolveChangedBy'
+        requireComment = 'RequireComment'
+    }
+    $numberKey = [ordered]@{ staleAfterDays = 'StaleAfterDays'; keepRuns = 'KeepRuns'; throttleLimit = 'ThrottleLimit' }
+    $runKey = @($switchKey.Keys) + @($numberKey.Keys) + 'failOnFinding'
+    $notificationKey = 'enabled', 'format', 'uri', 'credential', 'headers', 'options', 'notifyOn', 'criticalFinding', 'repeat', 'maxItem', 'onFailure'
+    $formats = @((Get-Command Send-GPODocumentationNotification).Parameters['Format'].Attributes | Where-Object { $_ -is [System.Management.Automation.ValidateSetAttribute] } | ForEach-Object { $_.ValidValues })
+    $notifyValues = @((Get-Command Send-GPODocumentationNotification).Parameters['NotifyOn'].Attributes | Where-Object { $_ -is [System.Management.Automation.ValidateSetAttribute] } | ForEach-Object { $_.ValidValues })
+    $findingCodes = @((Get-Command New-GPODocumentation).Parameters['FailOnFinding'].Attributes | Where-Object { $_ -is [System.Management.Automation.ValidateSetAttribute] } | ForEach-Object { $_.ValidValues })
+
+    $checkKeys = {
+        param($table, $allowed, $where)
+        foreach ($key in $table.Keys) {
+            if ($allowed -cnotcontains $key) { throw "Config: unknown setting '$key' in $where. Allowed: $($allowed -join ', ')." }
+        }
+    }
+    $checkRun = {
+        param($table, $where)
+        foreach ($key in $switchKey.Keys) {
+            if ($table.Contains($key) -and $table[$key] -isnot [bool]) { throw "Config: '$key' in $where must be true or false." }
+        }
+        foreach ($key in $numberKey.Keys) {
+            if ($table.Contains($key)) {
+                $number = $table[$key]
+                if ($number -isnot [int] -and $number -isnot [long]) { throw "Config: '$key' in $where must be a whole number." }
+            }
+        }
+        if ($table.Contains('keepRuns') -and -not ($table['keepRuns'] -eq 0 -or ($table['keepRuns'] -ge 2 -and $table['keepRuns'] -le 1000))) {
+            throw "Config: 'keepRuns' in $where must be 0 (keep all) or between 2 and 1000."
+        }
+        if ($table.Contains('throttleLimit') -and ($table['throttleLimit'] -lt 1 -or $table['throttleLimit'] -gt 64)) { throw "Config: 'throttleLimit' in $where must be between 1 and 64." }
+        if ($table.Contains('staleAfterDays') -and ($table['staleAfterDays'] -lt 0 -or $table['staleAfterDays'] -gt 36500)) { throw "Config: 'staleAfterDays' in $where must be between 0 and 36500." }
+        if ($table.Contains('failOnFinding')) {
+            foreach ($code in @($table['failOnFinding'])) {
+                if ($findingCodes -notcontains $code) { throw "Config: unknown finding code '$code' in failOnFinding of $where. Allowed: $($findingCodes -join ', ')." }
+            }
+        }
+    }
+    $checkReference = {
+        param($value, $where, $asCredential)
+        if ($value -is [string]) {
+            if ($asCredential) { throw "Config: '$where' must be a reference ({ ""secret"": ""name"" } or { ""clixml"": ""path"" }), not a literal value." }
+            if ([string]::IsNullOrWhiteSpace($value)) { throw "Config: '$where' is empty." }
+            return
+        }
+        if ($value -isnot [System.Collections.IDictionary]) { throw "Config: '$where' must be a string or an object with secret, clixml or env." }
+        $kinds = @($value.Keys | Where-Object { $_ -in 'secret', 'clixml', 'env' })
+        if ($kinds.Count -ne 1) { throw "Config: '$where' needs exactly one of secret, clixml, env." }
+        & $checkKeys $value @('secret', 'vault', 'clixml', 'env') $where
+        if ($asCredential -and $kinds[0] -eq 'env') { throw "Config: '$where' cannot come from an environment variable, use secret or clixml." }
+    }
+    $checkNotification = {
+        param($table, $where)
+        & $checkKeys $table $notificationKey "$where notification"
+        if (-not $table.Contains('format') -or $formats -notcontains $table['format']) { throw "Config: notification of $where needs 'format', one of: $($formats -join ', ')." }
+        if (-not $table.Contains('uri')) { throw "Config: notification of $where needs 'uri' (string or reference)." }
+        & $checkReference $table['uri'] "uri of $where" $false
+        if ($table.Contains('credential')) { & $checkReference $table['credential'] "credential of $where notification" $true }
+        if ($table.Contains('headers')) {
+            if ($table['headers'] -isnot [System.Collections.IDictionary]) { throw "Config: notification headers of $where must be an object (header name: value or reference)." }
+            foreach ($header in $table['headers'].Keys) { & $checkReference $table['headers'][$header] "header '$header' of $where" $false }
+        }
+        if ($table.Contains('options') -and $table['options'] -isnot [System.Collections.IDictionary]) { throw "Config: notification options of $where must be an object." }
+        if ($table.Contains('notifyOn')) {
+            foreach ($value in @($table['notifyOn'])) { if ($notifyValues -notcontains $value) { throw "Config: notifyOn of $where allows: $($notifyValues -join ', ')." } }
+        }
+        foreach ($key in 'repeat', 'onFailure', 'enabled') { if ($table.Contains($key) -and $table[$key] -isnot [bool]) { throw "Config: '$key' of the notification of $where must be true or false." } }
+        if ($table.Contains('maxItem') -and (($table['maxItem'] -isnot [int] -and $table['maxItem'] -isnot [long]) -or $table['maxItem'] -lt 1 -or $table['maxItem'] -gt 200)) { throw "Config: maxItem of $where must be between 1 and 200." }
+    }
+
+    & $checkKeys $config @('outputPath', 'defaults', 'targets') 'the file'
+    $defaults = if ($config.Contains('defaults')) { $config['defaults'] } else { [ordered]@{} }
+    if ($defaults -isnot [System.Collections.IDictionary]) { throw "Config: 'defaults' must be an object." }
+    & $checkKeys $defaults ($runKey + 'notification') 'defaults'
+    & $checkRun $defaults 'defaults'
+
+    if (-not $config.Contains('targets') -or $config['targets'] -isnot [array] -or $config['targets'].Count -eq 0) { throw "Config: 'targets' must be a non-empty list." }
+    $outputRoot = if ($OutputPath) { $OutputPath } elseif ($config.Contains('outputPath')) { [Environment]::ExpandEnvironmentVariables([string]$config['outputPath']) } else { $null }
+    if (-not $outputRoot) { throw "Config: 'outputPath' is missing (or pass -OutputPath)." }
+
+    $names = @{}
+    $domains = @{}
+    $targets = foreach ($entry in $config['targets']) {
+        if ($entry -isnot [System.Collections.IDictionary]) { throw "Config: every entry of 'targets' must be an object." }
+        & $checkKeys $entry (@('name', 'domain', 'server', 'enabled', 'credential', 'customerName', 'notification') + $runKey) 'a target'
+        if (-not $entry.Contains('name') -or [string]::IsNullOrWhiteSpace([string]$entry['name'])) { throw "Config: every target needs a 'name'." }
+        $name = [string]$entry['name']
+        if ($name -notmatch '^[A-Za-z0-9][A-Za-z0-9 ._-]{0,60}$') { throw "Config: target name '$name' may only contain letters, digits, space, '.', '_' and '-'." }
+        if ($names.ContainsKey($name.ToLowerInvariant())) { throw "Config: target name '$name' is used twice." }
+        $names[$name.ToLowerInvariant()] = $true
+        $domain = if ($entry.Contains('domain')) { [string]$entry['domain'] } else { $null }
+        if ($domain) {
+            $null = Assert-DnsHostName $domain 'domain name'
+            if ($domains.ContainsKey($domain.ToLowerInvariant())) { throw "Config: domain '$domain' is configured twice (target '$name'); use one target per domain." }
+            $domains[$domain.ToLowerInvariant()] = $true
+        }
+        $server = if ($entry.Contains('server')) { [string]$entry['server'] } else { $null }
+        if ($server) { $null = Assert-DnsHostName $server 'server name' }
+        if ($entry.Contains('enabled') -and $entry['enabled'] -isnot [bool]) { throw "Config: 'enabled' of target '$name' must be true or false." }
+        if ($entry.Contains('credential')) { & $checkReference $entry['credential'] "credential of target '$name'" $true }
+        & $checkRun $entry "target '$name'"
+
+        $run = [ordered]@{}
+        foreach ($key in $runKey) {
+            if ($entry.Contains($key)) { $run[$key] = $entry[$key] } elseif ($defaults.Contains($key)) { $run[$key] = $defaults[$key] }
+        }
+        $parameters = @{}
+        foreach ($key in $switchKey.Keys) { if ($run.Contains($key) -and $run[$key]) { $parameters[$switchKey[$key]] = $true } }
+        foreach ($key in $numberKey.Keys) { if ($run.Contains($key)) { $parameters[$numberKey[$key]] = [int]$run[$key] } }
+
+        # A notification with its own 'format' or 'uri' replaces defaults.notification completely (credentials and options of
+        # another system must not leak into it); otherwise single settings override the defaults. false switches it off.
+        $notification = $null
+        $baseNotification = if ($defaults.Contains('notification')) { $defaults['notification'] } else { $null }
+        $ownNotification = if ($entry.Contains('notification')) { $entry['notification'] } else { $null }
+        $disabled = ($entry.Contains('notification') -and $ownNotification -is [bool] -and -not $ownNotification)
+        if ($ownNotification -is [bool] -and $ownNotification) { throw "Config: notification of target '$name' must be an object or false." }
+        if (-not $disabled) {
+            $merged = [ordered]@{}
+            $complete = $ownNotification -is [System.Collections.IDictionary] -and ($ownNotification.Contains('uri') -or $ownNotification.Contains('format'))
+            foreach ($source in $(if ($complete) { @($ownNotification) } else { @($baseNotification, $ownNotification) })) {
+                if ($source -is [System.Collections.IDictionary]) { foreach ($key in $source.Keys) { $merged[$key] = $source[$key] } }
+                elseif ($null -ne $source) { throw "Config: notification of '$name' must be an object." }
+            }
+            if ($merged.Count -gt 0 -and -not ($merged.Contains('enabled') -and -not $merged['enabled'])) {
+                & $checkNotification $merged "target '$name'"
+                $notification = $merged
+            }
+        }
+        [pscustomobject]@{
+            Name          = $name
+            Domain        = $domain
+            Server        = $server
+            Enabled       = $(if ($entry.Contains('enabled')) { [bool]$entry['enabled'] } else { $true })
+            Credential    = $(if ($entry.Contains('credential')) { $entry['credential'] } else { $null })
+            CustomerName  = $(if ($entry.Contains('customerName')) { [string]$entry['customerName'] } else { $name })
+            Parameters    = $parameters
+            FailOnFinding = @(if ($run.Contains('failOnFinding')) { $run['failOnFinding'] })
+            Notification  = $notification
+        }
+    }
+    [pscustomobject]@{ Path = $Path; OutputPath = $outputRoot; Targets = @($targets) }
+}
+
+function Resolve-GPOBatchNotification {
+    # Turns the notification settings of a target into the parameters of Send-GPODocumentationNotification (resolves secrets).
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param([Parameter(Mandatory)][System.Collections.IDictionary]$Notification)
+
+    $parameters = @{
+        Uri    = Resolve-GPOBatchReference -Reference $Notification['uri'] -As String
+        Format = [string]$Notification['format']
+    }
+    if ($Notification.Contains('credential')) { $parameters.Credential = Resolve-GPOBatchReference -Reference $Notification['credential'] -As Credential }
+    if ($Notification.Contains('headers')) {
+        $headers = @{}
+        foreach ($name in $Notification['headers'].Keys) { $headers[[string]$name] = Resolve-GPOBatchReference -Reference $Notification['headers'][$name] -As String }
+        $parameters.Header = $headers
+    }
+    if ($Notification.Contains('options')) {
+        $options = @{}
+        foreach ($name in $Notification['options'].Keys) { $options[[string]$name] = $Notification['options'][$name] }
+        $parameters.Option = $options
+    }
+    if ($Notification.Contains('notifyOn')) { $parameters.NotifyOn = @($Notification['notifyOn']) }
+    if ($Notification.Contains('criticalFinding')) { $parameters.CriticalFinding = @($Notification['criticalFinding']) }
+    if ($Notification.Contains('repeat') -and $Notification['repeat']) { $parameters.Repeat = $true }
+    if ($Notification.Contains('maxItem')) { $parameters.MaxItem = [int]$Notification['maxItem'] }
+    $parameters
+}
+
+function Invoke-GPODocumentationBatch {
+    <#
+    .SYNOPSIS
+        Documents several domains and forests in one run from a JSON configuration, and reports to a ticket system.
+    .DESCRIPTION
+        Runs on a central admin host (with an account or credential per target domain) or locally on a member server (a
+        target without credential and domain documents the domain of the computer, as the current account). Every target
+        is documented with New-GPODocumentation; a failing target never stops the others. After each target the result
+        is sent to the configured webhook / ticket system (Send-GPODocumentationNotification), and a failed target
+        creates a "DocumentationFailed" notification, once, until it works again, so a broken nightly job is not silent.
+        Passwords, tokens and URLs are never part of the file: they are references to a SecretManagement vault, an
+        Export-Clixml file or an environment variable.
+        A summary is returned and written to <outputPath>\Batch\batch-<time>.json; use -FailOnError so that a scheduled
+        task fails (non-zero exit code) when a target failed.
+    .PARAMETER ConfigPath
+        JSON configuration (see Examples\batch-config.sample.json and the README).
+    .PARAMETER Target
+        Names of the targets to run (default: all enabled targets).
+    .PARAMETER OutputPath
+        Overrides outputPath of the configuration.
+    .PARAMETER ValidateOnly
+        Reads the configuration and resolves all secrets, but contacts no domain and sends nothing.
+    .PARAMETER FailOnError
+        Throw at the end if a target failed, a failOnFinding code matched or a notification could not be sent.
+    .PARAMETER Quiet
+        Suppress the console output; the summary objects are still returned.
+    .EXAMPLE
+        Invoke-GPODocumentationBatch -ConfigPath D:\GPODoc\batch.json -FailOnError
+    .EXAMPLE
+        Invoke-GPODocumentationBatch -ConfigPath D:\GPODoc\batch.json -ValidateOnly
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject, one per target
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateScript({ if (Test-Path -LiteralPath $_ -PathType Leaf) { $true } else { throw "The config file '$_' does not exist." } })]
+        [string]$ConfigPath,
+
+        [string[]]$Target,
+
+        [ValidateScript({ Assert-FolderPath $_ })]
+        [string]$OutputPath,
+
+        [switch]$ValidateOnly,
+        [switch]$FailOnError,
+        [switch]$Quiet
+    )
+
+    $ConfigPath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($ConfigPath)
+    if ($OutputPath) { $OutputPath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($OutputPath) }
+    $config = Read-GPOBatchConfig -Path $ConfigPath -OutputPath $OutputPath
+    $outputRoot = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($config.OutputPath)
+
+    $selected = @($config.Targets)
+    if ($Target) {
+        $unknown = @($Target | Where-Object { $_ -and ($selected.Name -notcontains $_) })
+        if ($unknown.Count -gt 0) { throw "Unknown target(s): $($unknown -join ', '). Configured: $($selected.Name -join ', ')." }
+        $selected = @($selected | Where-Object { $Target -contains $_.Name })
+    } else {
+        $selected = @($selected | Where-Object { $_.Enabled })
+    }
+    if ($selected.Count -eq 0) { throw 'No target selected (all targets are disabled).' }
+    $version = [string]$ExecutionContext.SessionState.Module.Version
+    $say = { param($status, $message, $detail = '') if (-not $Quiet) { Write-ConsoleStatus -Status $status -Message $message -Detail $detail } }
+
+    if (-not $Quiet) {
+        Write-ConsoleBox -Title ('GPODocumentation {0} - batch, {1} target(s)' -f $version, $selected.Count) -Line @(
+            "Config: $ConfigPath", "Output: $outputRoot", $(if ($ValidateOnly) { 'Mode: validate only (no domain is contacted, nothing is sent)' } else { 'Run as: {0}\{1} on {2}' -f $env:USERDOMAIN, $env:USERNAME, $env:COMPUTERNAME }))
+    }
+
+    if ($ValidateOnly) {
+        foreach ($item in $selected) {
+            $problem = $null
+            try {
+                if ($item.Credential) { $null = Resolve-GPOBatchReference -Reference $item.Credential -As Credential }
+                if ($item.Notification) { $null = Resolve-GPOBatchNotification -Notification $item.Notification }
+            } catch {
+                $problem = $_.Exception.Message
+            }
+            & $say $(if ($problem) { 'FAIL' } else { 'OK' }) ('{0}: {1}' -f $item.Name, $(if ($problem) { $problem } else { 'configuration and secrets are valid' }))
+            [pscustomobject]@{ Name = $item.Name; Domain = $item.Domain; Status = $(if ($problem) { 'Invalid' } else { 'Valid' }); Error = $problem }
+        }
+        return
+    }
+
+    $results = [System.Collections.Generic.List[object]]::new()
+    $index = 0
+    foreach ($item in $selected) {
+        $index++
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        $label = if ($item.Domain) { $item.Domain } else { $item.Name }
+        $outcome = [ordered]@{
+            Name = $item.Name; Domain = $item.Domain; Status = 'Succeeded'; GpoCount = 0; ChangeCount = 0; FindingCount = 0
+            DurationSeconds = 0; RunPath = $null; Error = $null; NotificationSent = $null; NotificationReason = $null
+        }
+        $result = $null
+        try {
+            $call = @{ OutputPath = $outputRoot; CustomerName = $item.CustomerName; Quiet = $true }
+            if ($item.Domain) { $call.Domain = $item.Domain }
+            if ($item.Server) { $call.Server = $item.Server }
+            if ($item.Credential) { $call.Credential = Resolve-GPOBatchReference -Reference $item.Credential -As Credential }
+            foreach ($key in $item.Parameters.Keys) { $call[$key] = $item.Parameters[$key] }
+            $result = @(New-GPODocumentation @call) | Where-Object { $_.PSObject.Properties['RunPath'] } | Select-Object -Last 1
+            if (-not $result) { throw 'New-GPODocumentation returned no result.' }
+            $outcome.Domain = $result.Domain
+            $outcome.GpoCount = $result.GpoCount
+            $outcome.ChangeCount = @($result.Changes | Where-Object { $_.Type -ne 'Initial' }).Count
+            $outcome.FindingCount = $result.FindingCount
+            $outcome.RunPath = $result.RunPath
+            $matching = @(@($result.Findings) | Where-Object { $_.Code -in $item.FailOnFinding })
+            if ($matching.Count -gt 0) {
+                $outcome.Status = 'FindingsExceeded'
+                $outcome.Error = 'failOnFinding matched: ' + (($matching | Group-Object Code | ForEach-Object { '{0} x {1}' -f $_.Count, $_.Name }) -join ', ')
+            }
+        } catch {
+            $outcome.Status = 'Failed'
+            $outcome.Error = $_.Exception.Message
+        }
+
+        if ($item.Notification) {
+            $notificationState = Join-Path (Join-Path (Join-Path $outputRoot 'Batch') 'State') ($item.Name -replace '[^A-Za-z0-9._-]', '_')
+            try {
+                $send = Resolve-GPOBatchNotification -Notification $item.Notification
+                $send.StatePath = $notificationState
+                $notify = $result
+                $failureNotice = $outcome.Status -eq 'Failed'
+                if ($failureNotice) {
+                    $onFailure = -not ($item.Notification.Contains('onFailure') -and -not $item.Notification['onFailure'])
+                    $notify = if ($onFailure) {
+                        [pscustomobject]@{
+                            Domain = $label; Forest = ''; DomainController = ''; RunPath = Join-Path $outputRoot ('Batch\{0}' -f $item.Name); IndexPath = ''
+                            GpoCount = 0; FindingCount = 1; DurationSeconds = 0; Changes = @()
+                            Findings = @([pscustomobject]@{ GpoName = '(batch)'; Code = 'DocumentationFailed'; Finding = $outcome.Error; GpoId = $label })
+                        }
+                    } else { $null }
+                    $send.CriticalFinding = @(if ($send.ContainsKey('CriticalFinding')) { $send.CriticalFinding } else { $script:CriticalFindingCode }) + 'DocumentationFailed'
+                }
+                if ($notify) {
+                    $sent = $notify | Send-GPODocumentationNotification @send -ErrorAction SilentlyContinue -ErrorVariable sendError
+                    $outcome.NotificationSent = [bool]$sent.Sent
+                    $outcome.NotificationReason = $sent.Reason
+                }
+            } catch {
+                $outcome.NotificationSent = $false
+                $outcome.NotificationReason = "failed: $($_.Exception.Message)"
+            }
+        }
+        $outcome.DurationSeconds = [math]::Round($clock.Elapsed.TotalSeconds, 1)
+        $entry = [pscustomobject]$outcome
+        $results.Add($entry)
+
+        $seconds = [string]::Format([cultureinfo]::InvariantCulture, '{0:0.0}', $entry.DurationSeconds)
+        switch ($entry.Status) {
+            'Succeeded' {
+                & $say 'OK' ('[{0}/{1}] {2} ({3}): {4} GPOs, {5} change(s), {6} finding(s) [{7} s]' -f $index, $selected.Count, $item.Name, $entry.Domain, $entry.GpoCount, $entry.ChangeCount, $entry.FindingCount, $seconds)
+            }
+            'FindingsExceeded' {
+                & $say 'WARN' ('[{0}/{1}] {2} ({3}): {4} GPOs, {5} change(s), {6} finding(s) [{7} s]' -f $index, $selected.Count, $item.Name, $entry.Domain, $entry.GpoCount, $entry.ChangeCount, $entry.FindingCount, $seconds) $entry.Error
+            }
+            default {
+                & $say 'FAIL' ('[{0}/{1}] {2}: failed [{3} s]' -f $index, $selected.Count, $item.Name, $seconds) $entry.Error
+            }
+        }
+        if ($entry.NotificationReason -and $entry.NotificationSent -eq $false) { & $say 'WARN' ('{0}: notification not sent - {1}' -f $item.Name, $entry.NotificationReason) }
+    }
+
+    $summaryFolder = Join-Path $outputRoot 'Batch'
+    $null = New-Item -ItemType Directory -Path $summaryFolder -Force
+    $summaryFile = Join-Path $summaryFolder ('batch-{0}.json' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    Write-Utf8File -Path $summaryFile -Content ([ordered]@{
+            Tool = 'GPODocumentation'; Version = $version; Generated = (Get-Date).ToString('o'); Host = $env:COMPUTERNAME
+            Config = $ConfigPath; Targets = @($results)
+        } | ConvertTo-Json -Depth 5)
+
+    $failed = @($results | Where-Object { $_.Status -ne 'Succeeded' -or $_.NotificationSent -eq $false })
+    if (-not $Quiet) {
+        $rows = [System.Collections.Generic.List[object]]::new()
+        $colors = [System.Collections.Generic.List[string]]::new()
+        foreach ($entry in $results) {
+            $rows.Add(@($entry.Name, $entry.Status, $entry.GpoCount, $entry.ChangeCount, $entry.FindingCount,
+                    $(if ($null -eq $entry.NotificationSent) { '-' } elseif ($entry.NotificationSent) { 'sent' } else { 'FAILED' }), $entry.DurationSeconds))
+            $colors.Add($(if ($entry.Status -eq 'Failed') { 'Red' } elseif ($entry.Status -eq 'FindingsExceeded' -or $entry.NotificationSent -eq $false) { 'Yellow' } else { 'Gray' }))
+        }
+        Write-ConsoleSection -Title 'Summary'
+        Write-ConsoleTable -Column 'Target', 'Status', 'GPOs', 'Changes', 'Findings', 'Notification', 'Seconds' -Row $rows -RowColor $colors
+        Write-ConsoleLine ''
+        Write-ConsoleLine ('  Summary file: {0}' -f $summaryFile) 'Cyan'
+        Write-ConsoleLine ''
+    }
+    $results.ToArray()
+    if ($FailOnError -and $failed.Count -gt 0) {
+        throw ('Batch finished, but {0} of {1} target(s) have a problem: {2}. See {3}' -f $failed.Count, $results.Count, (($failed | ForEach-Object { '{0} ({1})' -f $_.Name, $(if ($_.Status -ne 'Succeeded') { $_.Status } else { 'notification' }) }) -join ', '), $summaryFile)
     }
 }
 
@@ -5377,7 +5873,8 @@ function Invoke-GPODocumentationCore {
 #endregion
 
 Export-ModuleMember -Function @(
-    'New-GPODocumentation', 'Send-GPODocumentationNotification', 'New-GPONotice', 'New-GPONotificationPayload', 'Get-GPONotificationState',
+    'New-GPODocumentation', 'Invoke-GPODocumentationBatch', 'Read-GPOBatchConfig', 'Resolve-GPOBatchReference',
+    'Send-GPODocumentationNotification', 'New-GPONotice', 'New-GPONotificationPayload', 'Get-GPONotificationState',
     'Get-EmptyGPO', 'Compare-GPODocumentation', 'Compare-GPO', 'Compare-GPOReportFile', 'Compare-GroupPolicySettings',
     'Show-GPODocumentationSummary', 'Show-GPORunComparison', 'Show-GPOSettingComparison',
     'Get-GPOCpassword', 'Get-GPORegistryPolicy', 'Get-GPORegistrySettingRow', 'Get-GPOReportRegistryRow', 'Get-GPORegistryRowBatch',

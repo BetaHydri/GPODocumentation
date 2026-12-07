@@ -5,6 +5,21 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.0] - 2026-12-07
+
+### Added
+
+- `Invoke-GPODocumentationBatch`: documents several domains and forests from one admin host (or locally per domain)
+  from a JSON configuration, with a credential per target domain, run settings in `defaults` and per target, and a
+  notification per target or for all (`Send-GPODocumentationNotification`). A failing target never stops the others and
+  creates one `DocumentationFailed` notification until it works again; `-FailOnError` makes a scheduled task fail,
+  `-ValidateOnly` checks the file and the secrets without contacting a domain, `-Target` selects targets.
+- Secrets are references (SecretManagement `secret`, DPAPI `clixml`, `env`), never part of the file; unknown settings
+  are rejected. Summary objects and `<outputPath>\Batch\batch-<time>.json` (without secrets).
+- `Send-GPODocumentationNotification -StatePath` (folder of the memory of reported findings).
+- Example configuration `Examples\batch-config.sample.json`; README (EN/DE): section "Batch operation".
+- New commands `Read-GPOBatchConfig` and `Resolve-GPOBatchReference`.
+
 ## [1.9.0] - 2026-12-07
 
 ### Added

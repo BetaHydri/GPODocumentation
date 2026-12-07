@@ -329,6 +329,107 @@ $result = New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Domain customer
 $result | Send-GPODocumentationNotification -Uri (Get-Secret -Name GpoDocTeams -AsPlainText) -Format Teams -ErrorAction Stop
 ```
 
+## Batch operation: several domains and forests from one admin host
+
+`Invoke-GPODocumentationBatch` documents any number of domains or forests in one run from a JSON file and reports the
+result of each domain to a ticket system. That is the enterprise setup: **one central admin host**, one scheduled task,
+a service account per customer domain, and the findings and changes end up as tickets, incidents or alerts.
+
+```powershell
+Invoke-GPODocumentationBatch -ConfigPath D:\GPODoc\batch.json -FailOnError
+```
+
+Two ways to run it (also mixed in one file):
+
+| Mode | Target in the file | What happens |
+| --- | --- | --- |
+| **Central host, cross-forest** | `domain` (+ optional `server`) and `credential` | The target domain is reached over the network with the credential of that domain (netonly logon, the local session stays as it is). |
+| **Local, per domain** | no `domain`, no `credential` | The domain of the computer is documented as the account that runs the task. Typical for a member server of the customer. |
+
+**Requirements for the central host:** the target domains must be resolvable (DNS conditional forwarder, or give a
+domain controller with `server`), and the host must reach a domain controller of each domain: AD Web Services
+(TCP 9389), LDAP (389), Kerberos (88) / NTLM, SMB to SYSVOL (445), DNS; for `-ResolveChangedBy` also remote event log
+access (RPC). Check with `Test-NetConnection dc01.customer.local -Port 9389`. A read-only account without administrative
+rights is enough to document GPOs (authenticated users may read them); `resolveChangedBy` additionally needs read
+access to the Security log of the domain controllers (group *Event Log Readers*).
+
+**Secrets are never part of the file.** Passwords, tokens and URLs are references: `{ "secret": "Name" }` (a
+`Microsoft.PowerShell.SecretManagement` vault, optional `"vault"`), `{ "clixml": "path" }` (`Get-Credential | Export-Clixml`,
+protected by DPAPI: only the same account on the same computer can read it, create it as the account that runs the
+task) or `{ "env": "NAME" }` (environment variable, strings only). A URL may also be written directly as a string.
+
+```json
+{
+  "outputPath": "D:\\GPO-Dokumentation",
+  "defaults": {
+    "skipBackup": true,
+    "skipHtmlReports": true,
+    "keepRuns": 30,
+    "failOnFinding": [ "CpasswordFound" ],
+    "notification": {
+      "format": "ServiceNow",
+      "uri": "https://contoso.service-now.com/api/now/table/incident",
+      "credential": { "secret": "ServiceNowIntegration" },
+      "options": { "assignment_group": "Windows Server", "category": "Software" }
+    }
+  },
+  "targets": [
+    { "name": "Contoso", "domain": "contoso.local", "server": "dc01.contoso.local",
+      "credential": { "secret": "Contoso-GpoDoc" }, "customerName": "Contoso AG", "resolveChangedBy": true },
+    { "name": "Fabrikam", "domain": "corp.fabrikam.com", "credential": { "clixml": "D:\\Secrets\\fabrikam.xml" },
+      "notification": { "format": "Teams", "uri": { "secret": "Fabrikam-TeamsWebhook" } } },
+    { "name": "Local", "notification": false },
+    { "name": "Archived", "domain": "old.example.com", "enabled": false }
+  ]
+}
+```
+
+A complete example is in [Examples/batch-config.sample.json](Examples/batch-config.sample.json).
+
+| Setting | Where | Meaning |
+| --- | --- | --- |
+| `outputPath` | file | Output root (same layout as `New-GPODocumentation`: `<outputPath>\<domain>\<run>`), plus `<outputPath>\Batch` for the summaries |
+| `defaults` | file | Run settings and notification for all targets |
+| `name` | target | Unique name (letters, digits, space, `.`, `_`, `-`); used for the console, the summary and the notification memory |
+| `domain`, `server` | target | Target domain and optional domain controller; without `domain` the domain of the computer |
+| `credential` | target | Reference (`secret` or `clixml`) of a PSCredential for that domain; without it the current account |
+| `customerName`, `enabled` | target | Customer name in the reports (default: `name`); `false` skips the target unless it is named with `-Target` |
+| `skipBackup`, `skipSites`, `skipSysvolScan`, `skipRegistryPol`, `skipHtmlReports`, `skipChangeOrigin`, `resolveChangedBy`, `requireComment` | defaults or target | true / false, same meaning as the parameters of `New-GPODocumentation` |
+| `staleAfterDays`, `keepRuns`, `throttleLimit` | defaults or target | Numbers, same meaning as the parameters |
+| `failOnFinding` | defaults or target | Finding codes that mark the target as failed (`FindingsExceeded`) for `-FailOnError`; the documentation is still written |
+| `notification` | defaults or target | `format`, `uri`, `credential`, `headers`, `options`, `notifyOn`, `criticalFinding`, `repeat`, `maxItem` as for `Send-GPODocumentationNotification`, plus `onFailure` (default true) and `enabled`; `false` switches it off for a target |
+
+A target notification with its own `format` or `uri` replaces `defaults.notification` completely (so that the credential of
+one system is never sent to another); otherwise single settings override the defaults. Unknown settings are rejected, so
+a typo does not silently disable something.
+
+**What a run does:** every enabled target is documented one after the other (`New-GPODocumentation -Quiet`), then its
+result goes to the configured destination (only changes and new critical findings, see above). A target that fails
+(domain unreachable, wrong password, ...) never stops the others. If a notification is configured it also creates **one**
+notification `DocumentationFailed` for the failed target, repeated only after the target worked in between, so a broken
+nightly job is not silent and does not flood the ticket system. The console shows one line per target and a summary
+table; `<outputPath>\Batch\batch-<time>.json` contains the same without any secret, and the summary objects are returned
+(`Name`, `Domain`, `Status`, `GpoCount`, `ChangeCount`, `FindingCount`, `NotificationSent`, `Error`, ...).
+
+| Parameter | Meaning |
+| --- | --- |
+| `-ConfigPath` | JSON file |
+| `-Target` | Run only these targets (by name) |
+| `-OutputPath` | Overrides `outputPath` |
+| `-ValidateOnly` | Checks the file and resolves every secret, but contacts no domain and sends nothing; run it after every change of the file |
+| `-FailOnError` | At the end, throw if a target failed, a `failOnFinding` code matched or a notification was not sent, so a scheduled task ends with a non-zero exit code |
+| `-Quiet` | No console output |
+
+```powershell
+# Scheduled task on the central admin host (run as the service account that owns the secrets)
+$action  = New-ScheduledTaskAction -Execute 'pwsh.exe' -Argument '-NoProfile -Command "Invoke-GPODocumentationBatch -ConfigPath D:\GPODoc\batch.json -FailOnError -Quiet"'
+$trigger = New-ScheduledTaskTrigger -Daily -At 02:00
+Register-ScheduledTask -TaskName 'GPO documentation' -Action $action -Trigger $trigger -User 'CORP\svc-gpodoc' -Password $pw -RunLevel Limited
+```
+
+The targets run one after the other. To run customers in parallel, start several tasks with different `-Target` lists.
+Two runs of the same target at the same time must be avoided (use different start times).
+
 ## Who changed a GPO? (change origin)
 
 The change log answers *what* changed since the last run. *When*, *where* and *by whom* come from AD, in two cheap
@@ -525,10 +626,11 @@ Parameters are checked before anything is executed, with a clear message:
 ## Tests
 
 ```powershell
-Invoke-Pester -Path .\GPODocumentation.Tests.ps1, .\GPODocumentation.Contract.Tests.ps1
+Invoke-Pester -Path .\GPODocumentation.Tests.ps1, .\GPODocumentation.Contract.Tests.ps1, .\GPODocumentation.Batch.Tests.ps1
 ```
 
 - `GPODocumentation.Tests.ps1`: unit tests of the logic (parsing, comparison, rendering, validation).
+- `GPODocumentation.Batch.Tests.ps1`: batch operation (JSON configuration, secret references, targets, notifications).
 - `GPODocumentation.Contract.Tests.ps1`: protects against calling `GroupPolicy`/`ActiveDirectory` cmdlets with
   parameters that do not exist. A static check parses the module and verifies every named and splatted parameter
   against the real cmdlet (or the documented parameter list when RSAT is not installed). End-to-end tests run the
@@ -542,6 +644,7 @@ Main commands (all have comment-based help: `Get-Help <command> -Full`):
 | Command | Purpose |
 | --- | --- |
 | `New-GPODocumentation` | Documents a domain: index, GPO pages, CSV files, backup, change log |
+| `Invoke-GPODocumentationBatch` | Documents several domains / forests from one admin host (JSON configuration, secret references) and reports each to a ticket system |
 | `Compare-GPODocumentation` | Compares two documentation runs (what changed?) |
 | `Compare-GPO` | Compares two GPOs of a domain |
 | `Compare-GPOReportFile` | Compares two GPOs offline from report XML files or backup folders |
@@ -562,7 +665,8 @@ Building blocks (exported for reuse and for the tests): `Get-GPOInventory`, `Get
 `Get-GPORegistrySettingRow`, `Get-GPOReportRegistryRow`, `Get-GPORegistryRowBatch`, `Get-AppliedGroupPolicies`,
 `Get-GroupPolicySettings`, `New-GPOSnapshot`, `Compare-GPOSnapshot`, `Save-GPOSnapshot`, `Get-LatestGPOSnapshot`,
 `Import-GPOMetadata`, `Update-GPOMetadataFile`, `Add-GPOChangeLog`, `Get-GPOChangeLog`, `Get-GPOChangeOrigin`,
-`Get-GPOChangeActor`, `Add-GPOChangeOrigin`, `New-GPONotice`, `New-GPONotificationPayload`, `Get-GPONotificationState`, `Import-GPORun`,
+`Get-GPOChangeActor`, `Add-GPOChangeOrigin`, `New-GPONotice`, `New-GPONotificationPayload`, `Get-GPONotificationState`,
+`Read-GPOBatchConfig`, `Resolve-GPOBatchReference`, `Import-GPORun`,
 `Compare-GPORunData`, `New-GPODocumentPage`, `New-GPOIndexPage`, `New-GPOComparePage`, `New-GPORunComparePage`,
 `ConvertTo-SafeFileName`, `Write-Utf8File`.
 
