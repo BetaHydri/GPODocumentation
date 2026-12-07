@@ -2340,14 +2340,14 @@ function Add-GPOChangeOrigin {
             $record.ChangedOnDc = $origin.ChangedOnDc
             if ($ResolveChangedBy) {
                 if (-not $origin.ChangedOnDc) {
-                    $record.ChangedBy = 'nicht ermittelbar'
+                    $record.ChangedBy = 'nicht ermittelbar (originating DC unknown)'
                 } else {
                     if (-not $actorCache.ContainsKey($key)) {
                         $actorCache[$key] = Get-GPOChangeActor -ObjectDn $objectDn -Attribute $attribute -Time $origin.ChangedAt `
                             -ComputerName ('{0}.{1}' -f $origin.ChangedOnDc, $Domain.Trim()) -Credential $Credential
                         if ($actorCache[$key].Reason) { $failures.Add("$($origin.ChangedOnDc): $($actorCache[$key].Reason)") }
                     }
-                    $record.ChangedBy = if ($actorCache[$key].Actor) { $actorCache[$key].Actor } else { 'nicht ermittelbar' }
+                    $record.ChangedBy = if ($actorCache[$key].Actor) { $actorCache[$key].Actor } else { 'nicht ermittelbar ({0})' -f $actorCache[$key].Reason }
                 }
             }
         }

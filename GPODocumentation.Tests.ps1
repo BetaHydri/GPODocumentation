@@ -1459,7 +1459,7 @@ Describe 'Change origin (replication metadata and event 5136)' {
                 Add-GPOChangeOrigin -Change $Changes -Domain 'corp.local' -Server 'dc1.corp.local' -ResolveChangedBy -WarningAction SilentlyContinue
             })
         $result[0].ChangedBy | Should -Be 'CORP\jan.admin'
-        $result[1].ChangedBy | Should -Be 'nicht ermittelbar'
+        $result[1].ChangedBy | Should -Match '^nicht ermittelbar \(no event 5136 for this object and attribute'
     }
 
     It 'rejects -ResolveChangedBy together with -SkipChangeOrigin' {

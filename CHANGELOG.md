@@ -5,6 +5,14 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.1] - 2026-12-07
+
+### Changed
+
+- When the account of a change cannot be determined, `ChangedBy` now contains the reason, for example
+  `nicht ermittelbar (no event 5136 in the time window (auditing of directory service changes off, or log rotated))`,
+  instead of only `nicht ermittelbar`.
+
 ## [1.8.0] - 2026-12-07
 
 ### Added
