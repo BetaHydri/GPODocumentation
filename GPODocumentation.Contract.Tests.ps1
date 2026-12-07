@@ -27,6 +27,8 @@ BeforeAll {
         'Get-ADOrganizationalUnit'     = @{ Params = 'Identity', 'Filter', 'LDAPFilter', 'SearchBase', 'SearchScope', 'Properties', 'Server', 'Credential'; Switches = @() }
         'Get-ADRootDSE'                = @{ Params = 'Server', 'Credential'; Switches = @() }
         'Get-ADObject'                 = @{ Params = 'Identity', 'Filter', 'LDAPFilter', 'SearchBase', 'SearchScope', 'Properties', 'Server', 'Credential'; Switches = @() }
+        'Get-ADReplicationAttributeMetadata' = @{ Params = 'Object', 'Server', 'Properties', 'Credential'; Switches = 'ShowAllLinkedValues' }
+        'Get-WinEvent'                 = @{ Params = 'LogName', 'ProviderName', 'Path', 'ComputerName', 'Credential', 'MaxEvents', 'FilterXPath', 'FilterHashtable', 'FilterXml'; Switches = 'Oldest', 'Force', 'ListLog', 'ListProvider' }
     }
     $script:CommonParameter = [System.Management.Automation.Cmdlet]::CommonParameters +
     [System.Management.Automation.Cmdlet]::OptionalCommonParameters
@@ -291,6 +293,13 @@ Describe 'End to end with contract-enforcing mocks' {
         }
         Mock -ModuleName GPODocumentation Get-ADRootDSE { [pscustomobject]@{ configurationNamingContext = 'CN=Configuration,DC=f,DC=local' } }
         Mock -ModuleName GPODocumentation Get-ADObject { }
+        Mock -ModuleName GPODocumentation Get-ADReplicationAttributeMetadata {
+            [pscustomobject]@{
+                AttributeName = $Properties[0]
+                LastOriginatingChangeTime = [datetime]'2026-12-07 10:12:30'
+                LastOriginatingChangeDirectoryServerIdentity = 'CN=NTDS Settings,CN=DC2,CN=Servers,CN=Site1,CN=Sites,CN=Configuration,DC=f,DC=local'
+            }
+        }
         Mock -ModuleName GPODocumentation Get-GPO {
             foreach ($g in $global:GpoDocFake.Gpos) {
                 [pscustomobject]@{
@@ -480,6 +489,12 @@ Describe 'End to end with contract-enforcing mocks' {
         $log = Get-Content -LiteralPath (Join-Path $script:Out 'f.local\ChangeLog.csv') -Raw
         $log | Should -Match 'GpoRemoved'
         $log | Should -Match 'SettingsChanged'
+        # Time and originating DC come from the replication metadata of the DC in use (one query per changed object).
+        $log | Should -Match '"2026-12-07 10:12";"DC2";""'
+        Should -Invoke -ModuleName GPODocumentation Get-ADReplicationAttributeMetadata -ParameterFilter {
+            $Server -eq 'dc1.f.local' -and $Properties -contains 'versionNumber' -and $Object -like 'CN={AAAAAAAA-0000-0000-0000-000000000001},CN=Policies,CN=System,DC=f,DC=local'
+        }
+        (Get-Content -LiteralPath (Join-Path $script:Out 'f.local\ChangeLog.csv') -TotalCount 1) | Should -Match 'ChangedAt";"ChangedOnDc";"ChangedBy'
 
         $diffAll = @(Compare-GPODocumentation -DomainPath (Join-Path $script:Out 'f.local') 6>&1)
         $diffText = (@($diffAll | Where-Object { $_ -is [System.Management.Automation.InformationRecord] }) | ForEach-Object { "$($_.MessageData)" }) -join "`n"

@@ -1980,13 +1980,16 @@ function New-GPOChange {
     )
 
     [pscustomobject]@{
-        Date       = $Date.ToString('yyyy-MM-dd HH:mm')
-        Type       = $Type
-        GpoId      = $GpoId
-        GpoName    = $GpoName
-        Target     = $Target
-        Detail     = $Detail
-        RecordedBy = if ($script:RecordedBy) { $script:RecordedBy } else { '{0}\{1}' -f $env:USERDOMAIN, $env:USERNAME }
+        Date        = $Date.ToString('yyyy-MM-dd HH:mm')
+        Type        = $Type
+        GpoId       = $GpoId
+        GpoName     = $GpoName
+        Target      = $Target
+        Detail      = $Detail
+        RecordedBy  = if ($script:RecordedBy) { $script:RecordedBy } else { '{0}\{1}' -f $env:USERDOMAIN, $env:USERNAME }
+        ChangedAt   = ''
+        ChangedOnDc = ''
+        ChangedBy   = ''
     }
 }
 
@@ -2157,6 +2160,205 @@ function Update-GPOMetadataFile {
     [pscustomobject]@{ Path = $Path; RowsAdded = $added; RowsTotal = $existing.Count }
 }
 
+function Get-GPOChangeOrigin {
+    <#
+    .SYNOPSIS
+        Reads when and on which domain controller an attribute of an AD object was last changed (replication metadata).
+    .DESCRIPTION
+        Uses Get-ADReplicationAttributeMetadata of ONE domain controller (no event log, no query of all DCs). Returns
+        the time of the last originating change and the DC where the change was made, not the account. If the attribute
+        was changed several times since the last run, only the last change is visible.
+    .PARAMETER DistinguishedName
+        Object, for example CN={GUID},CN=Policies,CN=System,DC=corp,DC=local or an OU.
+    .PARAMETER Attribute
+        LDAP name of the attribute, e.g. versionNumber (GPO content), gPLink (links of a container).
+    .PARAMETER Server
+        Domain controller to ask.
+    .PARAMETER Credential
+        Alternate credential for the AD call.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject with ChangedAt (datetime) and ChangedOnDc; nothing if no metadata exists.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$DistinguishedName,
+        [Parameter(Mandatory)][string]$Attribute,
+        [Parameter(Mandatory)][string]$Server,
+        [pscredential]$Credential
+    )
+
+    $adCredential = @{}
+    if ($Credential) { $adCredential.Credential = $Credential }
+    $metadata = @(Get-ADReplicationAttributeMetadata -Object $DistinguishedName -Server $Server -Properties $Attribute @adCredential -ErrorAction Stop |
+            Where-Object { $_.AttributeName -eq $Attribute }) | Select-Object -First 1
+    if (-not $metadata -or -not $metadata.LastOriginatingChangeTime) { return }
+    $dc = $null
+    if ("$($metadata.LastOriginatingChangeDirectoryServerIdentity)" -match 'CN=NTDS Settings,CN=([^,]+),') { $dc = $Matches[1] }
+    [pscustomobject]@{ ChangedAt = [datetime]$metadata.LastOriginatingChangeTime; ChangedOnDc = $dc }
+}
+
+function Get-GPOChangeActor {
+    <#
+    .SYNOPSIS
+        Finds the account that changed an AD object in the Security log of ONE domain controller (event 5136).
+    .DESCRIPTION
+        Event 5136 (directory service object modified) is only written on the DC where the change was made and only
+        if "Audit Directory Service Changes" is enabled and the object has a matching audit entry (SACL). The query is
+        limited to a short time window around the known change time, so it is cheap. The result says why nothing was
+        found instead of guessing.
+    .PARAMETER ObjectDn
+        Distinguished name of the changed object.
+    .PARAMETER Attribute
+        LDAP name of the changed attribute.
+    .PARAMETER ComputerName
+        FQDN of the domain controller where the change originated.
+    .PARAMETER Time
+        Time of the change (from the replication metadata).
+    .PARAMETER Credential
+        Alternate credential for the remote event log access.
+    .PARAMETER WindowSeconds
+        Seconds before and after Time that are searched.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject with Actor (DOMAIN\user) and Reason.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$ObjectDn,
+        [Parameter(Mandatory)][string]$Attribute,
+        [Parameter(Mandatory)][string]$ComputerName,
+        [Parameter(Mandatory)][datetime]$Time,
+        [pscredential]$Credential,
+        [ValidateRange(1, 3600)][int]$WindowSeconds = 120
+    )
+
+    $format = "yyyy-MM-dd'T'HH:mm:ss.000'Z'"
+    $utc = $Time.ToUniversalTime()
+    $from = $utc.AddSeconds(-$WindowSeconds).ToString($format, [cultureinfo]::InvariantCulture)
+    $to = $utc.AddSeconds($WindowSeconds).ToString($format, [cultureinfo]::InvariantCulture)
+    # Only the event id and the time are filtered in the query; names are compared case-insensitively afterwards.
+    $query = @{
+        LogName      = 'Security'
+        ComputerName = $ComputerName
+        FilterXPath  = "*[System[(EventID=5136) and TimeCreated[@SystemTime>='$from' and @SystemTime<='$to']]]"
+        MaxEvents    = 500
+    }
+    if ($Credential) { $query.Credential = $Credential }
+    try {
+        $events = @(Get-WinEvent @query -ErrorAction Stop)
+    } catch {
+        if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') {
+            return [pscustomobject]@{ Actor = $null; Reason = 'no event 5136 in the time window (auditing of directory service changes off, or log rotated)' }
+        }
+        return [pscustomobject]@{ Actor = $null; Reason = "event log of $ComputerName not readable: $($_.Exception.Message)" }
+    }
+    foreach ($event in $events) {
+        $data = @{}
+        foreach ($node in ([xml]$event.ToXml()).Event.EventData.Data) { $data[$node.Name] = $node.'#text' }
+        if ($data['ObjectDN'] -ieq $ObjectDn -and $data['AttributeLDAPDisplayName'] -ieq $Attribute -and $data['SubjectUserName']) {
+            $actor = if ($data['SubjectDomainName']) { '{0}\{1}' -f $data['SubjectDomainName'], $data['SubjectUserName'] } else { $data['SubjectUserName'] }
+            return [pscustomobject]@{ Actor = $actor; Reason = $null }
+        }
+    }
+    [pscustomobject]@{ Actor = $null; Reason = "no event 5136 for this object and attribute among $($events.Count) event(s) in the time window" }
+}
+
+function Add-GPOChangeOrigin {
+    <#
+    .SYNOPSIS
+        Adds time and domain controller (and optionally the account) of each change to the change log records.
+    .DESCRIPTION
+        For every changed GPO or container one replication metadata query is made against the given DC (results are
+        cached per object and attribute), so the cost depends on the number of changes, not on the number of GPOs.
+        With -ResolveChangedBy the Security log of the originating DC is searched for event 5136 in a short time window.
+        Failures never stop the documentation: the fields stay empty and one warning summarizes the problem.
+    .PARAMETER Change
+        Records from Compare-GPOSnapshot.
+    .PARAMETER Domain
+        DNS name of the domain (used to build the GPO object names and the FQDN of the originating DC).
+    .PARAMETER Server
+        Domain controller used for the replication metadata queries.
+    .PARAMETER ResolveChangedBy
+        Also search event 5136 on the originating DC.
+    .PARAMETER MaxLookup
+        Maximum number of metadata queries per run.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [AllowEmptyCollection()][object[]]$Change = @(),
+        [Parameter(Mandatory)][string]$Domain,
+        [Parameter(Mandatory)][string]$Server,
+        [pscredential]$Credential,
+        [switch]$ResolveChangedBy,
+        [ValidateRange(1, 5000)][int]$MaxLookup = 500
+    )
+
+    $attributeByType = @{
+        GpoAdded = 'displayName'; GpoRenamed = 'displayName'; StatusChanged = 'flags'; WmiFilterChanged = 'gPCWQLFilter'
+        SettingsChanged = 'versionNumber'; LinkAdded = 'gPLink'; LinkChanged = 'gPLink'; LinkRemoved = 'gPLink'
+        InheritanceChanged = 'gPOptions'
+    }
+    $gpoTypes = 'GpoAdded', 'GpoRenamed', 'StatusChanged', 'WmiFilterChanged', 'SettingsChanged'
+    $domainDn = 'DC=' + ($Domain.Trim() -split '\.' -join ',DC=')
+    $originCache = @{}
+    $actorCache = @{}
+    $lookups = 0
+    $failures = [System.Collections.Generic.List[string]]::new()
+
+    foreach ($record in $Change) {
+        $attribute = $attributeByType[[string]$record.Type]
+        if (-not $attribute) { $record; continue }
+        $objectDn = if ($gpoTypes -contains $record.Type) {
+            'CN={{{0}}},CN=Policies,CN=System,{1}' -f ([string]$record.GpoId).Trim('{', '}').ToUpperInvariant(), $domainDn
+        } else {
+            [string]$record.Target
+        }
+        if (-not $objectDn) { $record; continue }
+
+        $key = '{0}|{1}' -f $objectDn.ToLowerInvariant(), $attribute
+        if (-not $originCache.ContainsKey($key)) {
+            $originCache[$key] = $null
+            if ($lookups -lt $MaxLookup) {
+                $lookups++
+                try {
+                    $originCache[$key] = Get-GPOChangeOrigin -DistinguishedName $objectDn -Attribute $attribute -Server $Server -Credential $Credential
+                } catch {
+                    $failures.Add("$objectDn ($attribute): $($_.Exception.Message)")
+                }
+            } elseif ($lookups -eq $MaxLookup) {
+                $lookups++
+                $failures.Add("limit of $MaxLookup lookups reached, further changes have no origin")
+            }
+        }
+        $origin = $originCache[$key]
+        if ($origin) {
+            $record.ChangedAt = $origin.ChangedAt.ToString('yyyy-MM-dd HH:mm')
+            $record.ChangedOnDc = $origin.ChangedOnDc
+            if ($ResolveChangedBy) {
+                if (-not $origin.ChangedOnDc) {
+                    $record.ChangedBy = 'nicht ermittelbar'
+                } else {
+                    if (-not $actorCache.ContainsKey($key)) {
+                        $actorCache[$key] = Get-GPOChangeActor -ObjectDn $objectDn -Attribute $attribute -Time $origin.ChangedAt `
+                            -ComputerName ('{0}.{1}' -f $origin.ChangedOnDc, $Domain.Trim()) -Credential $Credential
+                        if ($actorCache[$key].Reason) { $failures.Add("$($origin.ChangedOnDc): $($actorCache[$key].Reason)") }
+                    }
+                    $record.ChangedBy = if ($actorCache[$key].Actor) { $actorCache[$key].Actor } else { 'nicht ermittelbar' }
+                }
+            }
+        }
+        $record
+    }
+    if ($failures.Count -gt 0) {
+        $unique = @($failures | Select-Object -Unique)
+        Write-Warning ("Change origin: {0} problem(s), the affected change log entries have no time/DC/account. First: {1}" -f $unique.Count, $unique[0])
+    }
+}
+
 function Add-GPOChangeLog {
     <#
     .SYNOPSIS
@@ -2176,7 +2378,7 @@ function Add-GPOChangeLog {
     if ($Change.Count -gt 0) {
         $log += $Change
         if ($PSCmdlet.ShouldProcess($Path, 'Append change log')) {
-            $lines = @(ConvertTo-CsvLine -InputObject @($log | Select-Object Date, Type, GpoId, GpoName, Target, Detail, RecordedBy))
+            $lines = @(ConvertTo-CsvLine -InputObject @($log | Select-Object Date, Type, GpoId, GpoName, Target, Detail, RecordedBy, ChangedAt, ChangedOnDc, ChangedBy))
             [System.IO.File]::WriteAllLines($Path, $lines, [System.Text.UTF8Encoding]::new($true))
         }
     }
@@ -2251,6 +2453,10 @@ function Format-ChangeRow {
     if ($IncludeGpo) { $cells += ConvertTo-HtmlText $Change.GpoName }
     $cells += (ConvertTo-HtmlText $(if ($Change.Target) { "$($Change.Target) $($Change.Detail)" } else { $Change.Detail }))
     $cells += (ConvertTo-HtmlText $Change.RecordedBy)
+    $origin = @(foreach ($name in 'ChangedAt', 'ChangedOnDc', 'ChangedBy') {
+            if ($Change.PSObject.Properties[$name] -and $Change.$name) { $Change.$name }
+        }) -join ' / '
+    $cells += (ConvertTo-HtmlText $origin)
     , $cells
 }
 
@@ -2457,7 +2663,7 @@ function New-GPODocumentPage {
     foreach ($c in ($ChangeLog | Where-Object { $_.GpoId -eq $Gpo.Id } | Sort-Object Date -Descending)) {
         $changeRows.Add((Format-ChangeRow -Change $c))
     }
-    [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Datum', '&Auml;nderung', 'Details', 'Erstellt von' `
+    [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Datum', '&Auml;nderung', 'Details', 'Erstellt von', 'Ge&auml;ndert (laut AD)' `
                 -Row $changeRows -EmptyText 'Keine &Auml;nderungen seit Beginn der Dokumentation erkannt.'))
 
     [void]$sb.AppendLine('<h2>Wiederherstellung / Rollback</h2>')
@@ -2666,7 +2872,7 @@ function New-GPOIndexPage {
     foreach ($c in ($ChangeLog | Sort-Object Date -Descending | Select-Object -First $MaxChangeRows)) {
         $changeRows.Add((Format-ChangeRow -Change $c -IncludeGpo))
     }
-    [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Datum', '&Auml;nderung', 'GPO', 'Details', 'Erstellt von' -Row $changeRows))
+    [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Datum', '&Auml;nderung', 'GPO', 'Details', 'Erstellt von', 'Ge&auml;ndert (laut AD)' -Row $changeRows))
 
     ConvertTo-HtmlPage -Title "GPO-Dokumentation $DomainName" -Body $sb.ToString()
 }
@@ -4252,6 +4458,15 @@ function New-GPODocumentation {
         Do not read the registry values (registry.pol in SYSVOL: key, value name, type, data) of the GPOs. Without
         this switch they are documented in the category "Registry-Werte" and in RegistryValues.csv, so a setting
         can be looked up (for example at https://gpsearch.azurewebsites.net/).
+    .PARAMETER SkipChangeOrigin
+        Do not read time and originating domain controller of changed GPOs and links from the replication metadata.
+        Without this switch every change in the change log gets the column "Geaendert (laut AD)": time and DC of the last change.
+        The cost is one metadata query per changed object against the DC in use, never a query of all DCs.
+    .PARAMETER ResolveChangedBy
+        Also find the ACCOUNT that made each change: the Security log of the originating DC is searched for event 5136
+        in a short time window around the change. Needs "Audit Directory Service Changes" on the DCs (with an audit entry
+        on the GPO objects) and read access to the Security log; otherwise the change log says "nicht ermittelbar".
+        Costs one event log query per changed object on ONE DC (the originating one).
     .PARAMETER SkipHtmlReports
         Do not write the native HTML reports (AllGPOs.html and Reports\*.html). The XML report per GPO is still
         exported because all settings are read from it. This saves the most expensive part of the run in large
@@ -4306,6 +4521,8 @@ function New-GPODocumentation {
         [switch]$SkipSysvolScan,
         [switch]$SkipRegistryPol,
         [switch]$SkipHtmlReports,
+        [switch]$SkipChangeOrigin,
+        [switch]$ResolveChangedBy,
 
         [ValidateRange(1, 64)]
         [int]$ThrottleLimit = 8,
@@ -4319,6 +4536,9 @@ function New-GPODocumentation {
     )
 
     Assert-ValidCredential -Credential $Credential
+    if ($ResolveChangedBy -and $SkipChangeOrigin) {
+        throw '-ResolveChangedBy needs the change origin (time and domain controller); do not combine it with -SkipChangeOrigin.'
+    }
     $OutputPath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($OutputPath)
     foreach ($required in 'GroupPolicy', 'ActiveDirectory') {
         if (-not (Get-Module -ListAvailable -Name $required)) {
@@ -4365,6 +4585,8 @@ function New-GPODocumentation {
         SkipRegistryPol = $SkipRegistryPol
         ThrottleLimit   = $ThrottleLimit
         SkipHtmlReports = $SkipHtmlReports
+        SkipChangeOrigin = $SkipChangeOrigin
+        ResolveChangedBy = $ResolveChangedBy
         KeepRuns       = $KeepRuns
         Forest         = $target.Forest
         NetBiosName    = $target.NetBiosName
@@ -4411,6 +4633,8 @@ function Invoke-GPODocumentationCore {
         [string]$NetBiosName,
         [ValidateRange(1, 64)][int]$ThrottleLimit = 8,
         [switch]$SkipHtmlReports,
+        [switch]$SkipChangeOrigin,
+        [switch]$ResolveChangedBy,
         [System.Collections.Specialized.OrderedDictionary]$RunInfo
     )
 
@@ -4479,6 +4703,10 @@ function Invoke-GPODocumentationCore {
     $previous = Get-LatestGPOSnapshot -StatePath $statePath
     $current = New-GPOSnapshot -Inventory $inventory -Container $containers -ReportInfoById $reportInfoById -Domain $domainName
     $changes = @(Compare-GPOSnapshot -Previous $previous -Current $current)
+    if ($previous -and $changes.Count -gt 0 -and -not $SkipChangeOrigin) {
+        Write-Verbose 'Reading time and originating DC of the changes (replication metadata)'
+        $changes = @(Add-GPOChangeOrigin -Change $changes -Domain $Domain -Server $Server -Credential $Credential -ResolveChangedBy:$ResolveChangedBy)
+    }
     $changeLog = @(Add-GPOChangeLog -Path $changeLogPath -Change $changes)
     $snapshotFile = Save-GPOSnapshot -Snapshot $current -StatePath $statePath
     & $step 5 'Detecting changes since the last run' $(if ($previous) { '{0} change(s)' -f @($changes).Count } else { 'first run, baseline saved' })
@@ -4688,5 +4916,6 @@ Export-ModuleMember -Function @(
     'ConvertTo-GPOLinkRow', 'Get-GPOEffectiveOrder', 'Get-GPOFinding',
     'New-GPOSnapshot', 'Compare-GPOSnapshot', 'Save-GPOSnapshot', 'Get-LatestGPOSnapshot',
     'Import-GPOMetadata', 'Update-GPOMetadataFile', 'Add-GPOChangeLog', 'Get-GPOChangeLog',
+    'Get-GPOChangeOrigin', 'Get-GPOChangeActor', 'Add-GPOChangeOrigin',
     'New-GPODocumentPage', 'New-GPOIndexPage', 'ConvertTo-SafeFileName', 'Write-Utf8File'
 )

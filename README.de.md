@@ -180,6 +180,24 @@ Voraussetzungen:
 - Nur Windows (RSAT). Für einen *lokalen* Dateipfad kann sich das Modul nicht als anderes Konto anmelden; als
   `-OutputPath` eine Freigabe verwenden, auf die der aktuelle Benutzer schreiben darf.
 
+## Wer hat eine GPO geändert? (Änderungsherkunft)
+
+Der Change Log beantwortet, *was* sich seit dem letzten Lauf geändert hat. *Wann*, *wo* und *von wem* kommen aus AD, in
+zwei günstigen Stufen (nie eine Abfrage aller Domänencontroller):
+
+| Stufe | Schalter | Ergebnis | Kosten |
+| --- | --- | --- | --- |
+| 1 Replikationsmetadaten | standardmäßig an, `-SkipChangeOrigin` schaltet ab | `ChangedAt` und `ChangedOnDc`: Zeitpunkt und Domänencontroller der letzten Änderung der GPO (bzw. des Link-/Vererbungsattributs der OU) | eine `Get-ADReplicationAttributeMetadata`-Abfrage je geändertem Objekt gegen den verwendeten DC |
+| 2 Konto | `-ResolveChangedBy` | `ChangedBy` (`DOMAIN\user`) aus Ereignis 5136 im Security-Log **genau dieses einen** Ursprungs-DCs, gesucht in einem Zeitfenster von zwei Minuten um die Änderung | eine Ereignisprotokoll-Abfrage je geändertem Objekt auf einem DC |
+
+Hinweise: Nachgeschlagen werden nur Änderungen seit dem letzten Lauf (im ersten Lauf oder ohne Änderungen passiert
+nichts). Wurde ein Attribut zwischen zwei Läufen mehrfach geändert, ist nur die letzte Änderung sichtbar. Stufe 2
+braucht die Überwachungsrichtlinie „Verzeichnisdienständerungen überwachen“ auf den DCs (mit Überwachungseintrag auf den
+GPO-Objekten) und Leserechte auf das Security-Log des DCs; wird das Ereignis nicht gefunden, steht `nicht ermittelbar`
+im Eintrag und eine Warnung nennt den Grund. Fehler stoppen die Dokumentation nie. `RecordedBy` („Erstellt von“) bleibt
+das Konto, das die Dokumentation ausgeführt hat; die AD-Fakten stehen in der Spalte „Geändert (laut AD)“ als
+`Zeit / DC / Konto`.
+
 ## Performance: Was kostet Zeit, und was zuerst ausführen
 
 Jeder Lauf gibt die Dauer jedes Schritts auf der Konsole aus (`[3/7] ... (12.4 s)`), und `Summary.json` enthält
@@ -239,8 +257,9 @@ automatisch eingetragen. Die Felder sind nicht Teil der CSV-Exporte, Findings od
 ## Hinweise
 - Felder, die AD nicht kennt (Verantwortlicher, Zweck, Test, Freigabe), stammen aus `GPOMetadata.csv`. Für neue GPOs
   werden automatisch Zeilen angelegt, vorhandene Einträge werden nie überschrieben.
-- Der Change Log erfasst, *was* sich seit dem letzten Lauf geändert hat. AD speichert nicht, *wer* eine GPO geändert
-  hat; `RecordedBy` ist deshalb das Konto, das die Dokumentation erzeugt hat.
+- Der Change Log erfasst, *was* sich seit dem letzten Lauf geändert hat. `RecordedBy` ist das Konto, das die
+  Dokumentation erzeugt hat; *wann*, *wo* und (optional) *von wem* eine Änderung gemacht wurde, steht in `ChangedAt`,
+  `ChangedOnDc` und `ChangedBy` (siehe „Wer hat eine GPO geändert?“).
 - „Erstellt von“ ist der Owner der GPO.
 - Die effektive Reihenfolge berücksichtigt Enforced und Block Inheritance. Sicherheitsfilterung, WMI-Filter und
   Site-Links fließen nicht in die Berechnung ein.
@@ -387,7 +406,8 @@ Bausteine (zur Wiederverwendung und für die Tests exportiert): `Get-GPOInventor
 `ConvertTo-GPOLinkRow`, `Get-GPOEffectiveOrder`, `Get-GPOFinding`, `Get-GPOSettingRow`, `Compare-GPOSettingRow`,
 `Get-GPORegistrySettingRow`, `Get-GPOReportRegistryRow`, `Get-GPORegistryRowBatch`, `Get-AppliedGroupPolicies`,
 `Get-GroupPolicySettings`, `New-GPOSnapshot`, `Compare-GPOSnapshot`, `Save-GPOSnapshot`, `Get-LatestGPOSnapshot`,
-`Import-GPOMetadata`, `Update-GPOMetadataFile`, `Add-GPOChangeLog`, `Get-GPOChangeLog`, `Import-GPORun`,
+`Import-GPOMetadata`, `Update-GPOMetadataFile`, `Add-GPOChangeLog`, `Get-GPOChangeLog`, `Get-GPOChangeOrigin`,
+`Get-GPOChangeActor`, `Add-GPOChangeOrigin`, `Import-GPORun`,
 `Compare-GPORunData`, `New-GPODocumentPage`, `New-GPOIndexPage`, `New-GPOComparePage`, `New-GPORunComparePage`,
 `ConvertTo-SafeFileName`, `Write-Utf8File`.
 

@@ -1,6 +1,6 @@
 @{
     RootModule            = 'GPODocumentation.psm1'
-    ModuleVersion         = '1.7.0'
+    ModuleVersion         = '1.8.0'
     GUID                  = '6f0d3c1e-4b52-4a7e-9d0b-2c5a8e7f1a43'
     Author                = 'Jan Tiedemann'
     Copyright             = '(c) 2026 Jan Tiedemann. Licensed under the MIT License.'
@@ -53,6 +53,9 @@
         'Update-GPOMetadataFile'
         'Add-GPOChangeLog'
         'Get-GPOChangeLog'
+        'Get-GPOChangeOrigin'
+        'Get-GPOChangeActor'
+        'Add-GPOChangeOrigin'
         'New-GPODocumentPage'
         'New-GPOIndexPage'
         'ConvertTo-SafeFileName'

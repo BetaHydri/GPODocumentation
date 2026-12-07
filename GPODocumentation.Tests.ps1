@@ -1316,3 +1316,162 @@ Describe 'Compare-GPOReportFile (offline)' {
         { Compare-GPOReportFile -ReferencePath $other -DifferencePath $script:NewFile } | Should -Throw '*not a GPO report*'
     }
 }
+
+Describe 'Change origin (replication metadata and event 5136)' {
+    BeforeAll {
+        # Stubs for machines without RSAT / without Get-WinEvent so the commands can be mocked.
+        $script:Stubbed = [System.Collections.Generic.List[string]]::new()
+        if (-not (Get-Command Get-ADReplicationAttributeMetadata -ErrorAction SilentlyContinue)) {
+            function global:Get-ADReplicationAttributeMetadata { [CmdletBinding()] param($Object, $Server, [string[]]$Properties, $Credential, [switch]$ShowAllLinkedValues) }
+            $script:Stubbed.Add('Get-ADReplicationAttributeMetadata')
+        }
+        if (-not (Get-Command Get-WinEvent -ErrorAction SilentlyContinue)) {
+            function global:Get-WinEvent { [CmdletBinding()] param($LogName, $ComputerName, $Credential, $MaxEvents, $FilterXPath) }
+            $script:Stubbed.Add('Get-WinEvent')
+        }
+        $global:ChangeOriginFake = @{
+            Calls = [System.Collections.Generic.List[string]]::new()
+            Fail  = $false
+            Events = @()
+        }
+        Mock -ModuleName GPODocumentation Get-ADReplicationAttributeMetadata {
+            $global:ChangeOriginFake.Calls.Add("$Object|$($Properties -join ',')")
+            if ($global:ChangeOriginFake.Fail) { throw 'Insufficient access rights' }
+            [pscustomobject]@{
+                AttributeName = $Properties[0]
+                LastOriginatingChangeTime = [datetime]'2026-12-07 10:12:30'
+                LastOriginatingChangeDirectoryServerIdentity = 'CN=NTDS Settings,CN=DC2,CN=Servers,CN=Site1,CN=Sites,CN=Configuration,DC=corp,DC=local'
+            }
+        }
+        Mock -ModuleName GPODocumentation Get-WinEvent {
+            $global:ChangeOriginFake.Query = $FilterXPath
+            $global:ChangeOriginFake.Computer = $ComputerName
+            $global:ChangeOriginFake.Events
+        }
+        function New-FakeEvent($ObjectDn, $Attribute, $User, $Domain) {
+            $xml = '<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event"><EventData>' +
+            "<Data Name=""ObjectDN"">$ObjectDn</Data><Data Name=""AttributeLDAPDisplayName"">$Attribute</Data>" +
+            "<Data Name=""SubjectUserName"">$User</Data><Data Name=""SubjectDomainName"">$Domain</Data></EventData></Event>"
+            $event = [pscustomobject]@{ Xml = $xml }
+            $event | Add-Member -MemberType ScriptMethod -Name ToXml -Value { $this.Xml }
+            $event
+        }
+        $script:GpoDn = 'CN={AAAAAAAA-0000-0000-0000-000000000001},CN=Policies,CN=System,DC=corp,DC=local'
+        $script:NewChange = {
+            param($Type, $GpoId = 'aaaaaaaa-0000-0000-0000-000000000001', $Target = '')
+            InModuleScope GPODocumentation -Parameters @{ Type = $Type; GpoId = $GpoId; Target = $Target } {
+                New-GPOChange -Type $Type -GpoId $GpoId -GpoName 'A' -Target $Target
+            }
+        }
+    }
+
+    AfterAll {
+        foreach ($name in $script:Stubbed) { Remove-Item -Path "Function:\$name" -ErrorAction SilentlyContinue }
+        Remove-Variable -Name ChangeOriginFake -Scope Global -ErrorAction SilentlyContinue
+    }
+
+    BeforeEach {
+        $global:ChangeOriginFake.Calls.Clear()
+        $global:ChangeOriginFake.Fail = $false
+        $global:ChangeOriginFake.Events = @()
+    }
+
+    It 'reads time and originating DC from the replication metadata' {
+        $origin = InModuleScope GPODocumentation { Get-GPOChangeOrigin -DistinguishedName 'CN=x' -Attribute 'versionNumber' -Server 'dc1.corp.local' }
+        $origin.ChangedOnDc | Should -Be 'DC2'
+        $origin.ChangedAt | Should -Be ([datetime]'2026-12-07 10:12:30')
+    }
+
+    It 'fills time and DC for GPO and link changes, skips removed GPOs and queries each object and attribute once' {
+        $changes = @(
+            (& $script:NewChange 'SettingsChanged'), (& $script:NewChange 'SettingsChanged'),
+            (& $script:NewChange 'LinkChanged' -Target 'OU=Clients,DC=corp,DC=local'), (& $script:NewChange 'GpoRemoved'),
+            (& $script:NewChange 'Initial')
+        )
+        $result = @(InModuleScope GPODocumentation -Parameters @{ Changes = $changes } {
+                Add-GPOChangeOrigin -Change $Changes -Domain 'corp.local' -Server 'dc1.corp.local'
+            })
+        $result.Count | Should -Be 5
+        $result[0].ChangedAt | Should -Be '2026-12-07 10:12'
+        $result[0].ChangedOnDc | Should -Be 'DC2'
+        $result[0].ChangedBy | Should -BeNullOrEmpty
+        $result[2].ChangedOnDc | Should -Be 'DC2'
+        $result[3].ChangedAt | Should -BeNullOrEmpty
+        $result[4].ChangedAt | Should -BeNullOrEmpty
+        $global:ChangeOriginFake.Calls.Count | Should -Be 2
+        $global:ChangeOriginFake.Calls | Should -Contain "$($script:GpoDn)|versionNumber"
+        $global:ChangeOriginFake.Calls | Should -Contain 'OU=Clients,DC=corp,DC=local|gPLink'
+    }
+
+    It 'never stops the documentation when the metadata cannot be read, it warns once' {
+        $global:ChangeOriginFake.Fail = $true
+        $changes = @((& $script:NewChange 'SettingsChanged'), (& $script:NewChange 'StatusChanged'))
+        $output = @(InModuleScope GPODocumentation -Parameters @{ Changes = $changes } {
+                Add-GPOChangeOrigin -Change $Changes -Domain 'corp.local' -Server 'dc1.corp.local'
+            } 3>&1)
+        $warnings = @($output | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+        $records = @($output | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] })
+        $records.Count | Should -Be 2
+        (@($records | ForEach-Object { $_.ChangedAt }) -join '') | Should -Be ''
+        $warnings.Count | Should -Be 1
+        $warnings[0].Message | Should -Match 'Insufficient access rights'
+    }
+
+    It 'limits the number of metadata queries per run' {
+        $changes = @(1..4 | ForEach-Object { & $script:NewChange 'SettingsChanged' ('aaaaaaaa-0000-0000-0000-00000000000{0}' -f $_) })
+        $null = InModuleScope GPODocumentation -Parameters @{ Changes = $changes } {
+            Add-GPOChangeOrigin -Change $Changes -Domain 'corp.local' -Server 'dc1.corp.local' -MaxLookup 2 -WarningAction SilentlyContinue
+        }
+        $global:ChangeOriginFake.Calls.Count | Should -Be 2
+    }
+
+    It 'finds the account in event 5136 on the originating DC, case-insensitively, with a narrow time window' {
+        $global:ChangeOriginFake.Events = @(
+            (New-FakeEvent 'CN={BBBBBBBB-0000-0000-0000-000000000002},CN=Policies,CN=System,DC=corp,DC=local' 'versionNumber' 'other' 'CORP'),
+            (New-FakeEvent $script:GpoDn.ToLowerInvariant() 'VERSIONNUMBER' 'jan.admin' 'CORP')
+        )
+        $actor = InModuleScope GPODocumentation -Parameters @{ Dn = $script:GpoDn } {
+            Get-GPOChangeActor -ObjectDn $Dn -Attribute versionNumber -ComputerName 'dc2.corp.local' -Time ([datetime]'2026-12-07 10:12:30')
+        }
+        $actor.Actor | Should -Be 'CORP\jan.admin'
+        $global:ChangeOriginFake.Computer | Should -Be 'dc2.corp.local'
+        $global:ChangeOriginFake.Query | Should -Match 'EventID=5136'
+        $global:ChangeOriginFake.Query | Should -Match "@SystemTime>='2026-12-07T09:10:30\.000Z'"
+        $global:ChangeOriginFake.Query | Should -Match "@SystemTime<='2026-12-07T09:14:30\.000Z'"
+    }
+
+    It 'explains why no account was found instead of guessing' {
+        $actor = InModuleScope GPODocumentation -Parameters @{ Dn = $script:GpoDn } {
+            Get-GPOChangeActor -ObjectDn $Dn -Attribute versionNumber -ComputerName 'dc2.corp.local' -Time (Get-Date)
+        }
+        $actor.Actor | Should -BeNullOrEmpty
+        $global:ChangeOriginFake.Events = @((New-FakeEvent 'CN=other' 'versionNumber' 'x' 'CORP'))
+        $actor = InModuleScope GPODocumentation -Parameters @{ Dn = $script:GpoDn } {
+            Get-GPOChangeActor -ObjectDn $Dn -Attribute versionNumber -ComputerName 'dc2.corp.local' -Time (Get-Date)
+        }
+        $actor.Reason | Should -Match 'no event 5136 for this object'
+    }
+
+    It 'resolves the account for changes with -ResolveChangedBy and reports "nicht ermittelbar" otherwise' {
+        $global:ChangeOriginFake.Events = @((New-FakeEvent $script:GpoDn 'versionNumber' 'jan.admin' 'CORP'))
+        $changes = @((& $script:NewChange 'SettingsChanged'), (& $script:NewChange 'StatusChanged'))
+        $result = @(InModuleScope GPODocumentation -Parameters @{ Changes = $changes } {
+                Add-GPOChangeOrigin -Change $Changes -Domain 'corp.local' -Server 'dc1.corp.local' -ResolveChangedBy -WarningAction SilentlyContinue
+            })
+        $result[0].ChangedBy | Should -Be 'CORP\jan.admin'
+        $result[1].ChangedBy | Should -Be 'nicht ermittelbar'
+    }
+
+    It 'rejects -ResolveChangedBy together with -SkipChangeOrigin' {
+        { New-GPODocumentation -OutputPath $TestDrive -ResolveChangedBy -SkipChangeOrigin } | Should -Throw '*-SkipChangeOrigin*'
+    }
+
+    It 'shows time, DC and account in the change log rows and tolerates old logs without these columns' {
+        $old = [pscustomobject]@{ Date = '2026-01-01 10:00'; Type = 'GpoAdded'; GpoId = 'x'; GpoName = 'A'; Target = ''; Detail = ''; RecordedBy = 'F\a' }
+        $new = [pscustomobject]@{ Date = '2026-12-07 10:15'; Type = 'SettingsChanged'; GpoId = 'x'; GpoName = 'A'; Target = ''; Detail = 'd'; RecordedBy = 'F\a'
+            ChangedAt = '2026-12-07 10:12'; ChangedOnDc = 'DC2'; ChangedBy = 'CORP\jan' }
+        $rows = InModuleScope GPODocumentation -Parameters @{ Old = $old; New = $new } { @((Format-ChangeRow -Change $Old), (Format-ChangeRow -Change $New)) }
+        $rows[0][-1] | Should -Be ''
+        $rows[1][-1] | Should -Be '2026-12-07 10:12 / DC2 / CORP\jan'
+    }
+}

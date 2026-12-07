@@ -5,6 +5,21 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] - 2026-12-07
+
+### Added
+
+- Change origin: every change in the change log now gets `ChangedAt` and `ChangedOnDc` (time and originating domain
+  controller of the last change of the GPO or container) from the replication metadata
+  (`Get-ADReplicationAttributeMetadata`). One query per changed object against the DC in use, never a query of all DCs;
+  `-SkipChangeOrigin` turns it off.
+- `New-GPODocumentation -ResolveChangedBy` also finds the ACCOUNT: the Security log of the originating DC is searched for
+  event 5136 in a window of two minutes around the change (needs "Audit Directory Service Changes" and read access to the
+  Security log; otherwise the entry says "nicht ermittelbar"). Stored in `ChangedBy`.
+- The change log tables show the new column "Geändert (laut AD)"; old `ChangeLog.csv` files without the new columns
+  keep working.
+- New commands `Get-GPOChangeOrigin`, `Get-GPOChangeActor`, `Add-GPOChangeOrigin`.
+
 ## [1.7.0] - 2026-12-07
 
 ### Added
