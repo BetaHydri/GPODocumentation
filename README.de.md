@@ -191,7 +191,8 @@ zwei günstigen Stufen (nie eine Abfrage aller Domänencontroller):
 | 2 Konto | `-ResolveChangedBy` | `ChangedBy` (`DOMAIN\user`) aus Ereignis 5136 im Security-Log **genau dieses einen** Ursprungs-DCs, gesucht in einem Zeitfenster von zwei Minuten um die Änderung | eine Ereignisprotokoll-Abfrage je geändertem Objekt auf einem DC |
 
 Hinweise: Nachgeschlagen werden nur Änderungen seit dem letzten Lauf (im ersten Lauf oder ohne Änderungen passiert
-nichts). Wurde ein Attribut zwischen zwei Läufen mehrfach geändert, ist nur die letzte Änderung sichtbar. Stufe 2
+nichts). Die Überwachungsrichtlinie muss bereits aktiv sein, wenn die Änderung gemacht wird; Ereignisse entstehen nicht
+rückwirkend. Wurde ein Attribut zwischen zwei Läufen mehrfach geändert, ist nur die letzte Änderung sichtbar. Stufe 2
 braucht die Überwachungsrichtlinie „Verzeichnisdienständerungen überwachen“ auf den DCs (mit Überwachungseintrag auf den
 GPO-Objekten) und Leserechte auf das Security-Log des DCs; wird das Ereignis nicht gefunden, steht `nicht ermittelbar`
 im Eintrag und eine Warnung nennt den Grund. Fehler stoppen die Dokumentation nie. `RecordedBy` („Erstellt von“) bleibt

@@ -186,7 +186,8 @@ stages (never a query of all domain controllers):
 | 1 Replication metadata | on by default, `-SkipChangeOrigin` turns it off | `ChangedAt` and `ChangedOnDc`: time and the domain controller where the last change of the GPO (or of the link/inheritance attribute of the OU) was made | one `Get-ADReplicationAttributeMetadata` query per changed object against the DC in use |
 | 2 Account | `-ResolveChangedBy` | `ChangedBy` (`DOMAIN\user`) from event 5136 in the Security log of **that one** originating DC, searched in a window of two minutes around the change | one event log query per changed object on one DC |
 
-Notes: only changes since the last run are looked up (nothing happens in the first run or without changes). If an
+Notes: only changes since the last run are looked up (nothing happens in the first run or without changes). The audit
+policy must already be active when the change is made; events are not created retroactively. If an
 attribute changed several times between two runs, only the last change is visible. Stage 2 needs the audit policy
 "Audit Directory Service Changes" on the DCs (with an audit entry on the GPO objects) and read access to the Security
 log of the DC; if the event cannot be found, the entry says `nicht ermittelbar` and one warning explains why. Failures
