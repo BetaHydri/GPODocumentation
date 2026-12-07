@@ -1,0 +1,11 @@
+# Generated documentation (contains customer data)
+GPODocumentation/
+GPO-Dokumentation/
+*.log
+testResults.xml
+
+# Previous script, kept locally only
+Legacy/
+
+# Agent memory bank (local only)
+.memory-bank/

@@ -1,0 +1,2326 @@
+#Requires -Version 5.1
+
+# Reusable "tool" functions for the GPO documentation solution.
+# Orchestration lives in New-GPODocumentation.ps1. The file is intentionally ASCII only (PS 5.1 safe);
+# German umlauts in generated HTML are written as HTML entities.
+
+Set-StrictMode -Version 3.0
+
+$script:GpoDocCss = @'
+body { font-family: Segoe UI, Arial, sans-serif; margin: 2em; color: #1b1b1b; }
+h1 { border-bottom: 3px solid #0078d4; padding-bottom: .2em; }
+h2 { margin-top: 1.6em; border-bottom: 1px solid #c8c8c8; padding-bottom: .15em; }
+h3 { margin-bottom: .3em; }
+table { border-collapse: collapse; margin: .5em 0 1em 0; }
+th, td { border: 1px solid #c8c8c8; padding: 4px 10px; text-align: left; vertical-align: top; font-size: 90%; }
+th { background: #eef3f8; }
+td.k { background: #f6f6f6; font-weight: 600; white-space: nowrap; }
+.muted { color: #707070; }
+.todo { color: #a05a00; font-style: italic; }
+.badge { display: inline-block; padding: 0 8px; border-radius: 9px; font-size: 80%; background: #e1e1e1; }
+.warn { background: #fde7e9; }
+.ok { background: #dff6dd; }
+.finding { background: #fff4ce; border-left: 4px solid #c19c00; padding: 4px 10px; margin: 3px 0; }
+details { margin: .3em 0; border: 1px solid #dcdcdc; padding: .3em .7em; }
+summary { cursor: pointer; font-weight: 600; }
+pre { background: #f3f3f3; padding: .6em; overflow-x: auto; }
+.cards span { display: inline-block; margin: 0 1em 1em 0; padding: .6em 1em; background: #eef3f8; border-radius: 6px; }
+.cards b { font-size: 140%; display: block; }
+'@
+
+$script:ChangeTypeLabel = @{
+    Initial          = 'Dokumentation erstellt'
+    GpoAdded         = 'GPO hinzugef&uuml;gt'
+    GpoRemoved       = 'GPO entfernt'
+    GpoRenamed       = 'GPO umbenannt'
+    SettingsChanged  = 'Einstellungen ge&auml;ndert'
+    StatusChanged    = 'Status ge&auml;ndert'
+    WmiFilterChanged = 'WMI-Filter ge&auml;ndert'
+    LinkAdded        = 'Verkn&uuml;pfung hinzugef&uuml;gt'
+    LinkRemoved      = 'Verkn&uuml;pfung entfernt'
+    LinkChanged      = 'Verkn&uuml;pfung ge&auml;ndert'
+    InheritanceChanged = 'Vererbungsblockade ge&auml;ndert'
+}
+
+$script:MetadataColumns = @(
+    'GpoId', 'GpoName', 'Verantwortlicher', 'Zweck', 'BetroffeneSysteme', 'BetroffeneBenutzergruppen',
+    'BetroffeneComputer', 'Nebenwirkungen', 'Abhaengigkeiten', 'Testumgebung', 'Testdatum', 'Tester',
+    'FreigabeDurch', 'RollbackHinweis'
+)
+
+# Documentation template layout: categories shown per scope, in this order.
+$script:TemplateCategory = [ordered]@{
+    Computer = @('Windows-Einstellungen', 'Sicherheitseinstellungen', 'Administrative Vorlagen',
+        'Softwareinstallation', 'Skripts')
+    User     = @('Windows-Einstellungen', 'Administrative Vorlagen', 'Ordnerumleitung', 'Skripts')
+}
+
+$script:StatusLabel = @{
+    AllSettingsEnabled       = 'Aktiv'
+    AllSettingsDisabled      = 'Deaktiviert'
+    ComputerSettingsDisabled = 'Aktiv (Computerkonfiguration deaktiviert)'
+    UserSettingsDisabled     = 'Aktiv (Benutzerkonfiguration deaktiviert)'
+}
+
+#region Helpers
+
+function ConvertTo-HtmlText {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(ValueFromPipeline)]
+        [AllowNull()]
+        [object]$InputObject
+    )
+
+    process {
+        [System.Net.WebUtility]::HtmlEncode([string]$InputObject)
+    }
+}
+
+function ConvertTo-SafeFileName {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Name,
+
+        [Parameter(Mandatory)]
+        [string]$Id
+    )
+
+    $clean = ($Name -replace '[^\w\.\-]+', '_').Trim('_')
+    if ([string]::IsNullOrEmpty($clean)) { $clean = 'GPO' }
+    if ($clean.Length -gt 80) { $clean = $clean.Substring(0, 80) }
+    '{0}_{1}' -f $clean, $Id.Substring(0, 8)
+}
+
+function Get-ParentDistinguishedName {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$DistinguishedName
+    )
+
+    $separator = [regex]::Match($DistinguishedName, '(?<!\\),')
+    if ($separator.Success) {
+        $DistinguishedName.Substring($separator.Index + 1)
+    }
+}
+
+function Get-ContainerSortKey {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$DistinguishedName
+    )
+
+    $parts = [regex]::Split($DistinguishedName, '(?<!\\),')
+    [array]::Reverse($parts)
+    ($parts -join ',').ToLowerInvariant()
+}
+
+function Get-ContainerDepth {
+    [CmdletBinding()]
+    [OutputType([int])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$DistinguishedName
+    )
+
+    $parts = [regex]::Split($DistinguishedName, '(?<!\\),')
+    @($parts | Where-Object { $_ -notmatch '^DC=' }).Count
+}
+
+function ConvertTo-HtmlTable {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [string[]]$Header,
+
+        [AllowEmptyCollection()]
+        [object[]]$Row = @(),
+
+        [string]$EmptyText = 'Keine Eintr&auml;ge.'
+    )
+
+    if ($Row.Count -eq 0) {
+        return '<p class="muted">{0}</p>' -f $EmptyText
+    }
+
+    $sb = [System.Text.StringBuilder]::new()
+    [void]$sb.Append('<table><tr>')
+    foreach ($h in $Header) { [void]$sb.Append("<th>$h</th>") }
+    [void]$sb.AppendLine('</tr>')
+    foreach ($r in $Row) {
+        [void]$sb.Append('<tr>')
+        foreach ($cell in $r) { [void]$sb.Append("<td>$cell</td>") }
+        [void]$sb.AppendLine('</tr>')
+    }
+    [void]$sb.AppendLine('</table>')
+    $sb.ToString()
+}
+
+function ConvertTo-HtmlKeyValueTable {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [System.Collections.Specialized.OrderedDictionary]$Data
+    )
+
+    $sb = [System.Text.StringBuilder]::new()
+    [void]$sb.AppendLine('<table>')
+    foreach ($key in $Data.Keys) {
+        [void]$sb.AppendLine("<tr><td class=""k"">$key</td><td>$($Data[$key])</td></tr>")
+    }
+    [void]$sb.AppendLine('</table>')
+    $sb.ToString()
+}
+
+function ConvertTo-HtmlPage {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Title,
+
+        [Parameter(Mandatory)]
+        [string]$Body
+    )
+
+    @"
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"><title>$(ConvertTo-HtmlText $Title)</title>
+<style>
+$script:GpoDocCss
+</style></head><body>
+$Body
+</body></html>
+"@
+}
+
+function Write-Utf8File {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyString()]
+        [string]$Content,
+
+        [switch]$Bom
+    )
+
+    $encoding = [System.Text.UTF8Encoding]::new([bool]$Bom)
+    [System.IO.File]::WriteAllText($Path, $Content, $encoding)
+}
+
+function Write-CsvFile {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+
+        [AllowEmptyCollection()]
+        [object[]]$InputObject = @()
+    )
+
+    # Semicolon + UTF-8 BOM so German Excel opens the file correctly.
+    $lines = @($InputObject | ConvertTo-Csv -Delimiter ';' -NoTypeInformation)
+    [System.IO.File]::WriteAllLines($Path, $lines, [System.Text.UTF8Encoding]::new($true))
+}
+
+#endregion
+
+#region Target domain and alternate credentials
+
+# Account recorded in the change log; set for the duration of a documentation run.
+$script:RecordedBy = $null
+
+function Invoke-AsCredential {
+    <#
+    .SYNOPSIS
+        Runs a script block with alternate NETWORK credentials (like "runas /netonly").
+    .DESCRIPTION
+        The GroupPolicy cmdlets have no -Credential parameter and always use the token of the current user.
+        This function logs on with the given credential (LOGON32_LOGON_NEW_CREDENTIALS) and impersonates it
+        on the current thread: local access (files, process) keeps using the current user, every outbound
+        network connection (LDAP, RPC, SMB/SYSVOL, ADWS) authenticates as the given account. This is the
+        way to document another forest from an admin forest account.
+        The logon type does not validate the password; a wrong credential only fails on the first remote
+        access. Resolve-GPOTarget validates it up front.
+    .PARAMETER Credential
+        Account in UPN (admin@adminforest.local) or DOMAIN\user form. Without a credential the script
+        block simply runs as the current user.
+    .PARAMETER ScriptBlock
+        Code to run. Receives ArgumentList as arguments.
+    .EXAMPLE
+        Invoke-AsCredential -Credential $cred -ScriptBlock { Get-GPO -All -Domain customer.local }
+    #>
+    [CmdletBinding()]
+    param(
+        [pscredential]$Credential,
+
+        [Parameter(Mandatory)]
+        [scriptblock]$ScriptBlock,
+
+        [object[]]$ArgumentList = @()
+    )
+
+    if (-not $Credential) {
+        & $ScriptBlock @ArgumentList
+        return
+    }
+
+    if (-not ('GPODocumentation.Native.Logon' -as [type])) {
+        Add-Type -Namespace 'GPODocumentation.Native' -Name 'Logon' -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern bool LogonUser(string user, string domain, System.IntPtr password, int logonType, int provider, out System.IntPtr token);
+[System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+public static extern bool ImpersonateLoggedOnUser(System.IntPtr token);
+[System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+public static extern bool RevertToSelf();
+[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+public static extern bool CloseHandle(System.IntPtr handle);
+'@
+    }
+
+    $network = $Credential.GetNetworkCredential()
+    $domain = if ($network.Domain) { $network.Domain } else { $null }
+    $passwordPtr = [System.Runtime.InteropServices.Marshal]::SecureStringToGlobalAllocUnicode($Credential.Password)
+    $token = [System.IntPtr]::Zero
+    try {
+        # 9 = LOGON32_LOGON_NEW_CREDENTIALS, 3 = LOGON32_PROVIDER_WINNT50
+        if (-not [GPODocumentation.Native.Logon]::LogonUser($network.UserName, $domain, $passwordPtr, 9, 3, [ref]$token)) {
+            $code = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+            throw [System.ComponentModel.Win32Exception]::new($code)
+        }
+    } finally {
+        [System.Runtime.InteropServices.Marshal]::ZeroFreeGlobalAllocUnicode($passwordPtr)
+    }
+
+    try {
+        if (-not [GPODocumentation.Native.Logon]::ImpersonateLoggedOnUser($token)) {
+            $code = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+            throw [System.ComponentModel.Win32Exception]::new($code)
+        }
+        try {
+            & $ScriptBlock @ArgumentList
+        } finally {
+            $null = [GPODocumentation.Native.Logon]::RevertToSelf()
+        }
+    } finally {
+        $null = [GPODocumentation.Native.Logon]::CloseHandle($token)
+    }
+}
+
+function Resolve-GPOTarget {
+    <#
+    .SYNOPSIS
+        Determines the domain, domain controller and forest to document and validates access.
+    .DESCRIPTION
+        Without -Domain the domain of THIS COMPUTER is used (the member server the tool runs on), never the
+        domain of the logged-on account. This matters when an admin from a separate admin forest runs the
+        tool on a customer member server.
+        With -Server only, the domain is derived from that domain controller.
+        The function always talks to the domain with -Credential (if given), so wrong credentials or an
+        unreachable domain fail here with a clear message instead of in the middle of a run.
+    .PARAMETER Domain
+        DNS name of the target domain. Default: the domain of the local computer.
+    .PARAMETER Server
+        Domain controller to use. Default: one is located via DNS (ADWS preferred) and then used for all calls.
+    .PARAMETER Credential
+        Account for the target domain (UPN or DOMAIN\user), e.g. an admin from another forest.
+    .OUTPUTS
+        PSCustomObject with Domain, NetBiosName, Forest, Server, DomainSid and Source.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [string]$Domain,
+        [string]$Server,
+        [pscredential]$Credential
+    )
+
+    $source = if ($Domain) { 'Parameter' } else { 'Derived from -Server' }
+    if (-not $Domain -and -not $Server) {
+        $computer = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+        if (-not $computer.PartOfDomain) {
+            throw ('This computer ({0}) is not domain joined. Specify -Domain and/or -Server.' -f $computer.Name)
+        }
+        $Domain = $computer.Domain
+        $source = 'Local computer domain'
+    }
+
+    $adParams = @{}
+    if ($Credential) { $adParams.Credential = $Credential }
+
+    if (-not $Server) {
+        try {
+            $locator = @{ Discover = $true; DomainName = $Domain; Service = 'ADWS'; ErrorAction = 'Stop' }
+            $Server = (Get-ADDomainController @locator).HostName | Select-Object -First 1
+        } catch {
+            Write-Warning "No domain controller located for '$Domain' ($($_.Exception.Message)); using the domain name."
+            $Server = $Domain
+        }
+    }
+
+    try {
+        $domainObject = Get-ADDomain -Server $Server @adParams -ErrorAction Stop
+    } catch {
+        $who = if ($Credential) { $Credential.UserName } else { '{0}\{1}' -f $env:USERDOMAIN, $env:USERNAME }
+        throw "Cannot query domain '$Domain' on '$Server' as '$who': $($_.Exception.Message)"
+    }
+
+    if ($Domain -and $domainObject.DNSRoot -ne $Domain -and $domainObject.NetBIOSName -ne $Domain) {
+        throw "Server '$Server' belongs to '$($domainObject.DNSRoot)', not to '$Domain'."
+    }
+
+    [pscustomobject]@{
+        Domain      = $domainObject.DNSRoot
+        NetBiosName = $domainObject.NetBIOSName
+        Forest      = $domainObject.Forest
+        Server      = $Server
+        DomainSid   = $domainObject.DomainSID.Value
+        Source      = $source
+    }
+}
+
+#endregion
+
+#region Data collection
+
+function Get-GPOInventory {
+    <#
+    .SYNOPSIS
+        Returns one inventory object per GPO (general data, WMI filter, security filtering).
+    .PARAMETER Domain
+        DNS name of the domain. Defaults to the domain of the current user.
+    .PARAMETER Server
+        Optional domain controller to query.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [string]$Domain,
+        [string]$Server
+    )
+
+    $common = @{}
+    if ($Domain) { $common.Domain = $Domain }
+    if ($Server) { $common.Server = $Server }
+
+    $gpos = @(Get-GPO -All @common -ErrorAction Stop)
+    $index = 0
+    foreach ($gpo in $gpos) {
+        $index++
+        Write-Progress -Activity 'Reading GPO inventory' -Status $gpo.DisplayName `
+            -PercentComplete (100 * $index / [math]::Max($gpos.Count, 1))
+
+        $securityFiltering = $null
+        try {
+            $securityFiltering = @(
+                Get-GPPermission -Guid $gpo.Id -All @common -ErrorAction Stop |
+                    Where-Object { $_.Permission -eq 'GpoApply' } |
+                    ForEach-Object { $_.Trustee.Name }
+            )
+        } catch {
+            Write-Warning "Security filtering of '$($gpo.DisplayName)' could not be read: $($_.Exception.Message)"
+        }
+
+        [pscustomobject]@{
+            Id                  = $gpo.Id.ToString()
+            DisplayName         = $gpo.DisplayName
+            Description         = $gpo.Description
+            Status              = [string]$gpo.GpoStatus
+            CreationTime        = $gpo.CreationTime
+            ModificationTime    = $gpo.ModificationTime
+            Owner               = $gpo.Owner
+            WmiFilterName       = if ($gpo.WmiFilter) { $gpo.WmiFilter.Name } else { $null }
+            WmiFilterDescription = if ($gpo.WmiFilter) { $gpo.WmiFilter.Description } else { $null }
+            ComputerVersionAD   = $gpo.Computer.DSVersion
+            ComputerVersionSysvol = $gpo.Computer.SysvolVersion
+            UserVersionAD       = $gpo.User.DSVersion
+            UserVersionSysvol   = $gpo.User.SysvolVersion
+            SecurityFiltering   = $securityFiltering
+        }
+    }
+    Write-Progress -Activity 'Reading GPO inventory' -Completed
+}
+
+function Get-GPOContainerInventory {
+    <#
+    .SYNOPSIS
+        Returns the domain root and every OU with its ordered GPO links and the Block-Inheritance flag.
+    .DESCRIPTION
+        Uses Get-GPInheritance per container. A container that cannot be read is returned with
+        ReadError set instead of being silently treated as "no links".
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [string]$Domain,
+        [string]$Server,
+        [pscredential]$Credential
+    )
+
+    $adParams = @{}
+    if ($Server) { $adParams.Server = $Server } elseif ($Domain) { $adParams.Server = $Domain }
+    if ($Credential) { $adParams.Credential = $Credential }
+    $gpParams = @{}
+    if ($Domain) { $gpParams.Domain = $Domain }
+    if ($Server) { $gpParams.Server = $Server }
+
+    $domainObject = Get-ADDomain @adParams -ErrorAction Stop
+    $targets = [System.Collections.Generic.List[object]]::new()
+    $targets.Add([pscustomobject]@{
+            Scope             = 'Domain'
+            Name              = $domainObject.DNSRoot
+            DistinguishedName = $domainObject.DistinguishedName
+        })
+    foreach ($ou in (Get-ADOrganizationalUnit -Filter * @adParams -ErrorAction Stop)) {
+        $targets.Add([pscustomobject]@{
+                Scope             = 'OU'
+                Name              = $ou.Name
+                DistinguishedName = $ou.DistinguishedName
+            })
+    }
+
+    $sorted = @($targets | Sort-Object { Get-ContainerSortKey $_.DistinguishedName })
+    $index = 0
+    foreach ($target in $sorted) {
+        $index++
+        Write-Progress -Activity 'Reading GPO links' -Status $target.DistinguishedName `
+            -PercentComplete (100 * $index / $sorted.Count)
+
+        $links = @()
+        $blocked = $false
+        $readError = $null
+        try {
+            $inheritance = Get-GPInheritance -Target $target.DistinguishedName @gpParams -ErrorAction Stop
+            $blocked = [bool]$inheritance.GpoInheritanceBlocked
+            $links = @(
+                foreach ($link in $inheritance.GpoLinks) {
+                    [pscustomobject]@{
+                        Order    = [int]$link.Order
+                        GpoId    = $link.GpoId.ToString()
+                        GpoName  = $link.DisplayName
+                        Enabled  = [bool]$link.Enabled
+                        Enforced = [bool]$link.Enforced
+                    }
+                }
+            ) | Sort-Object Order
+        } catch {
+            $readError = $_.Exception.Message
+            Write-Warning "Links of '$($target.DistinguishedName)' could not be read: $readError"
+        }
+
+        [pscustomobject]@{
+            Scope                    = $target.Scope
+            Name                     = $target.Name
+            DistinguishedName        = $target.DistinguishedName
+            ParentDistinguishedName  = Get-ParentDistinguishedName $target.DistinguishedName
+            BlockInheritance         = $blocked
+            Links                    = @($links)
+            ReadError                = $readError
+        }
+    }
+    Write-Progress -Activity 'Reading GPO links' -Completed
+}
+
+function ConvertFrom-GPLink {
+    <#
+    .SYNOPSIS
+        Parses a gPLink attribute value into link objects with Link Order.
+    .DESCRIPTION
+        gPLink lists the links lowest priority first, so the last entry has Link Order 1.
+        Option bit 1 = link disabled, bit 2 = enforced.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$GPLink
+    )
+
+    if ([string]::IsNullOrWhiteSpace($GPLink)) { return }
+    $linkMatches = [regex]::Matches($GPLink, '\[LDAP://(?<dn>[^;\]]+);(?<opt>\d+)\]', 'IgnoreCase')
+    $count = $linkMatches.Count
+    for ($i = 0; $i -lt $count; $i++) {
+        $entry = $linkMatches[$i]
+        $guid = [regex]::Match($entry.Groups['dn'].Value, '\{[0-9a-fA-F-]{36}\}').Value.Trim('{', '}')
+        $options = [int]$entry.Groups['opt'].Value
+        [pscustomobject]@{
+            GpoId    = $guid.ToLowerInvariant()
+            Order    = $count - $i
+            Enabled  = -not [bool]($options -band 1)
+            Enforced = [bool]($options -band 2)
+        }
+    }
+}
+
+function Get-GPOSiteContainerInventory {
+    <#
+    .SYNOPSIS
+        Returns AD sites with their GPO links (Get-GPInheritance does not support sites).
+    .PARAMETER GpoNameById
+        Hashtable GpoId (lowercase, no braces) -> display name.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [hashtable]$GpoNameById,
+
+        [string]$Domain,
+        [string]$Server,
+        [pscredential]$Credential
+    )
+
+    $adParams = @{}
+    if ($Server) { $adParams.Server = $Server } elseif ($Domain) { $adParams.Server = $Domain }
+    if ($Credential) { $adParams.Credential = $Credential }
+
+    $configurationNc = (Get-ADRootDSE @adParams -ErrorAction Stop).configurationNamingContext
+    $sites = Get-ADObject -SearchBase "CN=Sites,$configurationNc" -LDAPFilter '(objectClass=site)' `
+        -Properties gPLink @adParams -ErrorAction Stop
+
+    foreach ($site in ($sites | Sort-Object Name)) {
+        $links = @(
+            ConvertFrom-GPLink -GPLink $site.gPLink | ForEach-Object {
+                $name = $GpoNameById[$_.GpoId]
+                if (-not $name) { $name = '(unknown GPO {0})' -f $_.GpoId }
+                [pscustomobject]@{
+                    Order    = $_.Order
+                    GpoId    = $_.GpoId
+                    GpoName  = $name
+                    Enabled  = $_.Enabled
+                    Enforced = $_.Enforced
+                }
+            } | Sort-Object Order
+        )
+
+        [pscustomobject]@{
+            Scope                   = 'Site'
+            Name                    = $site.Name
+            DistinguishedName       = $site.DistinguishedName
+            ParentDistinguishedName = $null
+            BlockInheritance        = $false
+            Links                   = $links
+            ReadError               = $null
+        }
+    }
+}
+
+function ConvertFrom-GPOReportXml {
+    <#
+    .SYNOPSIS
+        Extracts the documentation relevant facts from a Get-GPOReport XML string.
+    .OUTPUTS
+        PSCustomObject with Hash (stable across runs), enabled flags, configured extensions and links.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$XmlText
+    )
+
+    $doc = [xml]$XmlText
+    $root = '/*[local-name()="GPO"]'
+
+    $getText = {
+        param([string]$XPath)
+        $node = $doc.SelectSingleNode($XPath)
+        if ($node) { $node.InnerText }
+    }
+    $getList = {
+        param([string]$XPath)
+        @($doc.SelectNodes($XPath) | ForEach-Object { $_.InnerText })
+    }
+
+    $computerExt = @(& $getList "$root/*[local-name()='Computer']/*[local-name()='ExtensionData']/*[local-name()='Name']")
+    $userExt = @(& $getList "$root/*[local-name()='User']/*[local-name()='ExtensionData']/*[local-name()='Name']")
+
+    $links = @(
+        foreach ($node in $doc.SelectNodes("$root/*[local-name()='LinksTo']")) {
+            [pscustomobject]@{
+                Name     = $node.SelectSingleNode("*[local-name()='SOMName']").InnerText
+                Path     = $node.SelectSingleNode("*[local-name()='SOMPath']").InnerText
+                Enabled  = $node.SelectSingleNode("*[local-name()='Enabled']").InnerText -eq 'true'
+                Enforced = $node.SelectSingleNode("*[local-name()='NoOverride']").InnerText -eq 'true'
+            }
+        }
+    )
+
+    # Volatile parts (read time, link list) must not change the hash, otherwise every run looks like an edit.
+    $stable = $XmlText -replace '(?s)<ReadTime>.*?</ReadTime>', '' -replace '(?s)<LinksTo>.*?</LinksTo>', ''
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = [System.BitConverter]::ToString(
+            $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($stable))) -replace '-'
+    } finally {
+        $sha.Dispose()
+    }
+
+    [pscustomobject]@{
+        Hash               = $hash
+        ComputerEnabled    = (& $getText "$root/*[local-name()='Computer']/*[local-name()='Enabled']") -eq 'true'
+        UserEnabled        = (& $getText "$root/*[local-name()='User']/*[local-name()='Enabled']") -eq 'true'
+        ComputerExtensions = $computerExt
+        UserExtensions     = $userExt
+        IsEmpty            = ($computerExt.Count + $userExt.Count) -eq 0
+        Links              = $links
+    }
+}
+
+function Export-GPOReportSet {
+    <#
+    .SYNOPSIS
+        Writes the native HTML and XML report of every GPO and returns the parsed facts per GPO.
+    .PARAMETER Inventory
+        Output of Get-GPOInventory.
+    .PARAMETER ReportPath
+        Folder that receives <name>.html and <name>.xml.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [object[]]$Inventory,
+
+        [Parameter(Mandatory)]
+        [string]$ReportPath,
+
+        [string]$Domain,
+        [string]$Server
+    )
+
+    $common = @{}
+    if ($Domain) { $common.Domain = $Domain }
+    if ($Server) { $common.Server = $Server }
+    $null = New-Item -ItemType Directory -Path $ReportPath -Force
+
+    $index = 0
+    foreach ($gpo in $Inventory) {
+        $index++
+        Write-Progress -Activity 'Exporting GPO reports' -Status $gpo.DisplayName `
+            -PercentComplete (100 * $index / [math]::Max($Inventory.Count, 1))
+
+        $baseName = ConvertTo-SafeFileName -Name $gpo.DisplayName -Id $gpo.Id
+        $htmlFile = Join-Path $ReportPath "$baseName.html"
+        $xmlFile = Join-Path $ReportPath "$baseName.xml"
+
+        try {
+            $xmlText = Get-GPOReport -Guid $gpo.Id -ReportType Xml @common -ErrorAction Stop
+            # The XML declares UTF-16, so the file is written as UTF-16 to stay loadable.
+            [System.IO.File]::WriteAllText($xmlFile, $xmlText, [System.Text.Encoding]::Unicode)
+            Get-GPOReport -Guid $gpo.Id -ReportType Html -Path $htmlFile @common -ErrorAction Stop
+
+            $parsed = ConvertFrom-GPOReportXml -XmlText $xmlText
+            [pscustomobject]@{
+                GpoId              = $gpo.Id
+                BaseName           = $baseName
+                HtmlFile           = "$baseName.html"
+                XmlFile            = "$baseName.xml"
+                Hash               = $parsed.Hash
+                ComputerEnabled    = $parsed.ComputerEnabled
+                UserEnabled        = $parsed.UserEnabled
+                ComputerExtensions = $parsed.ComputerExtensions
+                UserExtensions     = $parsed.UserExtensions
+                IsEmpty            = $parsed.IsEmpty
+                Links              = $parsed.Links
+                Settings           = @(Get-GPOSettingRow -XmlText $xmlText)
+                Error              = $null
+            }
+        } catch {
+            Write-Warning "Report of '$($gpo.DisplayName)' failed: $($_.Exception.Message)"
+            [pscustomobject]@{
+                GpoId              = $gpo.Id
+                BaseName           = $baseName
+                HtmlFile           = $null
+                XmlFile            = $null
+                Hash               = $null
+                ComputerEnabled    = $null
+                UserEnabled        = $null
+                ComputerExtensions = @()
+                UserExtensions     = @()
+                IsEmpty            = $null
+                Links              = @()
+                Settings           = @()
+                Error              = $_.Exception.Message
+            }
+        }
+    }
+    Write-Progress -Activity 'Exporting GPO reports' -Completed
+}
+
+function Backup-GPOSet {
+    <#
+    .SYNOPSIS
+        Backs up all GPOs and returns the backup id and folder per GPO.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+
+        [string]$Comment = 'GPO documentation',
+        [string]$Domain,
+        [string]$Server
+    )
+
+    $common = @{}
+    if ($Domain) { $common.Domain = $Domain }
+    if ($Server) { $common.Server = $Server }
+    $null = New-Item -ItemType Directory -Path $Path -Force
+
+    foreach ($backup in (Backup-GPO -All -Path $Path -Comment $Comment @common -ErrorAction Stop)) {
+        [pscustomobject]@{
+            GpoId           = $backup.GpoId.ToString()
+            BackupId        = $backup.Id.ToString()
+            BackupDirectory = $backup.BackupDirectory
+            BackupTime      = $backup.CreationTime
+        }
+    }
+}
+
+#endregion
+
+#region Settings extraction and comparison
+
+function Get-XmlLeafText {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [System.Xml.XmlNode]$Node,
+
+        [string]$Path = '',
+
+        [string[]]$SkipPath = @()
+    )
+
+    foreach ($attribute in @($Node.Attributes)) {
+        if ($attribute.Name -match '^(xmlns|xsi:)') { continue }
+        '{0}@{1}={2}' -f $Path, $attribute.LocalName, $attribute.Value
+    }
+    $children = @($Node.ChildNodes | Where-Object { $_.NodeType -eq 'Element' })
+    if ($children.Count -eq 0) {
+        $text = $Node.InnerText.Trim()
+        if ($text -and $Path) { '{0}={1}' -f $Path, $text }
+        return
+    }
+    foreach ($child in $children) {
+        $childPath = if ($Path) { "$Path/$($child.LocalName)" } else { $child.LocalName }
+        if ($SkipPath -contains $childPath) { continue }
+        Get-XmlLeafText -Node $child -Path $childPath -SkipPath $SkipPath
+    }
+}
+
+function Get-GPOSettingCategory {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$ExtensionName,
+
+        [Parameter(Mandatory)]
+        [string]$ItemName
+    )
+
+    if ($ItemName -eq 'Policy') { return 'Administrative Vorlagen' }
+    switch -Regex ($ExtensionName) {
+        '^Security$' { return 'Sicherheitseinstellungen' }
+        '^Scripts$' { return 'Skripts' }
+        '^Software Installation$' { return 'Softwareinstallation' }
+        '^Folder Redirection$' { return 'Ordnerumleitung' }
+        '^(Registry|Drive Maps|Files|Folders|Scheduled Tasks|Services|Shortcuts|Environment|Printers|Ini Files|Data Sources|Network Shares|Network Options|Power Options|Devices|Folder Options|Internet Settings|Start Menu|Regional Options|Local Users and Groups|Immediate Tasks)' {
+            return 'Einstellungen (Preferences)'
+        }
+        default { return 'Windows-Einstellungen' }
+    }
+}
+
+function Get-GPOSettingRow {
+    <#
+    .SYNOPSIS
+        Flattens the settings of a Get-GPOReport XML into comparable rows.
+    .DESCRIPTION
+        Every setting becomes one row with Scope (Computer/User), Category (matches the documentation
+        template), Extension, Setting and a flattened Value. The flattening is generic, so settings of
+        every extension type are covered, but the Value text is technical (path=value pairs).
+    .PARAMETER XmlText
+        XML as returned by Get-GPOReport -ReportType Xml.
+    .PARAMETER Source
+        Optional label (e.g. the GPO name) stored in the Source column.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$XmlText,
+
+        [string]$Source = ''
+    )
+
+    $doc = [xml]$XmlText
+    foreach ($scope in 'Computer', 'User') {
+        $xpath = "/*[local-name()='GPO']/*[local-name()='$scope']/*[local-name()='ExtensionData']"
+        foreach ($extensionData in $doc.SelectNodes($xpath)) {
+            $nameNode = $extensionData.SelectSingleNode("*[local-name()='Name']")
+            $extension = $extensionData.SelectSingleNode("*[local-name()='Extension']")
+            if (-not $nameNode -or -not $extension) { continue }
+            $extensionName = $nameNode.InnerText
+            $used = @{}
+
+            foreach ($item in @($extension.ChildNodes | Where-Object { $_.NodeType -eq 'Element' })) {
+                $category = Get-GPOSettingCategory -ExtensionName $extensionName -ItemName $item.LocalName
+                $skip = [System.Collections.Generic.List[string]]::new()
+                $skip.AddRange([string[]]@('Explain', 'Supported', 'Category'))
+
+                $name = $null
+                foreach ($candidate in 'Name', 'Display/Name', 'KeyName') {
+                    $node = $item.SelectSingleNode(($candidate -split '/' | ForEach-Object { "*[local-name()='$_']" }) -join '/')
+                    if ($node -and $node.InnerText.Trim()) {
+                        $name = $node.InnerText.Trim()
+                        $skip.Add($candidate)
+                        break
+                    }
+                }
+                if (-not $name -and $item.Attributes -and $item.GetAttribute('name')) { $name = $item.GetAttribute('name') }
+                if (-not $name) { $name = $item.LocalName }
+
+                if ($item.LocalName -eq 'Policy') {
+                    $policyCategory = $item.SelectSingleNode("*[local-name()='Category']")
+                    if ($policyCategory) { $name = '{0}\{1}' -f $policyCategory.InnerText.Trim(), $name }
+                }
+
+                $value = (Get-XmlLeafText -Node $item -SkipPath $skip) -join '; '
+                if ($value.Length -gt 3000) { $value = $value.Substring(0, 3000) + '...' }
+
+                $key = '{0}|{1}|{2}' -f $scope, $category, $name
+                $used[$key] = 1 + [int]$used[$key]
+                if ($used[$key] -gt 1) { $name = '{0} #{1}' -f $name, $used[$key] }
+
+                [pscustomobject]@{
+                    Scope     = $scope
+                    Category  = $category
+                    Extension = $extensionName
+                    Setting   = $name
+                    Value     = $value
+                    Source    = $Source
+                }
+            }
+        }
+    }
+}
+
+function Compare-GPOSettingRow {
+    <#
+    .SYNOPSIS
+        Compares two sets of setting rows (output of Get-GPOSettingRow).
+    .PARAMETER IncludeSourceInKey
+        Treat the same setting coming from different GPOs (Source) as different settings. Use this when
+        the rows are aggregated from several GPOs, e.g. the applied GPOs of a server.
+    .OUTPUTS
+        PSCustomObject with Status OnlyInReference, OnlyInDifference, Different or Equal.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [AllowEmptyCollection()]
+        [object[]]$ReferenceRow = @(),
+
+        [AllowEmptyCollection()]
+        [object[]]$DifferenceRow = @(),
+
+        [switch]$IncludeEqual,
+        [switch]$IncludeSourceInKey
+    )
+
+    $keyOf = {
+        param($row)
+        $key = '{0}|{1}|{2}' -f $row.Scope, $row.Category, $row.Setting
+        if ($IncludeSourceInKey) { $key += '|' + $row.Source }
+        $key
+    }
+    $reference = @{}
+    foreach ($row in $ReferenceRow) { $reference[(& $keyOf $row)] = $row }
+    $difference = @{}
+    foreach ($row in $DifferenceRow) { $difference[(& $keyOf $row)] = $row }
+
+    $result = foreach ($key in (@($reference.Keys) + @($difference.Keys) | Sort-Object -Unique)) {
+        $a = $reference[$key]
+        $b = $difference[$key]
+        $status = if (-not $b) { 'OnlyInReference' }
+        elseif (-not $a) { 'OnlyInDifference' }
+        elseif ($a.Value -ne $b.Value) { 'Different' }
+        else { 'Equal' }
+        if ($status -eq 'Equal' -and -not $IncludeEqual) { continue }
+
+        $source = if ($a) { $a } else { $b }
+        [pscustomobject]@{
+            Status           = $status
+            Scope            = $source.Scope
+            Category         = $source.Category
+            Setting          = $source.Setting
+            Source           = $source.Source
+            ReferenceValue   = if ($a) { $a.Value } else { $null }
+            DifferenceValue  = if ($b) { $b.Value } else { $null }
+        }
+    }
+    $result | Sort-Object Scope, Category, Setting
+}
+
+function New-GPOComparePage {
+    <#
+    .SYNOPSIS
+        Renders a comparison result (Compare-GPOSettingRow) as an HTML report.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$ReferenceLabel,
+
+        [Parameter(Mandatory)]
+        [string]$DifferenceLabel,
+
+        [AllowEmptyCollection()]
+        [object[]]$Result = @(),
+
+        [string]$Title = 'GPO-Vergleich'
+    )
+
+    $statusLabel = @{
+        OnlyInReference  = 'Nur in Referenz'
+        OnlyInDifference = 'Nur in Vergleich'
+        Different        = 'Unterschiedlich'
+        Equal            = 'Gleich'
+    }
+    $statusClass = @{ OnlyInReference = 'warn'; OnlyInDifference = 'warn'; Different = 'finding'; Equal = 'ok' }
+    $count = { param($s) @($Result | Where-Object { $_.Status -eq $s }).Count }
+
+    $sb = [System.Text.StringBuilder]::new()
+    [void]$sb.AppendLine("<h1>$(ConvertTo-HtmlText $Title)</h1>")
+    [void]$sb.AppendLine('<table>')
+    [void]$sb.AppendLine("<tr><td class=""k"">Referenz</td><td>$(ConvertTo-HtmlText $ReferenceLabel)</td></tr>")
+    [void]$sb.AppendLine("<tr><td class=""k"">Vergleich</td><td>$(ConvertTo-HtmlText $DifferenceLabel)</td></tr>")
+    [void]$sb.AppendLine("<tr><td class=""k"">Erstellt</td><td>$(ConvertTo-HtmlText (Get-Date -Format 'dd.MM.yyyy HH:mm'))</td></tr></table>")
+    [void]$sb.AppendLine((('<div class="cards"><span><b>{0}</b>nur in Referenz</span><span><b>{1}</b>nur in Vergleich</span>' +
+            '<span><b>{2}</b>unterschiedlich</span><span><b>{3}</b>gleich</span></div>') -f
+        (& $count 'OnlyInReference'), (& $count 'OnlyInDifference'), (& $count 'Different'), (& $count 'Equal')))
+
+    if ($Result.Count -eq 0) {
+        [void]$sb.AppendLine('<p class="ok finding">Keine Unterschiede gefunden.</p>')
+    }
+    foreach ($group in ($Result | Group-Object Scope, Category)) {
+        $first = $group.Group[0]
+        $scopeLabel = if ($first.Scope -eq 'Computer') { 'Computerkonfiguration' } else { 'Benutzerkonfiguration' }
+        [void]$sb.AppendLine("<h2>$scopeLabel - $(ConvertTo-HtmlText $first.Category)</h2>")
+        [void]$sb.AppendLine('<table><tr><th>Status</th><th>Einstellung</th><th>Referenz</th><th>Vergleich</th></tr>')
+        foreach ($row in $group.Group) {
+            $setting = ConvertTo-HtmlText $row.Setting
+            if ($row.Source) { $setting += "<br><span class=""muted"">$(ConvertTo-HtmlText $row.Source)</span>" }
+            [void]$sb.AppendLine(('<tr><td class="{0}">{1}</td><td>{2}</td><td>{3}</td><td>{4}</td></tr>' -f
+                    $statusClass[$row.Status], $statusLabel[$row.Status], $setting,
+                    (ConvertTo-HtmlText $row.ReferenceValue), (ConvertTo-HtmlText $row.DifferenceValue)))
+        }
+        [void]$sb.AppendLine('</table>')
+    }
+    ConvertTo-HtmlPage -Title $Title -Body $sb.ToString()
+}
+
+function Compare-GPO {
+    <#
+    .SYNOPSIS
+        Compares the settings of two GPOs and optionally writes an HTML and CSV report.
+    .DESCRIPTION
+        Both GPOs are read from the same domain. Without -Domain this is the domain of the computer the
+        tool runs on (not the domain of the logged-on account). Use -Credential to authenticate as an
+        account from another forest, e.g. an admin forest account.
+    .PARAMETER ReferenceName
+        Display name of the reference GPO.
+    .PARAMETER DifferenceName
+        Display name of the GPO compared against the reference.
+    .PARAMETER OutputPath
+        Folder for GPOComparison_<timestamp>.html and .csv. Nothing is written when omitted.
+    .PARAMETER Domain
+        DNS name of the target domain. Default: domain of the local computer.
+    .PARAMETER Server
+        Domain controller to use. Default: located automatically.
+    .PARAMETER Credential
+        Account for the target domain (UPN or DOMAIN\user). Default: the current account.
+    .PARAMETER IncludeEqual
+        Also return settings that are identical.
+    .EXAMPLE
+        Compare-GPO -ReferenceName 'Baseline Win11' -DifferenceName 'Baseline Win11 (Test)' -OutputPath C:\Reports
+    .EXAMPLE
+        Compare-GPO -ReferenceName 'A' -DifferenceName 'B' -Domain customer.local -Credential (Get-Credential)
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$ReferenceName,
+
+        [Parameter(Mandatory)]
+        [string]$DifferenceName,
+
+        [string]$OutputPath,
+        [string]$Domain,
+        [string]$Server,
+        [pscredential]$Credential,
+        [switch]$IncludeEqual
+    )
+
+    Import-Module GroupPolicy -ErrorAction Stop
+    $target = Resolve-GPOTarget -Domain $Domain -Server $Server -Credential $Credential
+    Write-Verbose "Target domain $($target.Domain) via $($target.Server)"
+    $parameters = @{
+        ReferenceName  = $ReferenceName
+        DifferenceName = $DifferenceName
+        OutputPath     = $OutputPath
+        Domain         = $target.Domain
+        Server         = $target.Server
+        IncludeEqual   = $IncludeEqual
+    }
+    Invoke-AsCredential -Credential $Credential -ArgumentList (, $parameters) -ScriptBlock {
+        param($p)
+        Invoke-GPOCompareCore @p
+    }
+}
+
+function Invoke-GPOCompareCore {
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$ReferenceName,
+        [Parameter(Mandatory)][string]$DifferenceName,
+        [string]$OutputPath,
+        [Parameter(Mandatory)][string]$Domain,
+        [Parameter(Mandatory)][string]$Server,
+        [switch]$IncludeEqual
+    )
+
+    $common = @{ Domain = $Domain; Server = $Server }
+
+    $rowsOf = {
+        param($name)
+        $xml = Get-GPOReport -Name $name -ReportType Xml @common -ErrorAction Stop
+        @(Get-GPOSettingRow -XmlText $xml)
+    }
+    $result = @(Compare-GPOSettingRow -ReferenceRow (& $rowsOf $ReferenceName) `
+            -DifferenceRow (& $rowsOf $DifferenceName) -IncludeEqual:$IncludeEqual)
+
+    if ($OutputPath) {
+        $null = New-Item -ItemType Directory -Path $OutputPath -Force
+        $stem = Join-Path $OutputPath ('GPOComparison_{0}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        Write-Utf8File -Path "$stem.html" -Content (New-GPOComparePage -ReferenceLabel $ReferenceName `
+                -DifferenceLabel $DifferenceName -Result $result -Title "GPO-Vergleich in $Domain")
+        Write-CsvFile -Path "$stem.csv" -InputObject $result
+        Write-Verbose "Report written to $stem.html"
+    }
+    $result
+}
+
+function Get-AppliedGroupPolicies {
+    <#
+    .SYNOPSIS
+        Enumerates the GPOs applied to the computer part of a server (Resultant Set of Policy).
+    .PARAMETER ServerName
+        Member server to query (remote RSoP needs WMI/RPC access).
+    .PARAMETER DomainName
+        Domain of the server.
+    .OUTPUTS
+        PSCustomObject with GPOName and GPOID.
+    .EXAMPLE
+        Get-AppliedGroupPolicies -ServerName Server01 -DomainName example.com
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$ServerName,
+
+        [Parameter(Mandatory)]
+        [string]$DomainName
+    )
+
+    Import-Module GroupPolicy -ErrorAction Stop
+    $tempFile = Join-Path ([System.IO.Path]::GetTempPath()) ('rsop_{0}.xml' -f [guid]::NewGuid())
+    try {
+        # Get-GPResultantSetOfPolicy only writes to a file (-Path is mandatory).
+        $null = Get-GPResultantSetOfPolicy -Computer $ServerName -Domain $DomainName -ReportType Xml `
+            -Path $tempFile -ErrorAction Stop
+        $doc = [xml](Get-Content -LiteralPath $tempFile -Raw)
+    } finally {
+        Remove-Item -LiteralPath $tempFile -ErrorAction SilentlyContinue
+    }
+
+    $xpath = "//*[local-name()='ComputerResults']/*[local-name()='GPO']"
+    foreach ($node in $doc.SelectNodes($xpath)) {
+        $allowed = $node.SelectSingleNode("*[local-name()='FilterAllowed']")
+        $denied = $node.SelectSingleNode("*[local-name()='AccessDenied']")
+        if (($allowed -and $allowed.InnerText -eq 'false') -or ($denied -and $denied.InnerText -eq 'true')) { continue }
+        $identifier = $node.SelectSingleNode("*[local-name()='Path']/*[local-name()='Identifier']")
+        [pscustomobject]@{
+            GPOName = $node.SelectSingleNode("*[local-name()='Name']").InnerText
+            GPOID   = if ($identifier) { $identifier.InnerText.Trim('{', '}').ToLowerInvariant() } else { $null }
+        }
+    }
+}
+
+function Get-GroupPolicySettings {
+    <#
+    .SYNOPSIS
+        Returns the settings of the given GPOs as comparable rows (Source = GPO name).
+    .PARAMETER AppliedGPOs
+        Objects with GPOName and GPOID, e.g. from Get-AppliedGroupPolicies.
+    .PARAMETER Domain
+        Domain that holds the GPOs. Default: domain of the local computer.
+    .PARAMETER Server
+        Domain controller to use.
+    .OUTPUTS
+        PSCustomObject as returned by Get-GPOSettingRow.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]]$AppliedGPOs,
+
+        [string]$Domain,
+        [string]$Server
+    )
+
+    Import-Module GroupPolicy -ErrorAction Stop
+    if (-not $Domain -and -not $Server) {
+        $Domain = (Resolve-GPOTarget).Domain
+    }
+    $common = @{}
+    if ($Domain) { $common.Domain = $Domain }
+    if ($Server) { $common.Server = $Server }
+    foreach ($gpo in $AppliedGPOs) {
+        $xml = Get-GPOReport -Guid $gpo.GPOID -ReportType Xml @common -ErrorAction Stop
+        Get-GPOSettingRow -XmlText $xml -Source $gpo.GPOName
+    }
+}
+
+function Compare-GroupPolicySettings {
+    <#
+    .SYNOPSIS
+        Compares the applied Group Policy settings of two member servers.
+    .DESCRIPTION
+        Without -DomainName the domain of the computer the tool runs on is used. Use -Credential to
+        authenticate as an account from another forest (admin forest).
+    .PARAMETER ServerName1
+        Reference server.
+    .PARAMETER ServerName2
+        Server compared against the reference.
+    .PARAMETER DomainName
+        Domain of both servers. Default: domain of the local computer.
+    .PARAMETER Server
+        Domain controller used to read the GPOs. Default: located automatically.
+    .PARAMETER Credential
+        Account for the target domain (UPN or DOMAIN\user). Default: the current account.
+    .PARAMETER OutputFilePath
+        CSV file for the differences. A .html file with the same name is written next to it.
+    .EXAMPLE
+        Compare-GroupPolicySettings -ServerName1 Server01 -ServerName2 Server02 -DomainName example.com `
+            -Credential (Get-Credential) -OutputFilePath C:\Reports\GPOComparison.csv
+    .OUTPUTS
+        PSCustomObject with the differences.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$ServerName1,
+
+        [Parameter(Mandatory)]
+        [string]$ServerName2,
+
+        [string]$DomainName,
+        [string]$Server,
+        [pscredential]$Credential,
+        [string]$OutputFilePath
+    )
+
+    Import-Module GroupPolicy -ErrorAction Stop
+    $target = Resolve-GPOTarget -Domain $DomainName -Server $Server -Credential $Credential
+    Write-Verbose "Target domain $($target.Domain) via $($target.Server)"
+    $parameters = @{ ServerName1 = $ServerName1; ServerName2 = $ServerName2; Domain = $target.Domain; Server = $target.Server }
+    $result = @(Invoke-AsCredential -Credential $Credential -ArgumentList (, $parameters) -ScriptBlock {
+            param($p)
+            $read = {
+                param($serverName)
+                $applied = @(Get-AppliedGroupPolicies -ServerName $serverName -DomainName $p.Domain)
+                @(Get-GroupPolicySettings -AppliedGPOs $applied -Domain $p.Domain -Server $p.Server)
+            }
+            $settings1 = & $read $p.ServerName1
+            $settings2 = & $read $p.ServerName2
+            Compare-GPOSettingRow -ReferenceRow $settings1 -DifferenceRow $settings2 -IncludeSourceInKey
+        })
+    $DomainName = $target.Domain
+
+    if ($OutputFilePath) {
+        $folder = Split-Path -Path $OutputFilePath -Parent
+        if ($folder) { $null = New-Item -ItemType Directory -Path $folder -Force }
+        Write-CsvFile -Path $OutputFilePath -InputObject $result
+        $htmlPath = [System.IO.Path]::ChangeExtension($OutputFilePath, 'html')
+        Write-Utf8File -Path $htmlPath -Content (New-GPOComparePage -ReferenceLabel $ServerName1 `
+                -DifferenceLabel $ServerName2 -Result $result -Title "GPO-Vergleich Server in $DomainName")
+        Write-Verbose "Comparison written to $OutputFilePath and $htmlPath"
+    }
+    $result
+}
+
+#endregion
+
+#region Analysis
+
+function ConvertTo-GPOLinkRow {
+    <#
+    .SYNOPSIS
+        Flattens containers (domain, OUs, sites) into one row per GPO link.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]]$Container
+    )
+
+    foreach ($c in $Container) {
+        foreach ($link in $c.Links) {
+            [pscustomobject]@{
+                Scope             = $c.Scope
+                TargetName        = $c.Name
+                Target            = $c.DistinguishedName
+                InheritanceBlocked = $c.BlockInheritance
+                Order             = $link.Order
+                GpoId             = $link.GpoId
+                GpoName           = $link.GpoName
+                Enabled           = $link.Enabled
+                Enforced          = $link.Enforced
+            }
+        }
+    }
+}
+
+function Get-GPOEffectiveOrder {
+    <#
+    .SYNOPSIS
+        Computes the GPO precedence (1 = wins) for the domain and every OU.
+    .DESCRIPTION
+        Enforced links first (higher container wins, then Link Order), followed by non-enforced links
+        (closest container wins, then Link Order). Block Inheritance stops non-enforced links of parents.
+        Disabled links are ignored. Site links, security filtering and WMI filters are NOT considered.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]]$Container
+    )
+
+    $nodes = @($Container | Where-Object { $_.Scope -ne 'Site' })
+    $byDn = @{}
+    foreach ($node in $nodes) { $byDn[$node.DistinguishedName.ToLowerInvariant()] = $node }
+
+    foreach ($target in $nodes) {
+        $chain = [System.Collections.Generic.List[object]]::new()
+        $current = $target
+        while ($current) {
+            $chain.Add($current)
+            $parentDn = $current.ParentDistinguishedName
+            $current = if ($parentDn) { $byDn[$parentDn.ToLowerInvariant()] } else { $null }
+        }
+
+        $ordered = [System.Collections.Generic.List[object]]::new()
+        for ($i = $chain.Count - 1; $i -ge 0; $i--) {
+            foreach ($link in ($chain[$i].Links | Where-Object { $_.Enabled -and $_.Enforced } | Sort-Object Order)) {
+                $ordered.Add([pscustomobject]@{ Container = $chain[$i]; Link = $link })
+            }
+        }
+        foreach ($node in $chain) {
+            foreach ($link in ($node.Links | Where-Object { $_.Enabled -and -not $_.Enforced } |
+                        Sort-Object Order)) {
+                $ordered.Add([pscustomobject]@{ Container = $node; Link = $link })
+            }
+            if ($node.BlockInheritance) { break }
+        }
+
+        $precedence = 0
+        foreach ($entry in $ordered) {
+            $precedence++
+            [pscustomobject]@{
+                Target     = $target.DistinguishedName
+                TargetName = $target.Name
+                Precedence = $precedence
+                GpoId      = $entry.Link.GpoId
+                GpoName    = $entry.Link.GpoName
+                LinkedAt   = $entry.Container.DistinguishedName
+                LinkOrder  = $entry.Link.Order
+                Enforced   = $entry.Link.Enforced
+            }
+        }
+    }
+}
+
+function Get-GPOFinding {
+    <#
+    .SYNOPSIS
+        Returns hygiene findings (HTML text) for one GPO.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [object]$Gpo,
+
+        [AllowEmptyCollection()]
+        [object[]]$LinkRow = @(),
+
+        [AllowNull()]
+        [object]$ReportInfo
+    )
+
+    $finding = {
+        param([string]$Code, [string]$Text)
+        [pscustomobject]@{ Code = $Code; Text = $Text }
+    }
+
+    if ($LinkRow.Count -eq 0) {
+        & $finding 'Unlinked' 'Die GPO ist mit keinem Container verkn&uuml;pft.'
+    } elseif (@($LinkRow | Where-Object { $_.Enabled }).Count -eq 0) {
+        & $finding 'AllLinksDisabled' 'Alle Verkn&uuml;pfungen der GPO sind deaktiviert.'
+    }
+    if ($Gpo.Status -eq 'AllSettingsDisabled') {
+        & $finding 'AllSettingsDisabled' 'Die GPO ist vollst&auml;ndig deaktiviert.'
+    }
+    if ($ReportInfo -and $ReportInfo.IsEmpty) {
+        & $finding 'Empty' 'Die GPO enth&auml;lt keine konfigurierten Einstellungen.'
+    }
+    if (($Gpo.ComputerVersionAD -ne $Gpo.ComputerVersionSysvol) -or ($Gpo.UserVersionAD -ne $Gpo.UserVersionSysvol)) {
+        & $finding 'VersionMismatch' 'AD- und SYSVOL-Version weichen ab (Replikationsproblem m&ouml;glich).'
+    }
+    if ($null -ne $Gpo.SecurityFiltering -and @($Gpo.SecurityFiltering).Count -eq 0) {
+        & $finding 'NoApplyPermission' 'Kein Konto besitzt das Recht &quot;Gruppenrichtlinie anwenden&quot;.'
+    }
+}
+
+#endregion
+
+#region Snapshot and change detection
+
+function New-GPOSnapshot {
+    <#
+    .SYNOPSIS
+        Builds a compact, comparable snapshot of GPOs, links and inheritance flags.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [object[]]$Inventory,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]]$Container,
+
+        [Parameter(Mandatory)]
+        [hashtable]$ReportInfoById,
+
+        [string]$Domain
+    )
+
+    [pscustomobject]@{
+        Generated = (Get-Date).ToString('o')
+        Domain    = $Domain
+        Gpos      = @(
+            foreach ($gpo in $Inventory) {
+                $info = $ReportInfoById[$gpo.Id]
+                [pscustomobject]@{
+                    Id          = $gpo.Id
+                    DisplayName = $gpo.DisplayName
+                    Status      = $gpo.Status
+                    WmiFilter   = $gpo.WmiFilterName
+                    VersionAD   = '{0}/{1}' -f $gpo.ComputerVersionAD, $gpo.UserVersionAD
+                    Hash        = if ($info) { $info.Hash } else { $null }
+                }
+            }
+        )
+        Links     = @(ConvertTo-GPOLinkRow -Container $Container)
+        Blocks    = @($Container | ForEach-Object {
+                [pscustomobject]@{ Target = $_.DistinguishedName; Blocked = $_.BlockInheritance }
+            })
+    }
+}
+
+function New-GPOChange {
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$Type,
+        [string]$GpoId,
+        [string]$GpoName,
+        [string]$Target,
+        [string]$Detail,
+        [datetime]$Date = (Get-Date)
+    )
+
+    [pscustomobject]@{
+        Date       = $Date.ToString('yyyy-MM-dd HH:mm')
+        Type       = $Type
+        GpoId      = $GpoId
+        GpoName    = $GpoName
+        Target     = $Target
+        Detail     = $Detail
+        RecordedBy = if ($script:RecordedBy) { $script:RecordedBy } else { '{0}\{1}' -f $env:USERDOMAIN, $env:USERNAME }
+    }
+}
+
+function Compare-GPOSnapshot {
+    <#
+    .SYNOPSIS
+        Detects GPO and link changes between two snapshots and returns change log records.
+    .DESCRIPTION
+        Without a previous snapshot a single "Initial" record is returned. The editor of a change cannot
+        be derived from AD, RecordedBy holds the account that generated the documentation.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [AllowNull()]
+        [object]$Previous,
+
+        [Parameter(Mandatory)]
+        [object]$Current,
+
+        [datetime]$Date = (Get-Date)
+    )
+
+    if (-not $Previous) {
+        New-GPOChange -Type Initial -Detail ('{0} GPOs documented' -f @($Current.Gpos).Count) -Date $Date
+        return
+    }
+
+    $oldGpo = @{}
+    foreach ($g in $Previous.Gpos) { $oldGpo[$g.Id] = $g }
+    $newGpo = @{}
+    foreach ($g in $Current.Gpos) { $newGpo[$g.Id] = $g }
+
+    foreach ($g in $Current.Gpos) {
+        $old = $oldGpo[$g.Id]
+        if (-not $old) {
+            New-GPOChange -Type GpoAdded -GpoId $g.Id -GpoName $g.DisplayName -Date $Date
+            continue
+        }
+        if ($old.DisplayName -ne $g.DisplayName) {
+            New-GPOChange -Type GpoRenamed -GpoId $g.Id -GpoName $g.DisplayName `
+                -Detail ('{0} -> {1}' -f $old.DisplayName, $g.DisplayName) -Date $Date
+        }
+        if ($old.Status -ne $g.Status) {
+            New-GPOChange -Type StatusChanged -GpoId $g.Id -GpoName $g.DisplayName `
+                -Detail ('{0} -> {1}' -f $old.Status, $g.Status) -Date $Date
+        }
+        if ($old.WmiFilter -ne $g.WmiFilter) {
+            New-GPOChange -Type WmiFilterChanged -GpoId $g.Id -GpoName $g.DisplayName `
+                -Detail ('{0} -> {1}' -f $old.WmiFilter, $g.WmiFilter) -Date $Date
+        }
+        if ($old.Hash -and $g.Hash -and $old.Hash -ne $g.Hash) {
+            New-GPOChange -Type SettingsChanged -GpoId $g.Id -GpoName $g.DisplayName `
+                -Detail ('Version (Computer/User) {0} -> {1}' -f $old.VersionAD, $g.VersionAD) -Date $Date
+        }
+    }
+    foreach ($g in $Previous.Gpos) {
+        if (-not $newGpo[$g.Id]) {
+            New-GPOChange -Type GpoRemoved -GpoId $g.Id -GpoName $g.DisplayName -Date $Date
+        }
+    }
+
+    $oldLink = @{}
+    foreach ($l in $Previous.Links) { $oldLink['{0}|{1}' -f $l.GpoId, $l.Target] = $l }
+    $newLink = @{}
+    foreach ($l in $Current.Links) { $newLink['{0}|{1}' -f $l.GpoId, $l.Target] = $l }
+
+    foreach ($key in $newLink.Keys) {
+        $l = $newLink[$key]
+        $old = $oldLink[$key]
+        if (-not $old) {
+            New-GPOChange -Type LinkAdded -GpoId $l.GpoId -GpoName $l.GpoName -Target $l.Target `
+                -Detail ('Order {0}, Enforced {1}, Enabled {2}' -f $l.Order, $l.Enforced, $l.Enabled) -Date $Date
+            continue
+        }
+        $diff = @(
+            if ($old.Order -ne $l.Order) { 'Order {0} -> {1}' -f $old.Order, $l.Order }
+            if ($old.Enforced -ne $l.Enforced) { 'Enforced {0} -> {1}' -f $old.Enforced, $l.Enforced }
+            if ($old.Enabled -ne $l.Enabled) { 'Enabled {0} -> {1}' -f $old.Enabled, $l.Enabled }
+        )
+        if ($diff.Count -gt 0) {
+            New-GPOChange -Type LinkChanged -GpoId $l.GpoId -GpoName $l.GpoName -Target $l.Target `
+                -Detail ($diff -join '; ') -Date $Date
+        }
+    }
+    foreach ($key in $oldLink.Keys) {
+        if (-not $newLink.ContainsKey($key)) {
+            $l = $oldLink[$key]
+            New-GPOChange -Type LinkRemoved -GpoId $l.GpoId -GpoName $l.GpoName -Target $l.Target -Date $Date
+        }
+    }
+
+    $oldBlock = @{}
+    foreach ($b in $Previous.Blocks) { $oldBlock[$b.Target] = [bool]$b.Blocked }
+    foreach ($b in $Current.Blocks) {
+        if ($oldBlock.ContainsKey($b.Target) -and $oldBlock[$b.Target] -ne [bool]$b.Blocked) {
+            New-GPOChange -Type InheritanceChanged -Target $b.Target `
+                -Detail ('Block Inheritance {0} -> {1}' -f $oldBlock[$b.Target], $b.Blocked) -Date $Date
+        }
+    }
+}
+
+#endregion
+
+#region Persistent files (metadata, change log)
+
+function Import-GPOMetadata {
+    <#
+    .SYNOPSIS
+        Reads the manually maintained GPO metadata (purpose, impact, test and approval) keyed by GPO id.
+    #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+
+    $result = @{}
+    if (Test-Path -LiteralPath $Path) {
+        foreach ($row in (Import-Csv -LiteralPath $Path -Delimiter ';' -Encoding UTF8)) {
+            if ($row.GpoId) { $result[$row.GpoId.ToLowerInvariant()] = $row }
+        }
+    }
+    $result
+}
+
+function Update-GPOMetadataFile {
+    <#
+    .SYNOPSIS
+        Adds rows for new GPOs to the metadata CSV and refreshes names. Manual entries are preserved.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+
+        [Parameter(Mandatory)]
+        [object[]]$Inventory
+    )
+
+    $existing = Import-GPOMetadata -Path $Path
+    $added = 0
+    foreach ($gpo in $Inventory) {
+        $key = $gpo.Id.ToLowerInvariant()
+        if ($existing.ContainsKey($key)) {
+            $existing[$key].GpoName = $gpo.DisplayName
+            continue
+        }
+        $row = [ordered]@{}
+        foreach ($column in $script:MetadataColumns) { $row[$column] = '' }
+        $row.GpoId = $gpo.Id
+        $row.GpoName = $gpo.DisplayName
+        $existing[$key] = [pscustomobject]$row
+        $added++
+    }
+
+    if ($PSCmdlet.ShouldProcess($Path, 'Write GPO metadata')) {
+        $lines = @($existing.Values | Sort-Object GpoName |
+                Select-Object -Property $script:MetadataColumns |
+                ConvertTo-Csv -Delimiter ';' -NoTypeInformation)
+        [System.IO.File]::WriteAllLines($Path, $lines, [System.Text.UTF8Encoding]::new($true))
+    }
+    [pscustomobject]@{ Path = $Path; RowsAdded = $added; RowsTotal = $existing.Count }
+}
+
+function Add-GPOChangeLog {
+    <#
+    .SYNOPSIS
+        Appends change records to the persistent ChangeLog.csv and returns the complete log.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+
+        [AllowEmptyCollection()]
+        [object[]]$Change = @()
+    )
+
+    $log = @(Get-GPOChangeLog -Path $Path)
+    if ($Change.Count -gt 0) {
+        $log += $Change
+        if ($PSCmdlet.ShouldProcess($Path, 'Append change log')) {
+            $lines = @($log | Select-Object Date, Type, GpoId, GpoName, Target, Detail, RecordedBy |
+                    ConvertTo-Csv -Delimiter ';' -NoTypeInformation)
+            [System.IO.File]::WriteAllLines($Path, $lines, [System.Text.UTF8Encoding]::new($true))
+        }
+    }
+    $log
+}
+
+function Get-GPOChangeLog {
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+
+    if (Test-Path -LiteralPath $Path) {
+        Import-Csv -LiteralPath $Path -Delimiter ';' -Encoding UTF8
+    }
+}
+
+function Save-GPOSnapshot {
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [object]$Snapshot,
+
+        [Parameter(Mandatory)]
+        [string]$StatePath
+    )
+
+    $null = New-Item -ItemType Directory -Path $StatePath -Force
+    $file = Join-Path $StatePath ('snapshot-{0}.json' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    if ($PSCmdlet.ShouldProcess($file, 'Save snapshot')) {
+        Write-Utf8File -Path $file -Content ($Snapshot | ConvertTo-Json -Depth 6)
+        $file
+    }
+}
+
+function Get-LatestGPOSnapshot {
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$StatePath
+    )
+
+    if (-not (Test-Path -LiteralPath $StatePath)) { return }
+    $latest = Get-ChildItem -LiteralPath $StatePath -Filter 'snapshot-*.json' |
+        Sort-Object Name | Select-Object -Last 1
+    if ($latest) {
+        Get-Content -LiteralPath $latest.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+    }
+}
+
+#endregion
+
+#region HTML rendering
+
+function Format-ChangeRow {
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param(
+        [Parameter(Mandatory)]
+        [object]$Change,
+
+        [switch]$IncludeGpo
+    )
+
+    $label = $script:ChangeTypeLabel[$Change.Type]
+    if (-not $label) { $label = ConvertTo-HtmlText $Change.Type }
+    $cells = @((ConvertTo-HtmlText $Change.Date), $label)
+    if ($IncludeGpo) { $cells += ConvertTo-HtmlText $Change.GpoName }
+    $cells += (ConvertTo-HtmlText $(if ($Change.Target) { "$($Change.Target) $($Change.Detail)" } else { $Change.Detail }))
+    $cells += (ConvertTo-HtmlText $Change.RecordedBy)
+    , $cells
+}
+
+function New-GPODocumentPage {
+    <#
+    .SYNOPSIS
+        Renders the documentation page of one GPO following the documentation template.
+    .OUTPUTS
+        System.String (HTML)
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [object]$Gpo,
+
+        [Parameter(Mandatory)]
+        [string]$DomainName,
+
+        [AllowEmptyCollection()]
+        [object[]]$LinkRow = @(),
+
+        [AllowNull()]
+        [object]$ReportInfo,
+
+        [AllowNull()]
+        [object]$Metadata,
+
+        [AllowNull()]
+        [object]$Backup,
+
+        [AllowEmptyCollection()]
+        [object[]]$ChangeLog = @(),
+
+        [string]$ReportRelativePath
+    )
+
+    $e = { param($v) ConvertTo-HtmlText $v }
+    $manual = {
+        param($name)
+        $value = if ($Metadata -and $Metadata.PSObject.Properties[$name]) { $Metadata.$name } else { $null }
+        if ([string]::IsNullOrWhiteSpace($value)) {
+            '<span class="todo">nicht gepflegt (GPOMetadata.csv: {0})</span>' -f $name
+        } else {
+            & $e $value
+        }
+    }
+
+    $sb = [System.Text.StringBuilder]::new()
+    [void]$sb.AppendLine('<p><a href="../index.html">&larr; &Uuml;bersicht</a></p>')
+    [void]$sb.AppendLine("<h1>GPO-Dokumentation: $(& $e $Gpo.DisplayName)</h1>")
+
+    foreach ($f in (Get-GPOFinding -Gpo $Gpo -LinkRow $LinkRow -ReportInfo $ReportInfo)) {
+        [void]$sb.AppendLine("<div class=""finding"">$($f.Text)</div>")
+    }
+
+    $description = if ($Gpo.Description) { & $e $Gpo.Description } else { '<span class="muted">-</span>' }
+    $general = [ordered]@{
+        'Name der GPO'        = & $e $Gpo.DisplayName
+        'GPO-ID'              = & $e $Gpo.Id
+        'Beschreibung (AD)'   = $description
+        'Status'              = & $e $(if ($script:StatusLabel[$Gpo.Status]) { $script:StatusLabel[$Gpo.Status] } else { $Gpo.Status })
+        'Erstellt am'         = & $e $Gpo.CreationTime
+        'Erstellt von / Owner' = & $e $Gpo.Owner
+        'Zuletzt ge&auml;ndert am' = & $e $Gpo.ModificationTime
+        'Verantwortlicher'    = & $manual 'Verantwortlicher'
+        'Version AD (Computer/User)'     = & $e ('{0} / {1}' -f $Gpo.ComputerVersionAD, $Gpo.UserVersionAD)
+        'Version SYSVOL (Computer/User)' = & $e ('{0} / {1}' -f $Gpo.ComputerVersionSysvol, $Gpo.UserVersionSysvol)
+    }
+    [void]$sb.AppendLine('<h2>Allgemeine Informationen</h2>')
+    [void]$sb.AppendLine((ConvertTo-HtmlKeyValueTable -Data $general))
+
+    [void]$sb.AppendLine('<h2>Verkn&uuml;pfung (Scope)</h2>')
+    $rows = [System.Collections.Generic.List[object]]::new()
+    foreach ($l in ($LinkRow | Sort-Object Scope, Target)) {
+        $rows.Add(@(
+                (& $e $l.Scope), (& $e $l.Target), (& $e $l.Order),
+                $(if ($l.Enabled) { 'Ja' } else { '<span class="badge warn">Nein</span>' }),
+                $(if ($l.Enforced) { '<span class="badge">Ja</span>' } else { 'Nein' }),
+                $(if ($l.InheritanceBlocked) { 'Ja' } else { 'Nein' })
+            ))
+    }
+    [void]$sb.AppendLine((ConvertTo-HtmlTable `
+                -Header 'Typ', 'Verkn&uuml;pft mit', 'Link-Order', 'Aktiv', 'Durchgesetzt', 'Vererbung am Ziel blockiert' `
+                -Row $rows -EmptyText 'Nicht verkn&uuml;pft.'))
+    $wmi = if ($Gpo.WmiFilterName) { & $e $Gpo.WmiFilterName } else { 'Kein' }
+    $security = if ($null -eq $Gpo.SecurityFiltering) {
+        '<span class="todo">nicht lesbar</span>'
+    } elseif (@($Gpo.SecurityFiltering).Count -eq 0) {
+        '<span class="badge warn">Keine</span>'
+    } else {
+        (@($Gpo.SecurityFiltering) | ForEach-Object { & $e $_ }) -join '<br>'
+    }
+    $linkedOu = @($LinkRow | Where-Object { $_.Scope -eq 'OU' } | ForEach-Object { & $e $_.Target }) -join '<br>'
+    if (-not $linkedOu) { $linkedOu = '<span class="muted">-</span>' }
+    $yesNo = { param($flag) if ($flag) { 'Ja' } else { 'Nein' } }
+    [void]$sb.AppendLine((ConvertTo-HtmlKeyValueTable -Data ([ordered]@{
+                    'Verkn&uuml;pfte OU(s)' = $linkedOu
+                    'Verkn&uuml;pfte Dom&auml;ne' = & $e $DomainName
+                    'Sicherheitsfilterung (anwenden)' = $security
+                    'WMI-Filter' = $wmi
+                    'Durchsetzung aktiviert' = & $yesNo (@($LinkRow | Where-Object { $_.Enforced }).Count -gt 0)
+                    'Vererbung blockiert (an einem Ziel)' = & $yesNo (@($LinkRow | Where-Object { $_.InheritanceBlocked }).Count -gt 0)
+                })))
+
+    [void]$sb.AppendLine('<h2>Konfiguration</h2>')
+    if ($ReportInfo -and -not $ReportInfo.Error) {
+        $settings = @($ReportInfo.Settings)
+        foreach ($scope in $script:TemplateCategory.Keys) {
+            $enabled = if ($scope -eq 'Computer') { $ReportInfo.ComputerEnabled } else { $ReportInfo.UserEnabled }
+            $badge = if ($enabled) { '<span class="badge ok">aktiviert</span>' } else { '<span class="badge warn">deaktiviert</span>' }
+            $scopeLabel = if ($scope -eq 'Computer') { 'Computerkonfiguration' } else { 'Benutzerkonfiguration' }
+            [void]$sb.AppendLine("<h3>$scopeLabel $badge</h3><p class=""muted"">Richtlinien</p>")
+
+            $scopeRows = @($settings | Where-Object { $_.Scope -eq $scope })
+            $categories = @($script:TemplateCategory[$scope]) +
+            @($scopeRows | Where-Object { $script:TemplateCategory[$scope] -notcontains $_.Category } |
+                    Select-Object -ExpandProperty Category -Unique)
+            foreach ($category in $categories) {
+                $categoryRows = @($scopeRows | Where-Object { $_.Category -eq $category } | Sort-Object Setting)
+                $tableRows = [System.Collections.Generic.List[object]]::new()
+                foreach ($s in $categoryRows) { $tableRows.Add(@((& $e $s.Setting), (& $e $s.Value))) }
+                [void]$sb.AppendLine("<details><summary>$(& $e $category) <span class=""badge"">$($categoryRows.Count)</span></summary>")
+                [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Einstellung', 'Wert' -Row $tableRows -EmptyText 'Nicht konfiguriert.'))
+                [void]$sb.AppendLine('</details>')
+            }
+        }
+        if ($ReportRelativePath) {
+            [void]$sb.AppendLine("<p>Alle Einstellungen im Detail: <a href=""$(& $e $ReportRelativePath)"">Nativer GPO-Report (HTML)</a></p>")
+        }
+    } else {
+        $reason = if ($ReportInfo) { & $e $ReportInfo.Error } else { 'kein Report vorhanden' }
+        [void]$sb.AppendLine("<p class=""finding"">GPO-Report konnte nicht erzeugt werden: $reason</p>")
+    }
+
+    [void]$sb.AppendLine('<h2>Zweck der Richtlinie</h2>')
+    $purpose = if ($Metadata -and -not [string]::IsNullOrWhiteSpace($Metadata.Zweck)) {
+        & $e $Metadata.Zweck
+    } elseif ($Gpo.Description) {
+        (& $e $Gpo.Description) + ' <span class="muted">(aus AD-Beschreibung)</span>'
+    } else {
+        & $manual 'Zweck'
+    }
+    [void]$sb.AppendLine((ConvertTo-HtmlKeyValueTable -Data ([ordered]@{
+                    'Zweck / gel&ouml;stes Problem' = $purpose
+                    'Betroffene Systeme' = & $manual 'BetroffeneSysteme'
+                })))
+
+    [void]$sb.AppendLine('<h2>Auswirkungen</h2>')
+    $targets = @($LinkRow | Where-Object { $_.Enabled } | ForEach-Object { & $e $_.Target }) -join '<br>'
+    if (-not $targets) { $targets = '<span class="muted">-</span>' }
+    [void]$sb.AppendLine((ConvertTo-HtmlKeyValueTable -Data ([ordered]@{
+                    'Betroffene Container (aktive Links)' = $targets
+                    'Betroffene Benutzergruppen' = & $manual 'BetroffeneBenutzergruppen'
+                    'Betroffene Computer' = & $manual 'BetroffeneComputer'
+                    'M&ouml;gliche Nebenwirkungen' = & $manual 'Nebenwirkungen'
+                    'Abh&auml;ngigkeiten zu anderen GPOs' = & $manual 'Abhaengigkeiten'
+                })))
+
+    [void]$sb.AppendLine('<h2>Test und Freigabe</h2>')
+    [void]$sb.AppendLine((ConvertTo-HtmlKeyValueTable -Data ([ordered]@{
+                    'Testumgebung' = & $manual 'Testumgebung'
+                    'Testdatum' = & $manual 'Testdatum'
+                    'Tester' = & $manual 'Tester'
+                    'Freigabe durch' = & $manual 'FreigabeDurch'
+                })))
+
+    [void]$sb.AppendLine('<h2>&Auml;nderungen (Change Log)</h2>')
+    $changeRows = [System.Collections.Generic.List[object]]::new()
+    foreach ($c in ($ChangeLog | Where-Object { $_.GpoId -eq $Gpo.Id } | Sort-Object Date -Descending)) {
+        $changeRows.Add((Format-ChangeRow -Change $c))
+    }
+    [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Datum', '&Auml;nderung', 'Details', 'Erfasst von' `
+                -Row $changeRows -EmptyText 'Keine &Auml;nderungen seit Beginn der Dokumentation erkannt.'))
+
+    [void]$sb.AppendLine('<h2>Wiederherstellung / Rollback</h2>')
+    $backupText = if ($Backup) { 'Ja' } else { '<span class="badge warn">Nein</span>' }
+    $backupPath = if ($Backup) { & $e $Backup.BackupDirectory } else { '-' }
+    $backupId = if ($Backup) { & $e $Backup.BackupId } else { '-' }
+    [void]$sb.AppendLine((ConvertTo-HtmlKeyValueTable -Data ([ordered]@{
+                    'Backup vorhanden' = $backupText
+                    'Speicherort des Backups' = $backupPath
+                    'Backup-ID' = $backupId
+                    'Hinweis' = & $manual 'RollbackHinweis'
+                })))
+    $steps = [System.Collections.Generic.List[string]]::new()
+    $steps.Add("# GPO komplett deaktivieren`n(Get-GPO -Guid '$($Gpo.Id)').GpoStatus = 'AllSettingsDisabled'")
+    foreach ($l in ($LinkRow | Where-Object { $_.Scope -ne 'Site' })) {
+        $steps.Add("# Verknuepfung entfernen`nRemove-GPLink -Guid '$($Gpo.Id)' -Target '$($l.Target)'")
+    }
+    if ($Backup) {
+        $steps.Add("# Aus Backup wiederherstellen`nRestore-GPO -Guid '$($Gpo.Id)' -BackupId '$($Backup.BackupId)' -Path '$($Backup.BackupDirectory)'")
+    }
+    [void]$sb.AppendLine('<p>Schritte zur Deaktivierung / Wiederherstellung:</p>')
+    [void]$sb.AppendLine("<pre>$(($steps -join "`n`n") | ConvertTo-HtmlText)</pre>")
+
+    ConvertTo-HtmlPage -Title "GPO: $($Gpo.DisplayName)" -Body $sb.ToString()
+}
+
+function New-GPOIndexPage {
+    <#
+    .SYNOPSIS
+        Renders the overview page: inventory, link order per OU, effective precedence and change log.
+    .OUTPUTS
+        System.String (HTML)
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$DomainName,
+
+        [Parameter(Mandatory)]
+        [object[]]$Inventory,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]]$Container,
+
+        [AllowEmptyCollection()]
+        [object[]]$EffectiveOrder = @(),
+
+        [AllowEmptyCollection()]
+        [object[]]$ChangeLog = @(),
+
+        [Parameter(Mandatory)]
+        [hashtable]$PageById,
+
+        [Parameter(Mandatory)]
+        [hashtable]$FindingCountById,
+
+        [string]$BackupRelativePath,
+        [System.Collections.Specialized.OrderedDictionary]$RunInfo,
+        [int]$MaxChangeRows = 200
+    )
+
+    $e = { param($v) ConvertTo-HtmlText $v }
+    $linkedIds = @{}
+    foreach ($c in $Container) { foreach ($l in $c.Links) { $linkedIds[$l.GpoId] = $true } }
+    $unlinked = @($Inventory | Where-Object { -not $linkedIds.ContainsKey($_.Id) }).Count
+    $disabled = @($Inventory | Where-Object { $_.Status -eq 'AllSettingsDisabled' }).Count
+    $withFindings = @($FindingCountById.Values | Where-Object { $_ -gt 0 }).Count
+
+    $sb = [System.Text.StringBuilder]::new()
+    [void]$sb.AppendLine("<h1>GPO-Dokumentation: $(& $e $DomainName)</h1>")
+    [void]$sb.AppendLine("<p class=""muted"">Erstellt am $(& $e (Get-Date -Format 'dd.MM.yyyy HH:mm'))</p>")
+    if ($RunInfo) {
+        [void]$sb.AppendLine('<h2>Scope dieser Dokumentation</h2>')
+        [void]$sb.AppendLine((ConvertTo-HtmlKeyValueTable -Data $RunInfo))
+    } else {
+        [void]$sb.AppendLine("<p class=""muted"">Erstellt von $(& $e $env:USERNAME)</p>")
+    }
+    [void]$sb.AppendLine((('<div class="cards"><span><b>{0}</b>GPOs</span><span><b>{1}</b>nicht verkn&uuml;pft</span>' +
+            '<span><b>{2}</b>deaktiviert</span><span><b>{3}</b>mit Hinweisen</span>' +
+            '<span><b>{4}</b>Container mit Links</span></div>') -f
+        $Inventory.Count, $unlinked, $disabled, $withFindings, @($Container | Where-Object { $_.Links.Count }).Count))
+    [void]$sb.AppendLine('<p><a href="AllGPOs.html">Nativer Gesamtreport (alle GPOs)</a> | ' +
+        '<a href="Inventory.csv">Inventory.csv</a> | <a href="Links.csv">Links.csv</a> | ' +
+        '<a href="Settings.csv">Settings.csv</a> | ' +
+        '<a href="EffectivePolicy.csv">EffectivePolicy.csv</a>' +
+        $(if ($BackupRelativePath) { " | Backup: $(& $e $BackupRelativePath)" } else { '' }) + '</p>')
+
+    [void]$sb.AppendLine('<h2>GPO-Inventar</h2>')
+    $linkCount = @{}
+    foreach ($c in $Container) { foreach ($l in $c.Links) { $linkCount[$l.GpoId] = 1 + [int]$linkCount[$l.GpoId] } }
+    $rows = [System.Collections.Generic.List[object]]::new()
+    foreach ($gpo in ($Inventory | Sort-Object DisplayName)) {
+        $name = & $e $gpo.DisplayName
+        if ($PageById.ContainsKey($gpo.Id)) { $name = "<a href=""$(& $e $PageById[$gpo.Id])"">$name</a>" }
+        $findings = [int]$FindingCountById[$gpo.Id]
+        $rows.Add(@(
+                $name, (& $e $gpo.Status), [int]$linkCount[$gpo.Id], (& $e $gpo.WmiFilterName),
+                (& $e $gpo.Owner), (& $e $gpo.ModificationTime),
+                $(if ($findings) { "<span class=""badge warn"">$findings</span>" } else { '' })
+            ))
+    }
+    [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'GPO', 'Status', 'Links', 'WMI-Filter', 'Owner', 'Ge&auml;ndert', 'Hinweise' -Row $rows))
+
+    [void]$sb.AppendLine('<h2>Verkn&uuml;pfungen und Reihenfolge je Container</h2>')
+    [void]$sb.AppendLine('<p class="muted">Link-Order 1 = h&ouml;chste Priorit&auml;t innerhalb des Containers. ' +
+        'Die effektive Reihenfolge ber&uuml;cksichtigt Enforced und Block Inheritance, ' +
+        'jedoch weder Sicherheitsfilterung noch WMI-Filter noch Site-Links.</p>')
+    $effectiveByTarget = @{}
+    foreach ($row in $EffectiveOrder) {
+        if (-not $effectiveByTarget.ContainsKey($row.Target)) { $effectiveByTarget[$row.Target] = [System.Collections.Generic.List[object]]::new() }
+        $effectiveByTarget[$row.Target].Add($row)
+    }
+    $ordered = @($Container | Sort-Object { '{0}{1}' -f $(if ($_.Scope -eq 'Site') { '1' } else { '0' }), (Get-ContainerSortKey $_.DistinguishedName) })
+    foreach ($c in $ordered) {
+        $indent = if ($c.Scope -eq 'Site') { 0 } else { Get-ContainerDepth $c.DistinguishedName }
+        $badges = ''
+        if ($c.BlockInheritance) { $badges += ' <span class="badge warn">Vererbung blockiert</span>' }
+        if ($c.ReadError) { $badges += ' <span class="badge warn">Lesefehler</span>' }
+        $badges += " <span class=""badge"">$(@($c.Links).Count) Links</span>"
+        [void]$sb.AppendLine("<details style=""margin-left:$($indent * 1.5)em""><summary>$(& $e $c.Scope): $(& $e $c.Name)$badges</summary>")
+        [void]$sb.AppendLine("<p class=""muted"">$(& $e $c.DistinguishedName)</p>")
+        if ($c.ReadError) { [void]$sb.AppendLine("<p class=""finding"">$(& $e $c.ReadError)</p>") }
+
+        $linkRows = [System.Collections.Generic.List[object]]::new()
+        foreach ($l in $c.Links) {
+            $linkRows.Add(@(
+                    $l.Order, (& $e $l.GpoName),
+                    $(if ($l.Enabled) { 'Ja' } else { '<span class="badge warn">Nein</span>' }),
+                    $(if ($l.Enforced) { '<span class="badge">Ja</span>' } else { 'Nein' })
+                ))
+        }
+        [void]$sb.AppendLine('<h3>Direkte Links</h3>')
+        [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Link-Order', 'GPO', 'Aktiv', 'Durchgesetzt' -Row $linkRows -EmptyText 'Keine direkten Links.'))
+
+        if ($effectiveByTarget.ContainsKey($c.DistinguishedName)) {
+            $effRows = [System.Collections.Generic.List[object]]::new()
+            foreach ($r in $effectiveByTarget[$c.DistinguishedName]) {
+                $effRows.Add(@($r.Precedence, (& $e $r.GpoName), (& $e $r.LinkedAt), $r.LinkOrder,
+                        $(if ($r.Enforced) { '<span class="badge">Ja</span>' } else { 'Nein' })))
+            }
+            [void]$sb.AppendLine('<h3>Effektive Reihenfolge (1 = gewinnt)</h3>')
+            [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Priorit&auml;t', 'GPO', 'Verkn&uuml;pft an', 'Link-Order', 'Durchgesetzt' -Row $effRows -EmptyText 'Keine wirksamen GPOs.'))
+        }
+        [void]$sb.AppendLine('</details>')
+    }
+
+    [void]$sb.AppendLine('<h2>&Auml;nderungen (Change Log)</h2>')
+    $changeRows = [System.Collections.Generic.List[object]]::new()
+    foreach ($c in ($ChangeLog | Sort-Object Date -Descending | Select-Object -First $MaxChangeRows)) {
+        $changeRows.Add((Format-ChangeRow -Change $c -IncludeGpo))
+    }
+    [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Datum', '&Auml;nderung', 'GPO', 'Details', 'Erfasst von' -Row $changeRows))
+
+    ConvertTo-HtmlPage -Title "GPO-Dokumentation $DomainName" -Body $sb.ToString()
+}
+
+#region Orchestration
+
+function New-GPODocumentation {
+    <#
+    .SYNOPSIS
+        Creates the complete GPO documentation of a domain.
+    .DESCRIPTION
+        Produces in <OutputPath>\<domain>\<timestamp>:
+        index.html (inventory, links and precedence per OU, change log), GPOs\<name>.html (one page per GPO
+        following the documentation template), Reports\ (native HTML/XML report per GPO), AllGPOs.html,
+        Backup\ (Backup-GPO -All), Inventory.csv, Links.csv, EffectivePolicy.csv and Settings.csv.
+        Persistent next to the run folders: GPOMetadata.csv (manually maintained purpose, impact, test and
+        approval), ChangeLog.csv (changes detected between runs) and State\ (snapshots).
+    .PARAMETER OutputPath
+        Root folder of the documentation. Defaults to .\GPODocumentation. A sub folder per target domain is
+        created below it, so change log, metadata and snapshots of different customers never mix.
+    .PARAMETER Domain
+        DNS name of the domain to document. Default: the domain of the COMPUTER the tool runs on (the
+        member server), not the domain of the logged-on account. That makes it safe to run from a customer
+        member server while logged on with an admin forest account.
+    .PARAMETER Server
+        Domain controller to query. Default: one is located for the target domain and used for all calls.
+    .PARAMETER Credential
+        Account for the target domain (UPN admin@adminforest.local or DOMAIN\user), e.g. a privileged account
+        from a separate admin forest. Without it the current account is used. The credential is applied
+        like "runas /netonly": local file access stays with the current user, all network access to
+        the target domain uses the given account.
+    .PARAMETER SkipBackup
+        Do not run Backup-GPO.
+    .PARAMETER SkipSites
+        Do not document GPO links on AD sites.
+    .EXAMPLE
+        New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Verbose
+    .EXAMPLE
+        # On a member server of customer.local, logged on as admin from the admin forest:
+        New-GPODocumentation -OutputPath D:\Docs -Credential (Get-Credential 'adm-jt@adminforest.local')
+    .EXAMPLE
+        # Document a different domain/forest than the one of the local computer:
+        New-GPODocumentation -Domain other.customer.com -Credential (Get-Credential) -OutputPath D:\Docs
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [string]$OutputPath = (Join-Path (Get-Location).Path 'GPODocumentation'),
+        [string]$Domain,
+        [string]$Server,
+        [pscredential]$Credential,
+        [switch]$SkipBackup,
+        [switch]$SkipSites
+    )
+
+    foreach ($required in 'GroupPolicy', 'ActiveDirectory') {
+        if (-not (Get-Module -ListAvailable -Name $required)) {
+            throw "Module '$required' not found. Install the RSAT tools (Group Policy Management + AD PowerShell)."
+        }
+        Import-Module $required -ErrorAction Stop
+    }
+
+    $target = Resolve-GPOTarget -Domain $Domain -Server $Server -Credential $Credential
+    $runAs = if ($Credential) { $Credential.UserName } else { '{0}\{1}' -f $env:USERDOMAIN, $env:USERNAME }
+    Write-Verbose "Documenting $($target.Domain) (forest $($target.Forest)) via $($target.Server) as $runAs"
+
+    $runInfo = [ordered]@{
+        'Dokumentierte Dom&auml;ne' = ConvertTo-HtmlText ('{0} ({1})' -f $target.Domain, $target.NetBiosName)
+        'Forest'                    = ConvertTo-HtmlText $target.Forest
+        'Domain Controller'         = ConvertTo-HtmlText $target.Server
+        'Dom&auml;ne ermittelt aus' = ConvertTo-HtmlText $target.Source
+        'Ausgef&uuml;hrt als'       = ConvertTo-HtmlText $runAs
+        'Ausgef&uuml;hrt auf'       = ConvertTo-HtmlText $env:COMPUTERNAME
+    }
+    $parameters = @{
+        DomainRoot = Join-Path $OutputPath $target.Domain
+        Domain     = $target.Domain
+        Server     = $target.Server
+        Credential = $Credential
+        SkipBackup = $SkipBackup
+        SkipSites  = $SkipSites
+        RunInfo    = $runInfo
+    }
+
+    $script:RecordedBy = $runAs
+    try {
+        Invoke-AsCredential -Credential $Credential -ArgumentList (, $parameters) -ScriptBlock {
+            param($p)
+            Invoke-GPODocumentationCore @p
+        }
+    } finally {
+        $script:RecordedBy = $null
+    }
+}
+
+function Invoke-GPODocumentationCore {
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$DomainRoot,
+        [Parameter(Mandatory)][string]$Domain,
+        [Parameter(Mandatory)][string]$Server,
+        [pscredential]$Credential,
+        [switch]$SkipBackup,
+        [switch]$SkipSites,
+        [System.Collections.Specialized.OrderedDictionary]$RunInfo
+    )
+
+    $common = @{ Domain = $Domain; Server = $Server }
+    $adCredential = @{}
+    if ($Credential) { $adCredential.Credential = $Credential }
+    $domainName = $Domain
+
+    $runPath = Join-Path $DomainRoot (Get-Date -Format 'yyyyMMdd-HHmmss')
+    $pagePath = Join-Path $runPath 'GPOs'
+    $reportPath = Join-Path $runPath 'Reports'
+    $null = New-Item -ItemType Directory -Path $pagePath, $reportPath -Force
+    $statePath = Join-Path $DomainRoot 'State'
+    $metadataPath = Join-Path $DomainRoot 'GPOMetadata.csv'
+    $changeLogPath = Join-Path $DomainRoot 'ChangeLog.csv'
+
+    Write-Verbose 'Reading GPO inventory'
+    $inventory = @(Get-GPOInventory @common)
+    if ($inventory.Count -eq 0) { throw "No GPOs found in '$domainName'." }
+    $nameById = @{}
+    foreach ($gpo in $inventory) { $nameById[$gpo.Id] = $gpo.DisplayName }
+
+    Write-Verbose 'Reading links of domain and OUs'
+    $containers = @(Get-GPOContainerInventory @common @adCredential)
+    if (-not $SkipSites) {
+        try {
+            $containers += @(Get-GPOSiteContainerInventory -GpoNameById $nameById @common @adCredential)
+        } catch {
+            Write-Warning "Site links could not be read: $($_.Exception.Message)"
+        }
+    }
+
+    Write-Verbose 'Exporting native GPO reports'
+    Get-GPOReport -All -ReportType Html -Path (Join-Path $runPath 'AllGPOs.html') @common
+    $reportInfoById = @{}
+    foreach ($info in (Export-GPOReportSet -Inventory $inventory -ReportPath $reportPath @common)) {
+        $reportInfoById[$info.GpoId] = $info
+    }
+
+    $backupById = @{}
+    if (-not $SkipBackup) {
+        Write-Verbose 'Backing up GPOs'
+        $backupParams = @{ Path = (Join-Path $runPath 'Backup'); Comment = "GPO documentation $domainName" }
+        foreach ($backup in (Backup-GPOSet @backupParams @common)) { $backupById[$backup.GpoId] = $backup }
+    }
+
+    Write-Verbose 'Detecting changes since the last run'
+    $previous = Get-LatestGPOSnapshot -StatePath $statePath
+    $current = New-GPOSnapshot -Inventory $inventory -Container $containers -ReportInfoById $reportInfoById -Domain $domainName
+    $changes = @(Compare-GPOSnapshot -Previous $previous -Current $current)
+    $changeLog = @(Add-GPOChangeLog -Path $changeLogPath -Change $changes)
+    $snapshotFile = Save-GPOSnapshot -Snapshot $current -StatePath $statePath
+
+    $null = Update-GPOMetadataFile -Path $metadataPath -Inventory $inventory
+    $metadata = Import-GPOMetadata -Path $metadataPath
+
+    $linkRows = @(ConvertTo-GPOLinkRow -Container $containers)
+    $effective = @(Get-GPOEffectiveOrder -Container $containers)
+
+    Write-Verbose 'Rendering pages'
+    $pageById = @{}
+    $findingCountById = @{}
+    foreach ($gpo in $inventory) {
+        $info = $reportInfoById[$gpo.Id]
+        $baseName = if ($info) { $info.BaseName } else { ConvertTo-SafeFileName -Name $gpo.DisplayName -Id $gpo.Id }
+        $gpoLinks = @($linkRows | Where-Object { $_.GpoId -eq $gpo.Id })
+        $reportRelative = if ($info -and $info.HtmlFile) { "../Reports/$($info.HtmlFile)" } else { $null }
+
+        $html = New-GPODocumentPage -Gpo $gpo -DomainName $domainName -LinkRow $gpoLinks -ReportInfo $info `
+            -Metadata $metadata[$gpo.Id.ToLowerInvariant()] -Backup $backupById[$gpo.Id] -ChangeLog $changeLog `
+            -ReportRelativePath $reportRelative
+        Write-Utf8File -Path (Join-Path $pagePath "$baseName.html") -Content $html
+        $pageById[$gpo.Id] = "GPOs/$baseName.html"
+        $findingCountById[$gpo.Id] = @(Get-GPOFinding -Gpo $gpo -LinkRow $gpoLinks -ReportInfo $info).Count
+    }
+
+    $indexPath = Join-Path $runPath 'index.html'
+    $backupRelative = if ($backupById.Count) { 'Backup\' } else { $null }
+    Write-Utf8File -Path $indexPath -Content (New-GPOIndexPage -DomainName $domainName -Inventory $inventory `
+            -Container $containers -EffectiveOrder $effective -ChangeLog $changeLog -PageById $pageById `
+            -FindingCountById $findingCountById -BackupRelativePath $backupRelative -RunInfo $RunInfo)
+
+    Write-CsvFile -Path (Join-Path $runPath 'Inventory.csv') -InputObject @(
+        $inventory | Select-Object Id, DisplayName, Description, Status, CreationTime, ModificationTime, Owner,
+        WmiFilterName, ComputerVersionAD, ComputerVersionSysvol, UserVersionAD, UserVersionSysvol,
+        @{ Name = 'SecurityFiltering'; Expression = { @($_.SecurityFiltering) -join ', ' } }
+    )
+    Write-CsvFile -Path (Join-Path $runPath 'Links.csv') -InputObject $linkRows
+    Write-CsvFile -Path (Join-Path $runPath 'EffectivePolicy.csv') -InputObject $effective
+    $settingRows = foreach ($gpo in $inventory) {
+        $info = $reportInfoById[$gpo.Id]
+        if ($info) {
+            foreach ($s in $info.Settings) {
+                [pscustomobject]@{
+                    GpoName = $gpo.DisplayName; Scope = $s.Scope; Category = $s.Category
+                    Extension = $s.Extension; Setting = $s.Setting; Value = $s.Value
+                }
+            }
+        }
+    }
+    Write-CsvFile -Path (Join-Path $runPath 'Settings.csv') -InputObject @($settingRows)
+
+    [pscustomobject]@{
+        Domain        = $domainName
+        RunPath       = $runPath
+        IndexPath     = $indexPath
+        GpoCount      = $inventory.Count
+        ChangeCount   = @($changes).Count
+        ChangeLogPath = $changeLogPath
+        MetadataPath  = $metadataPath
+        SnapshotPath  = $snapshotFile
+    }
+}
+
+#endregion
+
+Export-ModuleMember -Function @(
+    'New-GPODocumentation', 'Compare-GPO', 'Compare-GroupPolicySettings',
+    'Resolve-GPOTarget', 'Invoke-AsCredential',
+    'Get-AppliedGroupPolicies', 'Get-GroupPolicySettings',
+    'Get-GPOSettingRow', 'Compare-GPOSettingRow', 'New-GPOComparePage',
+    'Get-GPOInventory', 'Get-GPOContainerInventory', 'Get-GPOSiteContainerInventory', 'ConvertFrom-GPLink',
+    'ConvertFrom-GPOReportXml', 'Export-GPOReportSet', 'Backup-GPOSet',
+    'ConvertTo-GPOLinkRow', 'Get-GPOEffectiveOrder', 'Get-GPOFinding',
+    'New-GPOSnapshot', 'Compare-GPOSnapshot', 'Save-GPOSnapshot', 'Get-LatestGPOSnapshot',
+    'Import-GPOMetadata', 'Update-GPOMetadataFile', 'Add-GPOChangeLog', 'Get-GPOChangeLog',
+    'New-GPODocumentPage', 'New-GPOIndexPage', 'ConvertTo-SafeFileName', 'Write-Utf8File'
+)

@@ -1,0 +1,131 @@
+# GPODocumentation
+
+PowerShell module that creates **revision-proof documentation of Active Directory Group Policy** (inventory,
+links and Link Order per OU, effective precedence, settings, change log, backup/rollback) and **compares GPOs**
+or the applied GPOs of servers. It can document another forest/domain from an admin forest account.
+
+## Requirements
+
+- PowerShell 5.1 or 7
+- RSAT: Group Policy Management (`GroupPolicy` module) and Active Directory PowerShell (`ActiveDirectory` module)
+- Read access to all GPOs (Backup needs read permission on the GPOs as well)
+
+## Quick start
+
+```powershell
+Import-Module .\GPODocumentation.psd1
+
+# Full documentation (index, one page per GPO, native reports, backup, CSV, change log)
+New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Verbose
+
+# Compare two GPOs (HTML + CSV report)
+Compare-GPO -ReferenceName 'Baseline Win11' -DifferenceName 'Baseline Win11 (Test)' -OutputPath D:\GPO-Vergleich
+
+# Compare the applied GPO settings of two servers
+Compare-GroupPolicySettings -ServerName1 SRV01 -ServerName2 SRV02 -DomainName corp.local `
+    -OutputFilePath D:\GPO-Vergleich\Server.csv
+```
+
+## Output of `New-GPODocumentation`
+
+| Path | Content |
+| --- | --- |
+| `<OutputPath>\<domain>\<run>\index.html` | Scope of the run (forest, domain, DC, account), inventory, links and Link Order per domain/OU/site, effective precedence, change log |
+| `<run>\GPOs\<name>.html` | One page per GPO following the documentation template |
+| `<run>\Reports\` | Native `Get-GPOReport` HTML and XML per GPO |
+| `<run>\AllGPOs.html` | Native report of all GPOs |
+| `<run>\Backup\` | `Backup-GPO -All` (restore commands are printed on each GPO page) |
+| `<run>\*.csv` | `Inventory`, `Links`, `EffectivePolicy`, `Settings` |
+| `<OutputPath>\<domain>\GPOMetadata.csv` | Manually maintained: owner, purpose, affected users/computers, side effects, test, approval |
+| `<OutputPath>\<domain>\ChangeLog.csv` | Changes detected between runs (settings, links, status, WMI filter, inheritance) |
+| `<OutputPath>\<domain>\State\` | Snapshots used for change detection |
+
+A GPO page contains: general information, scope (OUs, domain, security filtering, WMI filter, enforced,
+block inheritance), configuration by category (Windows settings, security settings, administrative
+templates, software installation, scripts, folder redirection), purpose, impact, test and approval, change
+log, and rollback.
+
+## Admin forest / other domain (cross-forest)
+
+Typical setup: the customer has a separate **admin forest**. You log on to a member server of the customer
+domain with a privileged admin forest account that has rights in the customer forest.
+
+**Which domain is documented?**
+
+| Call | Documented domain |
+| --- | --- |
+| no `-Domain`, no `-Server` | the domain of **this computer** (the member server), never the domain of the logged-on account |
+| `-Domain customer.local` | that domain |
+| `-Server dc01.customer.local` only | the domain of that domain controller |
+
+**Which account is used?**
+
+| Call | Account for all access to the target domain |
+| --- | --- |
+| no `-Credential` | the current account |
+| `-Credential (Get-Credential)` | the given account (UPN `adm@adminforest.local` or `ADMINFOREST\adm`) |
+
+```powershell
+# Run on a member server of customer.local, logged on as admin forest account
+Import-Module .\GPODocumentation.psd1
+$cred = Get-Credential 'adm-jt@adminforest.local'
+
+# Documents customer.local (domain of the member server) as the dedicated admin account
+New-GPODocumentation -OutputPath D:\Docs -Credential $cred -Verbose
+
+# Explicitly document another domain/forest
+New-GPODocumentation -Domain other.customer.com -Credential $cred -OutputPath D:\Docs
+
+# Compare / server comparison with the same options
+Compare-GPO -ReferenceName 'A' -DifferenceName 'B' -Credential $cred
+Compare-GroupPolicySettings -ServerName1 SRV01 -ServerName2 SRV02 -Credential $cred
+```
+
+How it works:
+
+- The `GroupPolicy` cmdlets have no `-Credential` parameter. The module therefore logs on with
+  `LOGON32_LOGON_NEW_CREDENTIALS` and impersonates it on the current thread, the same mechanism as
+  `runas /netonly`. Local file access (output folder) stays with the current user, every network access to the
+  target domain (LDAP, ADWS, RPC, SYSVOL) uses the given account. `Invoke-AsCredential` is exported if you
+  want to use it for your own GroupPolicy calls.
+- Before anything is read, `Resolve-GPOTarget` locates a domain controller, queries the domain with the
+  credential and fails with a clear message when the account is wrong or the domain is unreachable (the
+  netonly logon itself never validates a password).
+- One domain controller is used for the whole run, so inventory, links and reports are consistent.
+- Output goes to `<OutputPath>\<domain>\...`. Change log, metadata and snapshots are per domain, so several
+  customers can share one output root without mixing.
+- The index page lists forest, domain, domain controller, executing account and computer, and the change log
+  records the executing account (`RecordedBy`).
+
+Prerequisites:
+
+- Name resolution (DNS) for the target domain and network access to a domain controller (ADWS 9389, LDAP,
+  RPC, SMB to SYSVOL).
+- The account needs read access to the GPOs and containers (Domain Admin or delegated "read GPO"); for
+  `Compare-GroupPolicySettings` also WMI/RPC access to the servers.
+- With a trust, Kerberos is used when the admin forest's KDC is reachable, otherwise NTLM.
+- Windows only (RSAT). The module cannot authenticate as a different account for a *local* file path;
+  use a share the current user can write to as `-OutputPath`.
+
+## Notes
+
+- Fields that AD cannot know (owner, purpose, test, approval) come from `GPOMetadata.csv`. Rows are created
+  automatically for new GPOs and are never overwritten.
+- The change log records *what* changed since the last run. AD does not store *who* changed a GPO, so
+  `RecordedBy` is the account that generated the documentation.
+- "Created by" is the GPO owner.
+- Effective precedence considers Enforced and Block Inheritance. Security filtering, WMI filters and site
+  links are not part of that calculation.
+- Setting values are flattened generically (`path=value`), so every extension type is covered. Use the native
+  report for the formatted view.
+
+## Tests
+
+```powershell
+Invoke-Pester -Path .\GPODocumentation.Tests.ps1
+```
+
+## License
+
+[MIT](LICENSE). Provided as is, without warranty. Test in a lab first; the module only reads from AD and
+GPOs (`Backup-GPO` writes to the output folder), but it runs with the privileges of the account you give it.
