@@ -327,6 +327,103 @@ Describe 'HTML rendering' {
     }
 }
 
+Describe 'Get-GPOFinding (empty GPOs)' {
+    BeforeAll {
+        $script:Gpo = [pscustomobject]@{
+            Id = 'g1'; DisplayName = 'X'; Status = 'AllSettingsEnabled'
+            ComputerVersionAD = 1; ComputerVersionSysvol = 1; UserVersionAD = 1; UserVersionSysvol = 1
+            SecurityFiltering = @('Authenticated Users')
+        }
+        $script:Active = @([pscustomobject]@{ Enabled = $true })
+        $script:Disabled = @([pscustomobject]@{ Enabled = $false })
+        $script:EmptyInfo = [pscustomobject]@{ IsEmpty = $true; Settings = @(); Error = $null }
+        $script:FilledInfo = [pscustomobject]@{ IsEmpty = $false; Settings = @([pscustomobject]@{ Scope = 'Computer' }); Error = $null }
+    }
+
+    It 'flags a linked empty GPO as EmptyLinked' {
+        @(Get-GPOFinding -Gpo $script:Gpo -LinkRow $script:Active -ReportInfo $script:EmptyInfo).Code |
+            Should -Contain 'EmptyLinked'
+    }
+
+    It 'flags an unlinked or only disabled-linked empty GPO as Empty, not EmptyLinked' {
+        $codes = @(Get-GPOFinding -Gpo $script:Gpo -LinkRow $script:Disabled -ReportInfo $script:EmptyInfo).Code
+        $codes | Should -Contain 'Empty'
+        $codes | Should -Not -Contain 'EmptyLinked'
+        @(Get-GPOFinding -Gpo $script:Gpo -LinkRow @() -ReportInfo $script:EmptyInfo).Code | Should -Contain 'Empty'
+    }
+
+    It 'treats an extension without any parsed setting as empty' {
+        $info = [pscustomobject]@{ IsEmpty = $false; Settings = @(); Error = $null }
+        @(Get-GPOFinding -Gpo $script:Gpo -LinkRow $script:Active -ReportInfo $info).Code | Should -Contain 'EmptyLinked'
+    }
+
+    It 'reports nothing for a filled GPO and never calls an unreadable report empty' {
+        @(Get-GPOFinding -Gpo $script:Gpo -LinkRow $script:Active -ReportInfo $script:FilledInfo).Count | Should -Be 0
+        $failed = [pscustomobject]@{ IsEmpty = $null; Settings = @(); Error = 'boom' }
+        $codes = @(Get-GPOFinding -Gpo $script:Gpo -LinkRow $script:Active -ReportInfo $failed).Code
+        $codes | Should -Contain 'ReportFailed'
+        $codes | Should -Not -Contain 'EmptyLinked'
+    }
+}
+
+Describe 'Get-EmptyGPO' {
+    BeforeAll {
+        # The GroupPolicy module is not installed on build machines, so a global stub makes the command mockable.
+        function global:Get-GPOReport { param($Guid, $ReportType, $Domain, $Server, $ErrorAction) }
+        Mock -ModuleName GPODocumentation Get-GPOInventory {
+            foreach ($row in @(@('e1', 'Empty linked'), @('e2', 'Empty unlinked'), @('f1', 'Filled linked'), @('b1', 'Broken linked'))) {
+                [pscustomobject]@{ Id = $row[0]; DisplayName = $row[1]; Status = 'AllSettingsEnabled'; ModificationTime = Get-Date }
+            }
+        }
+        Mock -ModuleName GPODocumentation Get-GPOContainerInventory {
+            [pscustomobject]@{
+                Scope = 'OU'; Name = 'Clients'; DistinguishedName = 'OU=Clients,DC=f,DC=local'
+                ParentDistinguishedName = 'DC=f,DC=local'; BlockInheritance = $false; ReadError = $null
+                Links = @(
+                    [pscustomobject]@{ Order = 1; GpoId = 'e1'; GpoName = 'Empty linked'; Enabled = $true; Enforced = $false }
+                    [pscustomobject]@{ Order = 2; GpoId = 'f1'; GpoName = 'Filled linked'; Enabled = $true; Enforced = $false }
+                    [pscustomobject]@{ Order = 3; GpoId = 'b1'; GpoName = 'Broken linked'; Enabled = $true; Enforced = $false }
+                )
+            }
+        }
+        Mock -ModuleName GPODocumentation Get-GPOSiteContainerInventory { }
+        Mock -ModuleName GPODocumentation Get-GPOReport {
+            $ns = 'xmlns="http://www.microsoft.com/GroupPolicy/Settings"'
+            switch ($Guid) {
+                'b1' { throw 'access denied' }
+                'f1' {
+                    "<GPO $ns><Computer><Enabled>true</Enabled><ExtensionData><Extension xmlns:q1=""http://www.microsoft.com/GroupPolicy/Settings/Registry""><q1:Policy><q1:Name>P</q1:Name><q1:State>Enabled</q1:State></q1:Policy></Extension><Name>Registry</Name></ExtensionData></Computer><User><Enabled>true</Enabled></User></GPO>"
+                }
+                default { "<GPO $ns><Computer><Enabled>true</Enabled></Computer><User><Enabled>true</Enabled></User></GPO>" }
+            }
+        }
+    }
+
+    It 'returns empty and unreadable GPOs, but not GPOs with settings' {
+        $result = @(InModuleScope GPODocumentation { Invoke-EmptyGPOCore -Domain 'f.local' -Server 'dc1' -WarningAction SilentlyContinue })
+        $result.GpoName | Should -Contain 'Empty linked'
+        $result.GpoName | Should -Contain 'Empty unlinked'
+        $result.GpoName | Should -Contain 'Broken linked'
+        $result.GpoName | Should -Not -Contain 'Filled linked'
+        ($result | Where-Object GpoName -eq 'Empty linked').ActivelyLinked | Should -BeTrue
+        ($result | Where-Object GpoName -eq 'Empty linked').LinkedTo | Should -Be 'OU=Clients,DC=f,DC=local'
+        ($result | Where-Object GpoName -eq 'Empty unlinked').ActivelyLinked | Should -BeFalse
+    }
+
+    It 'never reports an unreadable GPO as empty' {
+        $result = @(InModuleScope GPODocumentation { Invoke-EmptyGPOCore -Domain 'f.local' -Server 'dc1' -WarningAction SilentlyContinue })
+        $broken = $result | Where-Object GpoName -eq 'Broken linked'
+        $broken.IsEmpty | Should -BeNullOrEmpty
+        $broken.ReadError | Should -Match 'access denied'
+    }
+
+    It 'returns only actively linked GPOs with -LinkedOnly' {
+        $result = @(InModuleScope GPODocumentation { Invoke-EmptyGPOCore -Domain 'f.local' -Server 'dc1' -LinkedOnly -WarningAction SilentlyContinue })
+        $result.GpoName | Should -Contain 'Empty linked'
+        $result.GpoName | Should -Not -Contain 'Empty unlinked'
+    }
+}
+
 Describe 'Compare-GPODocumentation' {
     BeforeAll {
         function Write-TestRun {

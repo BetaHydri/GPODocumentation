@@ -43,7 +43,7 @@ Compare-GroupPolicySettings -ServerName1 SRV01 -ServerName2 SRV02 -DomainName co
 | `<Lauf>\Reports\` | Nativer `Get-GPOReport` als HTML und XML je GPO |
 | `<Lauf>\AllGPOs.html` | Nativer Report aller GPOs |
 | `<Lauf>\Backup\` | `Backup-GPO -All` (Wiederherstellungsbefehle stehen auf jeder GPO-Seite) |
-| `<Lauf>\*.csv` | `Inventory`, `Links`, `Containers`, `EffectivePolicy`, `Settings` |
+| `<Lauf>\*.csv` | `Inventory`, `Links`, `Containers`, `EffectivePolicy`, `Settings`, `Findings` |
 | `<OutputPath>\<Domäne>\GPOMetadata.csv` | Manuell gepflegt: Verantwortlicher, Zweck, betroffene Benutzer/Computer, Nebenwirkungen, Test, Freigabe |
 | `<OutputPath>\<Domäne>\ChangeLog.csv` | Zwischen Läufen erkannte Änderungen (Einstellungen, Links, Status, WMI-Filter, Vererbung) |
 | `<OutputPath>\<Domäne>\State\` | Snapshots für die Änderungserkennung |
@@ -81,6 +81,27 @@ Das Ergebnis (Objekte, mit `-OutputPath` zusätzlich `GPORunCompare_<alt>_vs_<ne
 Läufe der Version 1.0.0 (ohne `GpoId` in `Settings.csv` und ohne `Containers.csv`) lassen sich ebenfalls
 vergleichen. Dann werden Einstellungen über den GPO-Namen zugeordnet, und Container-Änderungen beschränken sich auf
 Block Inheritance von OUs mit Links.
+
+## GPOs ohne Einstellungen finden
+
+`Get-EmptyGPO` findet GPOs, die keine einzige konfigurierte Einstellung enthalten. Eine **verknüpfte** leere GPO
+hat keine Wirkung, belegt aber die Link-Reihenfolge und wird von jedem Client verarbeitet, ist also ein
+Aufräumkandidat.
+
+```powershell
+Get-EmptyGPO -LinkedOnly | Format-Table GpoName, LinkedTo
+Get-EmptyGPO -Domain customer.local -Credential $cred | Export-Csv EmptyGpos.csv -NoTypeInformation
+```
+
+- Eine GPO ist leer, wenn weder die Computer- noch die Benutzerkonfiguration eine konfigurierte Einstellung enthält.
+  Eine GPO, deren Bereiche nur *deaktiviert* sind, aber noch Einstellungen enthalten, ist nicht leer (sie wird als
+  `AllSettingsDisabled` gemeldet).
+- Verknüpfungen auf Domäne, OUs und Sites werden berücksichtigt; deaktivierte Links sind mit `(disabled)`
+  markiert und zählen nicht als aktiv (`-LinkedOnly` verlangt mindestens einen aktiven Link).
+- Eine GPO, deren Report nicht gelesen werden kann, wird mit `IsEmpty = $null` und `ReadError` zurückgegeben, nie
+  als leer oder in Ordnung.
+- `New-GPODocumentation` meldet dasselbe: Hinweis `EmptyLinked` (verknüpft und leer) oder `Empty` (nicht aktiv
+  verknüpft) auf der GPO-Seite, in der neuen Tabelle **Hinweise** der `index.html` und in `Findings.csv`.
 
 ## Admin-Forest / andere Domäne (Cross-Forest)
 

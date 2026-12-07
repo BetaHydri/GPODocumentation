@@ -231,8 +231,22 @@ function Write-CsvFile {
     )
 
     # Semicolon + UTF-8 BOM so German Excel opens the file correctly.
-    $lines = @($InputObject | ConvertTo-Csv -Delimiter ';' -NoTypeInformation)
+    $lines = @(ConvertTo-CsvLine -InputObject $InputObject)
     [System.IO.File]::WriteAllLines($Path, $lines, [System.Text.UTF8Encoding]::new($true))
+}
+
+function ConvertTo-CsvLine {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [AllowEmptyCollection()]
+        [object[]]$InputObject = @()
+    )
+
+    # Windows PowerShell 5.1 needs -NoTypeInformation; PowerShell 7 treats it as obsolete.
+    $parameters = @{ Delimiter = ';' }
+    if ($PSVersionTable.PSVersion.Major -lt 6) { $parameters.NoTypeInformation = $true }
+    @($InputObject | ConvertTo-Csv @parameters)
 }
 
 #endregion
@@ -1394,6 +1408,10 @@ function Get-GPOFinding {
     <#
     .SYNOPSIS
         Returns hygiene findings (HTML text) for one GPO.
+    .DESCRIPTION
+        Codes: Unlinked, AllLinksDisabled, AllSettingsDisabled, EmptyLinked (linked and active, but without any
+        configured setting, so the link has no effect), Empty (no settings, not actively linked), ReportFailed
+        (content unknown, never treated as "empty"), VersionMismatch, NoApplyPermission.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -1413,16 +1431,28 @@ function Get-GPOFinding {
         [pscustomobject]@{ Code = $Code; Text = $Text }
     }
 
+    $activeLink = @($LinkRow | Where-Object { $_.Enabled }).Count -gt 0
     if ($LinkRow.Count -eq 0) {
         & $finding 'Unlinked' 'Die GPO ist mit keinem Container verkn&uuml;pft.'
-    } elseif (@($LinkRow | Where-Object { $_.Enabled }).Count -eq 0) {
+    } elseif (-not $activeLink) {
         & $finding 'AllLinksDisabled' 'Alle Verkn&uuml;pfungen der GPO sind deaktiviert.'
     }
     if ($Gpo.Status -eq 'AllSettingsDisabled') {
         & $finding 'AllSettingsDisabled' 'Die GPO ist vollst&auml;ndig deaktiviert.'
     }
-    if ($ReportInfo -and $ReportInfo.IsEmpty) {
-        & $finding 'Empty' 'Die GPO enth&auml;lt keine konfigurierten Einstellungen.'
+    if ($ReportInfo) {
+        $reportFailed = $ReportInfo.PSObject.Properties['Error'] -and $ReportInfo.Error
+        if ($reportFailed) {
+            & $finding 'ReportFailed' 'Der GPO-Report konnte nicht gelesen werden, der Inhalt ist unbekannt.'
+        } else {
+            $noSettings = [bool]$ReportInfo.IsEmpty -or
+            ($ReportInfo.PSObject.Properties['Settings'] -and @($ReportInfo.Settings).Count -eq 0)
+            if ($noSettings -and $activeLink) {
+                & $finding 'EmptyLinked' 'Die GPO ist verkn&uuml;pft, enth&auml;lt aber keine konfigurierten Einstellungen (wirkungslos).'
+            } elseif ($noSettings) {
+                & $finding 'Empty' 'Die GPO enth&auml;lt keine konfigurierten Einstellungen.'
+            }
+        }
     }
     if (($Gpo.ComputerVersionAD -ne $Gpo.ComputerVersionSysvol) -or ($Gpo.UserVersionAD -ne $Gpo.UserVersionSysvol)) {
         & $finding 'VersionMismatch' 'AD- und SYSVOL-Version weichen ab (Replikationsproblem m&ouml;glich).'
@@ -1659,9 +1689,8 @@ function Update-GPOMetadataFile {
     }
 
     if ($PSCmdlet.ShouldProcess($Path, 'Write GPO metadata')) {
-        $lines = @($existing.Values | Sort-Object GpoName |
-                Select-Object -Property $script:MetadataColumns |
-                ConvertTo-Csv -Delimiter ';' -NoTypeInformation)
+        $lines = @(ConvertTo-CsvLine -InputObject @($existing.Values | Sort-Object GpoName |
+                    Select-Object -Property $script:MetadataColumns))
         [System.IO.File]::WriteAllLines($Path, $lines, [System.Text.UTF8Encoding]::new($true))
     }
     [pscustomobject]@{ Path = $Path; RowsAdded = $added; RowsTotal = $existing.Count }
@@ -1686,8 +1715,7 @@ function Add-GPOChangeLog {
     if ($Change.Count -gt 0) {
         $log += $Change
         if ($PSCmdlet.ShouldProcess($Path, 'Append change log')) {
-            $lines = @($log | Select-Object Date, Type, GpoId, GpoName, Target, Detail, RecordedBy |
-                    ConvertTo-Csv -Delimiter ';' -NoTypeInformation)
+            $lines = @(ConvertTo-CsvLine -InputObject @($log | Select-Object Date, Type, GpoId, GpoName, Target, Detail, RecordedBy))
             [System.IO.File]::WriteAllLines($Path, $lines, [System.Text.UTF8Encoding]::new($true))
         }
     }
@@ -1993,6 +2021,9 @@ function New-GPOIndexPage {
         [Parameter(Mandatory)]
         [hashtable]$FindingCountById,
 
+        [AllowEmptyCollection()]
+        [object[]]$Finding = @(),
+
         [string]$BackupRelativePath,
         [System.Collections.Specialized.OrderedDictionary]$RunInfo,
         [int]$MaxChangeRows = 200
@@ -2039,6 +2070,20 @@ function New-GPOIndexPage {
             ))
     }
     [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'GPO', 'Status', 'Links', 'WMI-Filter', 'Owner', 'Ge&auml;ndert', 'Hinweise' -Row $rows))
+
+    if ($Finding.Count) {
+        [void]$sb.AppendLine('<h2>Hinweise</h2>')
+        $findingRows = [System.Collections.Generic.List[object]]::new()
+        $codeOrder = @{ EmptyLinked = 0; ReportFailed = 1; AllSettingsDisabled = 2; NoApplyPermission = 3; VersionMismatch = 4 }
+        $sortedFindings = $Finding | Sort-Object { if ($codeOrder.ContainsKey($_.Code)) { $codeOrder[$_.Code] } else { 9 } }, GpoName
+        foreach ($f in $sortedFindings) {
+            $name = & $e $f.GpoName
+            if ($PageById.ContainsKey($f.GpoId)) { $name = "<a href=""$(& $e $PageById[$f.GpoId])"">$name</a>" }
+            $badge = if ($f.Code -in 'EmptyLinked', 'ReportFailed') { 'badge warn' } else { 'badge' }
+            $findingRows.Add(@($name, "<span class=""$badge"">$(& $e $f.Code)</span>", $f.Text))
+        }
+        [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'GPO', 'Code', 'Hinweis' -Row $findingRows))
+    }
 
     [void]$sb.AppendLine('<h2>Verkn&uuml;pfungen und Reihenfolge je Container</h2>')
     [void]$sb.AppendLine('<p class="muted">Link-Order 1 = h&ouml;chste Priorit&auml;t innerhalb des Containers. ' +
@@ -2531,6 +2576,125 @@ function Compare-GPODocumentation {
 
 #region Orchestration
 
+function Get-EmptyGPO {
+    <#
+    .SYNOPSIS
+        Finds GPOs that contain no configured settings, optionally only those that are linked.
+    .DESCRIPTION
+        A GPO counts as empty when neither the computer nor the user configuration contains a configured
+        setting. Linked empty GPOs have no effect, but still slow down policy processing and clutter the
+        link order, so they are candidates for clean-up. A GPO whose report cannot be read is returned with
+        IsEmpty = $null and ReadError set, it is never reported as empty or as fine.
+        Links on the domain, OUs and sites are considered. GPOs whose sections are merely DISABLED but
+        still hold settings are not empty (see the AllSettingsDisabled finding of New-GPODocumentation).
+    .PARAMETER LinkedOnly
+        Return only GPOs with at least one enabled link.
+    .PARAMETER Domain
+        DNS name of the domain. Default: the domain of the local computer.
+    .PARAMETER Server
+        Domain controller to use. Default: located automatically.
+    .PARAMETER Credential
+        Account for the target domain (UPN or DOMAIN\user), e.g. from an admin forest.
+    .EXAMPLE
+        Get-EmptyGPO -LinkedOnly | Format-Table GpoName, LinkedTo
+    .EXAMPLE
+        Get-EmptyGPO -Domain customer.local -Credential (Get-Credential) | Export-Csv EmptyGpos.csv -NoTypeInformation
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [switch]$LinkedOnly,
+        [string]$Domain,
+        [string]$Server,
+        [pscredential]$Credential
+    )
+
+    foreach ($required in 'GroupPolicy', 'ActiveDirectory') {
+        if (-not (Get-Module -ListAvailable -Name $required)) {
+            throw "Module '$required' not found. Install the RSAT tools (Group Policy Management + AD PowerShell)."
+        }
+        Import-Module $required -ErrorAction Stop
+    }
+    $target = Resolve-GPOTarget -Domain $Domain -Server $Server -Credential $Credential
+    Write-Verbose "Target domain $($target.Domain) via $($target.Server)"
+    $parameters = @{ Domain = $target.Domain; Server = $target.Server; Credential = $Credential; LinkedOnly = $LinkedOnly }
+    Invoke-AsCredential -Credential $Credential -ArgumentList (, $parameters) -ScriptBlock {
+        param($p)
+        Invoke-EmptyGPOCore @p
+    }
+}
+
+function Invoke-EmptyGPOCore {
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$Domain,
+        [Parameter(Mandatory)][string]$Server,
+        [pscredential]$Credential,
+        [switch]$LinkedOnly
+    )
+
+    $common = @{ Domain = $Domain; Server = $Server }
+    $adCredential = @{}
+    if ($Credential) { $adCredential.Credential = $Credential }
+
+    $inventory = @(Get-GPOInventory @common)
+    $nameById = @{}
+    foreach ($gpo in $inventory) { $nameById[$gpo.Id] = $gpo.DisplayName }
+    $containers = @(Get-GPOContainerInventory @common @adCredential)
+    try {
+        $containers += @(Get-GPOSiteContainerInventory -GpoNameById $nameById @common @adCredential)
+    } catch {
+        Write-Warning "Site links could not be read, GPOs linked only to a site may be reported as unlinked: $($_.Exception.Message)"
+    }
+
+    $linksById = @{}
+    foreach ($row in (ConvertTo-GPOLinkRow -Container $containers)) {
+        if (-not $linksById.ContainsKey($row.GpoId)) { $linksById[$row.GpoId] = [System.Collections.Generic.List[object]]::new() }
+        $linksById[$row.GpoId].Add($row)
+    }
+
+    $index = 0
+    foreach ($gpo in ($inventory | Sort-Object DisplayName)) {
+        $index++
+        Write-Progress -Activity 'Checking GPO content' -Status $gpo.DisplayName `
+            -PercentComplete (100 * $index / $inventory.Count)
+        $links = @(if ($linksById.ContainsKey($gpo.Id)) { $linksById[$gpo.Id] })
+        $active = @($links | Where-Object { $_.Enabled })
+        if ($LinkedOnly -and $active.Count -eq 0) { continue }
+
+        $isEmpty = $null
+        $readError = $null
+        $parsed = $null
+        try {
+            $xml = Get-GPOReport -Guid $gpo.Id -ReportType Xml @common -ErrorAction Stop
+            $parsed = ConvertFrom-GPOReportXml -XmlText $xml
+            $isEmpty = $parsed.IsEmpty -or (@(Get-GPOSettingRow -XmlText $xml).Count -eq 0)
+        } catch {
+            $readError = $_.Exception.Message
+            Write-Warning "Report of '$($gpo.DisplayName)' could not be read: $readError"
+        }
+        if ($isEmpty -eq $false) { continue }
+
+        [pscustomobject]@{
+            GpoName         = $gpo.DisplayName
+            GpoId           = $gpo.Id
+            Status          = $gpo.Status
+            IsEmpty         = $isEmpty
+            ActivelyLinked  = $active.Count -gt 0
+            LinkCount       = $links.Count
+            LinkedTo        = (@($links | ForEach-Object { if ($_.Enabled) { $_.Target } else { '{0} (disabled)' -f $_.Target } }) -join '; ')
+            ComputerEnabled = if ($parsed) { $parsed.ComputerEnabled } else { $null }
+            UserEnabled     = if ($parsed) { $parsed.UserEnabled } else { $null }
+            Modified        = $gpo.ModificationTime
+            ReadError       = $readError
+        }
+    }
+    Write-Progress -Activity 'Checking GPO content' -Completed
+}
+
 function New-GPODocumentation {
     <#
     .SYNOPSIS
@@ -2694,6 +2858,7 @@ function Invoke-GPODocumentationCore {
     Write-Verbose 'Rendering pages'
     $pageById = @{}
     $findingCountById = @{}
+    $allFindings = [System.Collections.Generic.List[object]]::new()
     foreach ($gpo in $inventory) {
         $info = $reportInfoById[$gpo.Id]
         $baseName = if ($info) { $info.BaseName } else { ConvertTo-SafeFileName -Name $gpo.DisplayName -Id $gpo.Id }
@@ -2705,14 +2870,22 @@ function Invoke-GPODocumentationCore {
             -ReportRelativePath $reportRelative
         Write-Utf8File -Path (Join-Path $pagePath "$baseName.html") -Content $html
         $pageById[$gpo.Id] = "GPOs/$baseName.html"
-        $findingCountById[$gpo.Id] = @(Get-GPOFinding -Gpo $gpo -LinkRow $gpoLinks -ReportInfo $info).Count
+        $gpoFindings = @(Get-GPOFinding -Gpo $gpo -LinkRow $gpoLinks -ReportInfo $info)
+        $findingCountById[$gpo.Id] = $gpoFindings.Count
+        foreach ($f in $gpoFindings) {
+            $allFindings.Add([pscustomobject]@{ GpoId = $gpo.Id; GpoName = $gpo.DisplayName; Code = $f.Code; Text = $f.Text })
+        }
     }
 
     $indexPath = Join-Path $runPath 'index.html'
     $backupRelative = if ($backupById.Count) { 'Backup\' } else { $null }
     Write-Utf8File -Path $indexPath -Content (New-GPOIndexPage -DomainName $domainName -Inventory $inventory `
             -Container $containers -EffectiveOrder $effective -ChangeLog $changeLog -PageById $pageById `
-            -FindingCountById $findingCountById -BackupRelativePath $backupRelative -RunInfo $RunInfo)
+            -FindingCountById $findingCountById -Finding $allFindings.ToArray() -BackupRelativePath $backupRelative -RunInfo $RunInfo)
+    Write-CsvFile -Path (Join-Path $runPath 'Findings.csv') -InputObject @(
+        $allFindings | Select-Object GpoId, GpoName, Code,
+        @{ Name = 'Finding'; Expression = { [System.Net.WebUtility]::HtmlDecode($_.Text) } }
+    )
 
     Write-CsvFile -Path (Join-Path $runPath 'Inventory.csv') -InputObject @(
         $inventory | Select-Object Id, DisplayName, Description, Status, CreationTime, ModificationTime, Owner,
@@ -2754,7 +2927,7 @@ function Invoke-GPODocumentationCore {
 #endregion
 
 Export-ModuleMember -Function @(
-    'New-GPODocumentation', 'Compare-GPODocumentation', 'Compare-GPO', 'Compare-GroupPolicySettings',
+    'New-GPODocumentation', 'Get-EmptyGPO', 'Compare-GPODocumentation', 'Compare-GPO', 'Compare-GroupPolicySettings',
     'Import-GPORun', 'Compare-GPORunData', 'New-GPORunComparePage',
     'Resolve-GPOTarget', 'Invoke-AsCredential',
     'Get-AppliedGroupPolicies', 'Get-GroupPolicySettings',

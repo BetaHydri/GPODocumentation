@@ -42,7 +42,7 @@ Compare-GroupPolicySettings -ServerName1 SRV01 -ServerName2 SRV02 -DomainName co
 | `<run>\Reports\` | Native `Get-GPOReport` HTML and XML per GPO |
 | `<run>\AllGPOs.html` | Native report of all GPOs |
 | `<run>\Backup\` | `Backup-GPO -All` (restore commands are printed on each GPO page) |
-| `<run>\*.csv` | `Inventory`, `Links`, `Containers`, `EffectivePolicy`, `Settings` |
+| `<run>\*.csv` | `Inventory`, `Links`, `Containers`, `EffectivePolicy`, `Settings`, `Findings` |
 | `<OutputPath>\<domain>\GPOMetadata.csv` | Manually maintained: owner, purpose, affected users/computers, side effects, test, approval |
 | `<OutputPath>\<domain>\ChangeLog.csv` | Changes detected between runs (settings, links, status, WMI filter, inheritance) |
 | `<OutputPath>\<domain>\State\` | Snapshots used for change detection |
@@ -80,6 +80,24 @@ The result (objects, plus `GPORunCompare_<old>_vs_<new>.html` and `.csv` with `-
 Runs created by version 1.0.0 (without `GpoId` in `Settings.csv` and without `Containers.csv`) can be compared as
 well. In that case settings are matched via the GPO name, and container changes are limited to Block Inheritance
 of OUs that have links.
+
+## Find GPOs without settings
+
+`Get-EmptyGPO` finds GPOs that do not contain a single configured setting. A **linked** empty GPO has no effect,
+but still clutters the link order and is processed by every client, so it is a clean-up candidate.
+
+```powershell
+Get-EmptyGPO -LinkedOnly | Format-Table GpoName, LinkedTo
+Get-EmptyGPO -Domain customer.local -Credential $cred | Export-Csv EmptyGpos.csv -NoTypeInformation
+```
+
+- A GPO is empty when neither the computer nor the user configuration holds a configured setting. A GPO whose
+  sections are only *disabled* but still hold settings is not empty (it is reported as `AllSettingsDisabled`).
+- Links on the domain, OUs and sites are considered; disabled links are marked `(disabled)` and do not count as
+  active (`-LinkedOnly` needs at least one enabled link).
+- A GPO whose report cannot be read is returned with `IsEmpty = $null` and `ReadError`, never as empty or fine.
+- `New-GPODocumentation` reports the same: finding `EmptyLinked` (linked and empty) or `Empty` (not actively
+  linked) on the GPO page, in the new **Hinweise** table of `index.html` and in `Findings.csv`.
 
 ## Admin forest / other domain (cross-forest)
 
