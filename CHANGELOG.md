@@ -5,6 +5,16 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.1] - 2026-12-07
+
+### Fixed
+
+- A GPO that a read-only account cannot read (no read permission on the GPO) no longer produces a false `GpoRemoved`
+  change: when the GPO is missing from the inventory but a link to it still exists, the change log says `GpoNotVisible`
+  ("deleted, or no read permission"). The `DanglingLink` finding now names the GPO id and says that the GPO may only be
+  unreadable for the account of the run (lab test with a Domain Users account: documentation, backup, SYSVOL and
+  registry values work; one GPO without read permission for it was reported as dangling link).
+
 ## [1.10.0] - 2026-12-07
 
 ### Added

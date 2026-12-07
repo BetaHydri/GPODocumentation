@@ -32,6 +32,7 @@ $script:ChangeTypeLabel = @{
     Initial          = 'Dokumentation erstellt'
     GpoAdded         = 'GPO hinzugef&uuml;gt'
     GpoRemoved       = 'GPO entfernt'
+    GpoNotVisible    = 'GPO nicht mehr sichtbar'
     GpoRenamed       = 'GPO umbenannt'
     SettingsChanged  = 'Einstellungen ge&auml;ndert'
     StatusChanged    = 'Status ge&auml;ndert'
@@ -2052,7 +2053,15 @@ function Compare-GPOSnapshot {
     }
     foreach ($g in $Previous.Gpos) {
         if (-not $newGpo[$g.Id]) {
-            New-GPOChange -Type GpoRemoved -GpoId $g.Id -GpoName $g.DisplayName -Date $Date
+            # A GPO that is gone from the inventory but still linked is usually not readable for the account of this
+            # run (for example a read-only account, or the read permission was removed), not deleted.
+            $stillLinked = @($Current.Links | Where-Object { $_.GpoId -eq $g.Id }).Count -gt 0
+            if ($stillLinked) {
+                New-GPOChange -Type GpoNotVisible -GpoId $g.Id -GpoName $g.DisplayName -Date $Date `
+                    -Detail 'Not visible to the account of this run (deleted, or no read permission); a link to it still exists'
+            } else {
+                New-GPOChange -Type GpoRemoved -GpoId $g.Id -GpoName $g.DisplayName -Date $Date
+            }
         }
     }
 
@@ -4082,7 +4091,7 @@ function Show-GPODocumentationSummary {
         UnknownTrustee      = 'ACL contains unresolved SID(s) (deleted accounts)'
         NonAdminEdit        = 'Non-administrative accounts may edit it'
         CpasswordFound      = 'GPP cpassword in SYSVOL (MS14-025), treat as clear text password'
-        DanglingLink        = 'Link to a GPO that no longer exists'
+        DanglingLink        = 'Link to a GPO that does not exist or is not readable by this account'
         Stale               = 'Not modified for a long time'
         NoComment           = 'No GPO comment maintained'
     }
@@ -5753,7 +5762,7 @@ function Invoke-GPODocumentationCore {
         if (-not $knownIds.ContainsKey($row.GpoId)) {
             $allFindings.Add([pscustomobject]@{
                     GpoId   = $row.GpoId; GpoName = '(unbekannte GPO)'; Code = 'DanglingLink'
-                    Text    = 'Verkn&uuml;pfung auf eine nicht (mehr) vorhandene GPO: {0}' -f (ConvertTo-HtmlText $row.Target)
+                    Text    = ('Verkn&uuml;pfung auf eine nicht vorhandene oder f&uuml;r das ausf&uuml;hrende Konto nicht lesbare GPO ({0}): {1}' -f (ConvertTo-HtmlText $row.GpoId), (ConvertTo-HtmlText $row.Target))
                 })
         }
     }

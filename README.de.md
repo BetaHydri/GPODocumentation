@@ -356,8 +356,13 @@ Zwei Betriebsarten (auch gemischt in einer Datei):
 einen Domänencontroller angeben), und der Host muss je Domäne einen Domänencontroller erreichen: AD Web Services
 (TCP 9389), LDAP (389), Kerberos (88) / NTLM, SMB auf SYSVOL (445), DNS; für `-ResolveChangedBy` zusätzlich der entfernte
 Zugriff auf das Ereignisprotokoll (RPC). Prüfen mit `Test-NetConnection dc01.kunde.local -Port 9389`. Ein Konto mit
-reinen Leserechten ohne Administratorrechte genügt zum Dokumentieren der GPOs (authentifizierte Benutzer dürfen sie lesen);
+reinen Leserechten ohne Administratorrechte genügt zum Dokumentieren der GPOs (authentifizierte Benutzer dürfen sie lesen;
+im Lab mit einem Konto aus „Domänen-Benutzer“ geprüft: Dokumentation, Backup, SYSVOL-Scan und Registry-Werte funktionieren);
 `resolveChangedBy` braucht zusätzlich Leserechte auf das Security-Log der Domänencontroller (Gruppe *Ereignisprotokollleser*).
+**Ein Dienstkonto verwenden, das jede GPO lesen darf**: Maßgeblich ist die Leseberechtigung der GPO selbst, eine
+domänenweite Gruppenmitgliedschaft genügt nicht. Eine GPO ohne Leserecht für das Konto ist unsichtbar. Sie erscheint als
+Finding `DanglingLink` mit ihrer ID und als `GpoNotVisible` im Change Log, und die Dokumentation dieser GPO fehlt. Ein Ziel
+immer mit demselben Konto ausführen, sonst vermischt der Change Log „entfernt“ und „nicht sichtbar“.
 
 **Geheimnisse stehen nie in der Datei.** Kennwörter, Token und URLs sind Verweise: `{ "secret": "Name" }` (ein
 `Microsoft.PowerShell.SecretManagement`-Tresor, optional `"vault"`), `{ "clixml": "Pfad" }` (`Get-Credential | Export-Clixml`,

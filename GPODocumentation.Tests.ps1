@@ -294,6 +294,18 @@ Describe 'Compare-GPOSnapshot' {
         $types | Should -Contain 'GpoRemoved'
         $types | Should -Contain 'LinkRemoved'
     }
+
+    It 'reports a GPO that disappeared but is still linked as not visible instead of removed (read-only account)' {
+        $new = [pscustomobject]@{
+            Gpos   = @()
+            Links  = $script:Old.Links
+            Blocks = $script:Old.Blocks
+        }
+        $changes = @(Compare-GPOSnapshot -Previous $script:Old -Current $new)
+        $changes.Count | Should -Be 1
+        $changes[0].Type | Should -Be 'GpoNotVisible'
+        $changes[0].Detail | Should -Match 'no read permission'
+    }
 }
 
 Describe 'HTML rendering' {

@@ -344,6 +344,10 @@ Describe 'End to end with contract-enforcing mocks' {
                     $order++
                     $links += [pscustomobject]@{ GpoId = [guid]$g.Id; DisplayName = $g.Name; Enabled = $true; Enforced = $false; Order = $order }
                 }
+                if ($global:GpoDocFake.Dangling) {
+                    # a GPO that the account cannot read: the link is returned, but without a name
+                    $links += [pscustomobject]@{ GpoId = [guid]'dddddddd-0000-0000-0000-000000000004'; DisplayName = ''; Enabled = $true; Enforced = $false; Order = 9 }
+                }
             }
             [pscustomobject]@{ GpoInheritanceBlocked = $false; GpoLinks = $links }
         }
@@ -558,6 +562,20 @@ Describe 'End to end with contract-enforcing mocks' {
         $runs.Count | Should -Be 2
         Test-Path (Join-Path $out 'f.local\ChangeLog.csv') | Should -BeTrue
         Test-Path (Join-Path $out 'f.local\State') | Should -BeTrue
+    }
+
+    It 'reports a link to a GPO that the account cannot read with its id' {
+        $out = Join-Path $TestDrive 'docs-hidden'
+        $global:GpoDocFake.Dangling = $true
+        try {
+            $run = New-GPODocumentation -OutputPath $out -Domain 'f.local' -Quiet -SkipSysvolScan
+            $finding = @(Import-Csv -LiteralPath (Join-Path $run.RunPath 'Findings.csv') -Delimiter ';') | Where-Object Code -eq 'DanglingLink'
+            @($finding).Count | Should -BeGreaterThan 0
+            $finding[0].Finding | Should -Match 'dddddddd-0000-0000-0000-000000000004'
+            $finding[0].Finding | Should -Match 'nicht lesbare GPO'
+        } finally {
+            $global:GpoDocFake.Dangling = $false
+        }
     }
 
     It 'finds the empty linked GPO with Get-EmptyGPO' {

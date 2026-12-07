@@ -350,8 +350,12 @@ Two ways to run it (also mixed in one file):
 domain controller with `server`), and the host must reach a domain controller of each domain: AD Web Services
 (TCP 9389), LDAP (389), Kerberos (88) / NTLM, SMB to SYSVOL (445), DNS; for `-ResolveChangedBy` also remote event log
 access (RPC). Check with `Test-NetConnection dc01.customer.local -Port 9389`. A read-only account without administrative
-rights is enough to document GPOs (authenticated users may read them); `resolveChangedBy` additionally needs read
-access to the Security log of the domain controllers (group *Event Log Readers*).
+rights is enough to document GPOs (authenticated users may read them; verified in a lab with a Domain Users account:
+documentation, backup, SYSVOL scan and registry values work); `resolveChangedBy` additionally needs read
+access to the Security log of the domain controllers (group *Event Log Readers*). **Use a service account that can read every GPO**: the read permission of the GPO itself counts, a domain-wide group
+membership is not enough. A GPO without read permission for the account is invisible. It shows up as a `DanglingLink`
+finding with its id and as `GpoNotVisible` in the change log, and the documentation of that GPO is missing. Always run a
+target with the same account, otherwise the change log mixes up "removed" and "not visible".
 
 **Secrets are never part of the file.** Passwords, tokens and URLs are references: `{ "secret": "Name" }` (a
 `Microsoft.PowerShell.SecretManagement` vault, optional `"vault"`), `{ "clixml": "path" }` (`Get-Credential | Export-Clixml`,
