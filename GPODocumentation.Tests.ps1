@@ -326,3 +326,106 @@ Describe 'HTML rendering' {
         $html.IndexOf('OU: Clients') | Should -BeGreaterThan $html.IndexOf('Domain: f.local')
     }
 }
+
+Describe 'Compare-GPODocumentation' {
+    BeforeAll {
+        function Write-TestRun {
+            param($Root, $Name, $Inventory, $Links, $Settings, $Containers)
+            $dir = Join-Path $Root $Name
+            $null = New-Item -ItemType Directory -Path $dir -Force
+            $csv = @{ Delimiter = ';'; NoTypeInformation = $true; Encoding = 'UTF8' }
+            $Inventory | Export-Csv -LiteralPath (Join-Path $dir 'Inventory.csv') @csv
+            # Export-Csv of an empty list writes nothing, which mirrors the module behavior
+            $Links | Export-Csv -LiteralPath (Join-Path $dir 'Links.csv') @csv
+            $Settings | Export-Csv -LiteralPath (Join-Path $dir 'Settings.csv') @csv
+            if ($Containers) { $Containers | Export-Csv -LiteralPath (Join-Path $dir 'Containers.csv') @csv }
+            $dir
+        }
+        function New-InvRow($Id, $Name, $Status = 'AllSettingsEnabled', $Wmi = '') {
+            [pscustomobject]@{ Id = $Id; DisplayName = $Name; Description = ''; Status = $Status; Owner = 'F\Admins'
+                WmiFilterName = $Wmi; SecurityFiltering = 'Authenticated Users' }
+        }
+        function New-LinkRow($Id, $Name, $Target, $Order, $Enforced = 'False', $Enabled = 'True', $Blocked = 'False') {
+            [pscustomobject]@{ Scope = 'OU'; TargetName = 'x'; Target = $Target; InheritanceBlocked = $Blocked
+                Order = $Order; GpoId = $Id; GpoName = $Name; Enabled = $Enabled; Enforced = $Enforced }
+        }
+        function New-SetRow($Name, $Setting, $Value, $Id = $null) {
+            $row = [ordered]@{ GpoName = $Name; Scope = 'Computer'; Category = 'Administrative Vorlagen'
+                Extension = 'Registry'; Setting = $Setting; Value = $Value }
+            if ($Id) { $row = [ordered]@{ GpoId = $Id } + $row }
+            [pscustomobject]$row
+        }
+
+        $script:Root = Join-Path $TestDrive 'customer.local'
+        $a = 'aaaaaaaa-0000-0000-0000-000000000001'
+        $b = 'bbbbbbbb-0000-0000-0000-000000000002'
+        $c = 'cccccccc-0000-0000-0000-000000000003'
+        $d = 'dddddddd-0000-0000-0000-000000000004'
+        $ou = 'OU=Clients,DC=f,DC=local'
+
+        # Old run in the format of version 1.0.0: no GpoId in Settings.csv, no Containers.csv
+        $null = Write-TestRun -Root $script:Root -Name '20261001-090000' `
+            -Inventory @((New-InvRow $a 'Baseline'), (New-InvRow $b 'Edge'), (New-InvRow $c 'Old Policy')) `
+            -Links @((New-LinkRow $a 'Baseline' $ou 1), (New-LinkRow $b 'Edge' $ou 2)) `
+            -Settings @((New-SetRow 'Baseline' 'Setting1' 'Enabled'), (New-SetRow 'Baseline' 'Setting2' 'A'),
+            (New-SetRow 'Baseline' 'Gone' 'x'))
+
+        $null = Write-TestRun -Root $script:Root -Name '20261207-153000' `
+            -Inventory @((New-InvRow $a 'Baseline v2' 'AllSettingsEnabled' 'Win11'), (New-InvRow $b 'Edge'), (New-InvRow $d 'New Policy')) `
+            -Links @((New-LinkRow $a 'Baseline v2' $ou 2), (New-LinkRow $b 'Edge' $ou 1 'True' 'True' 'True')) `
+            -Settings @((New-SetRow 'Baseline v2' 'Setting1' 'Enabled' $a), (New-SetRow 'Baseline v2' 'Setting2' 'B' $a),
+            (New-SetRow 'Baseline v2' 'Added' 'y' $a)) `
+            -Containers @([pscustomobject]@{ Scope = 'OU'; Name = 'Clients'; DistinguishedName = $ou; BlockInheritance = 'True'; LinkCount = 2 })
+
+        $script:Result = @(Compare-GPODocumentation -DomainPath $script:Root)
+        $script:Find = { param($area, $change, $item) @($script:Result | Where-Object { $_.Area -eq $area -and $_.Change -eq $change -and $_.Item -eq $item }) }
+    }
+
+    It 'reports added, removed and renamed GPOs by id' {
+        (& $script:Find 'GPO' 'Added' 'GPO').GpoName | Should -Be 'New Policy'
+        (& $script:Find 'GPO' 'Removed' 'GPO').GpoName | Should -Be 'Old Policy'
+        $rename = & $script:Find 'GPO' 'Changed' 'Name'
+        $rename.OldValue | Should -Be 'Baseline'
+        $rename.NewValue | Should -Be 'Baseline v2'
+    }
+
+    It 'reports WMI filter and link changes' {
+        (& $script:Find 'GPO' 'Changed' 'WMI-Filter').NewValue | Should -Be 'Win11'
+        $order = @($script:Result | Where-Object { $_.Area -eq 'Link' -and $_.Item -eq 'Link-Order' })
+        $order.Count | Should -Be 2
+        (& $script:Find 'Link' 'Changed' 'Durchgesetzt').GpoName | Should -Be 'Edge'
+    }
+
+    It 'reports setting changes using the GPO name mapping of an old run' {
+        (& $script:Find 'Setting' 'Changed' 'Setting2').NewValue | Should -Match 'B'
+        (& $script:Find 'Setting' 'Added' 'Added').Count | Should -Be 1
+        (& $script:Find 'Setting' 'Removed' 'Gone').Count | Should -Be 1
+        (& $script:Find 'Setting' 'Changed' 'Setting1').Count | Should -Be 0
+    }
+
+    It 'reports a Block Inheritance change even if only one run has Containers.csv' {
+        $block = & $script:Find 'Inheritance' 'Changed' 'Block Inheritance'
+        $block.Target | Should -Be 'OU=Clients,DC=f,DC=local'
+        $block.NewValue | Should -Be 'True'
+    }
+
+    It 'compares explicit run folders, writes html and csv, and returns nothing for identical runs' {
+        $out = Join-Path $TestDrive 'out'
+        $same = @(Compare-GPODocumentation -ReferencePath (Join-Path $script:Root '20261207-153000') `
+                -DifferencePath (Join-Path $script:Root '20261207-153000') -OutputPath $out)
+        $same.Count | Should -Be 0
+        $null = Compare-GPODocumentation -ReferencePath (Join-Path $script:Root '20261001-090000') `
+            -DifferencePath (Join-Path $script:Root '20261207-153000') -OutputPath $out
+        $html = Get-Content -LiteralPath (Join-Path $out 'GPORunCompare_20261001-090000_vs_20261207-153000.html') -Raw
+        $html | Should -Match 'Baseline v2'
+        $html | Should -Match 'Entfernt'
+        Test-Path (Join-Path $out 'GPORunCompare_20261001-090000_vs_20261207-153000.csv') | Should -BeTrue
+    }
+
+    It 'fails clearly when fewer than two runs exist or the folder is not a run' {
+        $single = Join-Path $TestDrive 'single'
+        $null = New-Item -ItemType Directory -Path (Join-Path $single '20261001-090000') -Force
+        { Compare-GPODocumentation -DomainPath $single } | Should -Throw '*Fewer than two*'
+        { Import-GPORun -Path $TestDrive } | Should -Throw '*not a GPODocumentation run folder*'
+    }
+}

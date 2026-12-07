@@ -1,14 +1,18 @@
 # GPODocumentation
 
+**English** | [Deutsch](README.de.md)
+
 PowerShell module that creates **revision-proof documentation of Active Directory Group Policy** (inventory,
-links and Link Order per OU, effective precedence, settings, change log, backup/rollback) and **compares GPOs**
-or the applied GPOs of servers. It can document another forest/domain from an admin forest account.
+links and Link Order per OU, effective precedence, settings, change log, backup/rollback) and **compares GPOs**,
+the applied GPOs of servers, and **two assessments over time** (what changed since the last documentation).
+It can document another forest/domain from an admin forest account.
 
 ## Requirements
 
 - PowerShell 5.1 or 7
 - RSAT: Group Policy Management (`GroupPolicy` module) and Active Directory PowerShell (`ActiveDirectory` module)
 - Read access to all GPOs (Backup needs read permission on the GPOs as well)
+- `Compare-GPODocumentation` works offline on the CSV files of two runs and needs neither RSAT nor AD access
 
 ## Quick start
 
@@ -17,6 +21,9 @@ Import-Module .\GPODocumentation.psd1
 
 # Full documentation (index, one page per GPO, native reports, backup, CSV, change log)
 New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Verbose
+
+# What changed since the previous assessment? (compares the two most recent runs)
+Compare-GPODocumentation -DomainPath D:\GPO-Dokumentation\corp.local -OutputPath D:\GPO-Dokumentation\corp.local\Comparisons
 
 # Compare two GPOs (HTML + CSV report)
 Compare-GPO -ReferenceName 'Baseline Win11' -DifferenceName 'Baseline Win11 (Test)' -OutputPath D:\GPO-Vergleich
@@ -35,7 +42,7 @@ Compare-GroupPolicySettings -ServerName1 SRV01 -ServerName2 SRV02 -DomainName co
 | `<run>\Reports\` | Native `Get-GPOReport` HTML and XML per GPO |
 | `<run>\AllGPOs.html` | Native report of all GPOs |
 | `<run>\Backup\` | `Backup-GPO -All` (restore commands are printed on each GPO page) |
-| `<run>\*.csv` | `Inventory`, `Links`, `EffectivePolicy`, `Settings` |
+| `<run>\*.csv` | `Inventory`, `Links`, `Containers`, `EffectivePolicy`, `Settings` |
 | `<OutputPath>\<domain>\GPOMetadata.csv` | Manually maintained: owner, purpose, affected users/computers, side effects, test, approval |
 | `<OutputPath>\<domain>\ChangeLog.csv` | Changes detected between runs (settings, links, status, WMI filter, inheritance) |
 | `<OutputPath>\<domain>\State\` | Snapshots used for change detection |
@@ -44,6 +51,35 @@ A GPO page contains: general information, scope (OUs, domain, security filtering
 block inheritance), configuration by category (Windows settings, security settings, administrative
 templates, software installation, scripts, folder redirection), purpose, impact, test and approval, change
 log, and rollback.
+
+## Compare two assessments (what changed?)
+
+`Compare-GPODocumentation` compares two run folders of `New-GPODocumentation` and answers: *what changed from the
+old assessment to the new one?* It reads only the CSV files of the runs, so it works offline, for example on
+documentation archived from a customer.
+
+```powershell
+# The two most recent runs of a domain
+Compare-GPODocumentation -DomainPath D:\Docs\customer.local -OutputPath D:\Docs\customer.local\Comparisons
+
+# Two specific runs
+Compare-GPODocumentation -ReferencePath D:\Docs\customer.local\20261001-090000 `
+    -DifferencePath D:\Docs\customer.local\20261207-153000 -OutputPath D:\Reports
+```
+
+The result (objects, plus `GPORunCompare_<old>_vs_<new>.html` and `.csv` with `-OutputPath`) contains:
+
+| Area | Reported changes |
+| --- | --- |
+| `GPO` | added, removed, renamed (matched by GPO id), status, WMI filter, security filtering, owner, description |
+| `Link` | added, removed, Link Order, enforced, enabled |
+| `Container` | new or removed OUs |
+| `Inheritance` | Block Inheritance switched on or off |
+| `Setting` | added, removed and changed settings (old and new value) of GPOs present in both runs |
+
+Runs created by version 1.0.0 (without `GpoId` in `Settings.csv` and without `Containers.csv`) can be compared as
+well. In that case settings are matched via the GPO name, and container changes are limited to Block Inheritance
+of OUs that have links.
 
 ## Admin forest / other domain (cross-forest)
 

@@ -1,0 +1,168 @@
+# GPODocumentation
+
+[English](README.md) | **Deutsch**
+
+PowerShell-Modul, das eine **revisionssichere Dokumentation der Active-Directory-Gruppenrichtlinien** erstellt
+(Inventar, Verknüpfungen und Link-Order je OU, effektive Reihenfolge, Einstellungen, Change Log,
+Backup/Rollback) und **GPOs vergleicht**, die angewendeten GPOs von Servern sowie **zwei Assessments im
+Zeitverlauf** (was hat sich seit der letzten Dokumentation geändert). Es kann über ein Konto aus einem
+Admin-Forest einen anderen Forest bzw. eine andere Domäne dokumentieren.
+
+## Voraussetzungen
+
+- PowerShell 5.1 oder 7
+- RSAT: Gruppenrichtlinienverwaltung (Modul `GroupPolicy`) und Active-Directory-PowerShell (Modul `ActiveDirectory`)
+- Leserechte auf alle GPOs (auch das Backup benötigt Leserechte auf die GPOs)
+- `Compare-GPODocumentation` arbeitet offline auf den CSV-Dateien zweier Läufe und braucht weder RSAT noch AD-Zugriff
+
+## Schnellstart
+
+```powershell
+Import-Module .\GPODocumentation.psd1
+
+# Komplette Dokumentation (Index, eine Seite je GPO, native Reports, Backup, CSV, Change Log)
+New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Verbose
+
+# Was hat sich seit dem letzten Assessment geändert? (vergleicht die beiden neuesten Läufe)
+Compare-GPODocumentation -DomainPath D:\GPO-Dokumentation\corp.local -OutputPath D:\GPO-Dokumentation\corp.local\Comparisons
+
+# Zwei GPOs vergleichen (HTML- und CSV-Report)
+Compare-GPO -ReferenceName 'Baseline Win11' -DifferenceName 'Baseline Win11 (Test)' -OutputPath D:\GPO-Vergleich
+
+# Angewendete GPO-Einstellungen zweier Server vergleichen
+Compare-GroupPolicySettings -ServerName1 SRV01 -ServerName2 SRV02 -DomainName corp.local `
+    -OutputFilePath D:\GPO-Vergleich\Server.csv
+```
+
+## Ausgabe von `New-GPODocumentation`
+
+| Pfad | Inhalt |
+| --- | --- |
+| `<OutputPath>\<Domäne>\<Lauf>\index.html` | Scope des Laufs (Forest, Domäne, DC, Konto), Inventar, Verknüpfungen und Link-Order je Domäne/OU/Site, effektive Reihenfolge, Change Log |
+| `<Lauf>\GPOs\<Name>.html` | Eine Seite je GPO nach der Dokumentationsvorlage |
+| `<Lauf>\Reports\` | Nativer `Get-GPOReport` als HTML und XML je GPO |
+| `<Lauf>\AllGPOs.html` | Nativer Report aller GPOs |
+| `<Lauf>\Backup\` | `Backup-GPO -All` (Wiederherstellungsbefehle stehen auf jeder GPO-Seite) |
+| `<Lauf>\*.csv` | `Inventory`, `Links`, `Containers`, `EffectivePolicy`, `Settings` |
+| `<OutputPath>\<Domäne>\GPOMetadata.csv` | Manuell gepflegt: Verantwortlicher, Zweck, betroffene Benutzer/Computer, Nebenwirkungen, Test, Freigabe |
+| `<OutputPath>\<Domäne>\ChangeLog.csv` | Zwischen Läufen erkannte Änderungen (Einstellungen, Links, Status, WMI-Filter, Vererbung) |
+| `<OutputPath>\<Domäne>\State\` | Snapshots für die Änderungserkennung |
+
+Eine GPO-Seite enthält: allgemeine Informationen, Verknüpfung (OUs, Domäne, Sicherheitsfilterung, WMI-Filter,
+Durchsetzung, Vererbungsblockade), Konfiguration nach Kategorien (Windows-Einstellungen,
+Sicherheitseinstellungen, Administrative Vorlagen, Softwareinstallation, Skripts, Ordnerumleitung), Zweck,
+Auswirkungen, Test und Freigabe, Change Log sowie Rollback.
+
+## Zwei Assessments vergleichen (was hat sich geändert?)
+
+`Compare-GPODocumentation` vergleicht zwei Lauf-Ordner von `New-GPODocumentation` und beantwortet: *Was hat sich vom
+alten zum neuen Assessment geändert?* Es liest nur die CSV-Dateien der Läufe und funktioniert daher offline, zum
+Beispiel mit archivierter Kundendokumentation.
+
+```powershell
+# Die beiden neuesten Läufe einer Domäne
+Compare-GPODocumentation -DomainPath D:\Docs\customer.local -OutputPath D:\Docs\customer.local\Comparisons
+
+# Zwei bestimmte Läufe
+Compare-GPODocumentation -ReferencePath D:\Docs\customer.local\20261001-090000 `
+    -DifferencePath D:\Docs\customer.local\20261207-153000 -OutputPath D:\Reports
+```
+
+Das Ergebnis (Objekte, mit `-OutputPath` zusätzlich `GPORunCompare_<alt>_vs_<neu>.html` und `.csv`) enthält:
+
+| Bereich | Gemeldete Änderungen |
+| --- | --- |
+| `GPO` | neu, entfernt, umbenannt (Zuordnung über die GPO-ID), Status, WMI-Filter, Sicherheitsfilterung, Owner, Beschreibung |
+| `Link` | neu, entfernt, Link-Order, Durchgesetzt, Aktiv |
+| `Container` | neue oder entfernte OUs |
+| `Inheritance` | Block Inheritance ein- oder ausgeschaltet |
+| `Setting` | neue, entfernte und geänderte Einstellungen (alter und neuer Wert) von GPOs, die in beiden Läufen existieren |
+
+Läufe der Version 1.0.0 (ohne `GpoId` in `Settings.csv` und ohne `Containers.csv`) lassen sich ebenfalls
+vergleichen. Dann werden Einstellungen über den GPO-Namen zugeordnet, und Container-Änderungen beschränken sich auf
+Block Inheritance von OUs mit Links.
+
+## Admin-Forest / andere Domäne (Cross-Forest)
+
+Typisches Szenario: Der Kunde hat einen separaten **Admin-Forest**. Du meldest dich auf einem Member Server der
+Kundendomäne mit einem privilegierten Admin-Forest-Konto an, das Rechte im Kunden-Forest hat.
+
+**Welche Domäne wird dokumentiert?**
+
+| Aufruf | Dokumentierte Domäne |
+| --- | --- |
+| kein `-Domain`, kein `-Server` | die Domäne **dieses Computers** (des Member Servers), nie die Domäne des angemeldeten Kontos |
+| `-Domain customer.local` | diese Domäne |
+| nur `-Server dc01.customer.local` | die Domäne dieses Domain Controllers |
+
+**Welches Konto wird verwendet?**
+
+| Aufruf | Konto für alle Zugriffe auf die Zieldomäne |
+| --- | --- |
+| kein `-Credential` | das aktuelle Konto |
+| `-Credential (Get-Credential)` | das angegebene Konto (UPN `adm@adminforest.local` oder `ADMINFOREST\adm`) |
+
+```powershell
+# Auf einem Member Server von customer.local, angemeldet mit dem Admin-Forest-Konto
+Import-Module .\GPODocumentation.psd1
+$cred = Get-Credential 'adm-jt@adminforest.local'
+
+# Dokumentiert customer.local (Domäne des Member Servers) mit dem dedizierten Admin-Konto
+New-GPODocumentation -OutputPath D:\Docs -Credential $cred -Verbose
+
+# Explizit eine andere Domäne/einen anderen Forest dokumentieren
+New-GPODocumentation -Domain other.customer.com -Credential $cred -OutputPath D:\Docs
+
+# Vergleich / Server-Vergleich mit denselben Optionen
+Compare-GPO -ReferenceName 'A' -DifferenceName 'B' -Credential $cred
+Compare-GroupPolicySettings -ServerName1 SRV01 -ServerName2 SRV02 -Credential $cred
+```
+
+So funktioniert es:
+
+- Die `GroupPolicy`-Cmdlets haben kein `-Credential`. Das Modul meldet sich deshalb mit
+  `LOGON32_LOGON_NEW_CREDENTIALS` an und impersoniert diese Anmeldung im aktuellen Thread, derselbe Mechanismus wie
+  bei `runas /netonly`. Lokale Dateizugriffe (Ausgabeordner) laufen weiter als aktueller Benutzer, jeder
+  Netzwerkzugriff auf die Zieldomäne (LDAP, ADWS, RPC, SYSVOL) als das angegebene Konto. `Invoke-AsCredential` ist
+  exportiert und kann für eigene GroupPolicy-Aufrufe genutzt werden.
+- Bevor etwas gelesen wird, sucht `Resolve-GPOTarget` einen Domain Controller, fragt die Domäne mit dem Credential ab
+  und bricht mit klarer Meldung ab, wenn das Konto falsch oder die Domäne nicht erreichbar ist (die netonly-Anmeldung
+  selbst prüft das Passwort nie).
+- Für den ganzen Lauf wird ein Domain Controller verwendet, damit Inventar, Links und Reports konsistent sind.
+- Die Ausgabe landet in `<OutputPath>\<Domäne>\...`. Change Log, Metadaten und Snapshots gibt es je Domäne, mehrere
+  Kunden können sich also ein Ausgabeverzeichnis teilen, ohne sich zu vermischen.
+- Die Index-Seite nennt Forest, Domäne, Domain Controller, ausführendes Konto und Computer, und der Change Log
+  hält das ausführende Konto fest (`RecordedBy`).
+
+Voraussetzungen:
+
+- Namensauflösung (DNS) für die Zieldomäne und Netzwerkzugriff auf einen Domain Controller (ADWS 9389, LDAP, RPC,
+  SMB auf SYSVOL).
+- Das Konto braucht Leserechte auf GPOs und Container (Domänen-Admin oder delegiertes „GPO lesen“); für
+  `Compare-GroupPolicySettings` zusätzlich WMI/RPC-Zugriff auf die Server.
+- Bei einer Vertrauensstellung wird Kerberos verwendet, wenn der KDC des Admin-Forests erreichbar ist, sonst NTLM.
+- Nur Windows (RSAT). Für einen *lokalen* Dateipfad kann sich das Modul nicht als anderes Konto anmelden; als
+  `-OutputPath` eine Freigabe verwenden, auf die der aktuelle Benutzer schreiben darf.
+
+## Hinweise
+
+- Felder, die AD nicht kennt (Verantwortlicher, Zweck, Test, Freigabe), stammen aus `GPOMetadata.csv`. Für neue GPOs
+  werden automatisch Zeilen angelegt, vorhandene Einträge werden nie überschrieben.
+- Der Change Log erfasst, *was* sich seit dem letzten Lauf geändert hat. AD speichert nicht, *wer* eine GPO geändert
+  hat; `RecordedBy` ist deshalb das Konto, das die Dokumentation erzeugt hat.
+- „Erstellt von“ ist der Owner der GPO.
+- Die effektive Reihenfolge berücksichtigt Enforced und Block Inheritance. Sicherheitsfilterung, WMI-Filter und
+  Site-Links fließen nicht in die Berechnung ein.
+- Einstellungswerte werden generisch abgeflacht (`Pfad=Wert`), damit jeder Erweiterungstyp abgedeckt ist. Für die
+  formatierte Ansicht den nativen Report verwenden.
+
+## Tests
+
+```powershell
+Invoke-Pester -Path .\GPODocumentation.Tests.ps1
+```
+
+## Lizenz
+
+[MIT](LICENSE). Bereitgestellt ohne Gewährleistung. Zuerst in einer Testumgebung ausprobieren; das Modul liest nur aus
+AD und GPOs (`Backup-GPO` schreibt in den Ausgabeordner), läuft aber mit den Rechten des angegebenen Kontos.

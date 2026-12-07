@@ -2093,6 +2093,442 @@ function New-GPOIndexPage {
     ConvertTo-HtmlPage -Title "GPO-Dokumentation $DomainName" -Body $sb.ToString()
 }
 
+#region Comparison of two documentation runs
+
+function Import-GPORun {
+    <#
+    .SYNOPSIS
+        Loads the CSV files of one New-GPODocumentation run folder.
+    .DESCRIPTION
+        Reads Inventory.csv, Links.csv, Settings.csv and (if present) Containers.csv. Runs created by older
+        versions without GpoId in Settings.csv or without Containers.csv are supported.
+    .PARAMETER Path
+        Run folder, e.g. D:\Docs\customer.local\20261207-153000.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+
+    $root = (Resolve-Path -LiteralPath $Path -ErrorAction Stop).ProviderPath
+    foreach ($required in 'Inventory.csv', 'Links.csv', 'Settings.csv') {
+        if (-not (Test-Path -LiteralPath (Join-Path $root $required))) {
+            throw "'$root' is not a GPODocumentation run folder ($required is missing)."
+        }
+    }
+    $readCsv = {
+        param($folder, $name)
+        $file = Join-Path $folder $name
+        if (Test-Path -LiteralPath $file) { @(Import-Csv -LiteralPath $file -Delimiter ';' -Encoding UTF8) }
+    }
+
+    $inventory = @(& $readCsv $root 'Inventory.csv')
+    $idByName = @{}
+    foreach ($gpo in $inventory) { $idByName[$gpo.DisplayName] = $gpo.Id.ToLowerInvariant() }
+
+    $links = @(
+        foreach ($l in (& $readCsv $root 'Links.csv')) {
+            [pscustomobject]@{
+                Scope              = $l.Scope
+                Target             = $l.Target
+                InheritanceBlocked = $l.InheritanceBlocked -eq 'True'
+                Order              = [int]$l.Order
+                GpoId              = $l.GpoId.ToLowerInvariant()
+                GpoName            = $l.GpoName
+                Enabled            = $l.Enabled -eq 'True'
+                Enforced           = $l.Enforced -eq 'True'
+            }
+        }
+    )
+
+    $settings = @(
+        foreach ($s in (& $readCsv $root 'Settings.csv')) {
+            $id = if ($s.PSObject.Properties['GpoId'] -and $s.GpoId) { $s.GpoId.ToLowerInvariant() } else { $idByName[$s.GpoName] }
+            if (-not $id) { continue }
+            [pscustomobject]@{
+                GpoId = $id; Scope = $s.Scope; Category = $s.Category; Setting = $s.Setting; Value = $s.Value; Source = ''
+            }
+        }
+    )
+
+    $leaf = Split-Path -Path $root -Leaf
+    $time = if ($leaf -match '^\d{8}-\d{6}$') {
+        [datetime]::ParseExact($leaf, 'yyyyMMdd-HHmmss', [System.Globalization.CultureInfo]::InvariantCulture)
+    } else {
+        (Get-Item -LiteralPath (Join-Path $root 'Inventory.csv')).LastWriteTime
+    }
+
+    [pscustomobject]@{
+        Path       = $root
+        Label      = $leaf
+        Domain     = Split-Path -Path (Split-Path -Path $root -Parent) -Leaf
+        Time       = $time
+        Inventory  = $inventory
+        Links      = $links
+        Settings   = $settings
+        Containers = if (Test-Path -LiteralPath (Join-Path $root 'Containers.csv')) { @(& $readCsv $root 'Containers.csv') } else { $null }
+    }
+}
+
+function New-GPORunChange {
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$Area,
+        [Parameter(Mandatory)][string]$Change,
+        [string]$GpoName,
+        [string]$Target,
+        [string]$Scope,
+        [string]$Category,
+        [string]$Item,
+        [string]$OldValue,
+        [string]$NewValue
+    )
+
+    [pscustomobject]@{
+        Area     = $Area
+        Change   = $Change
+        GpoName  = $GpoName
+        Target   = $Target
+        Scope    = $Scope
+        Category = $Category
+        Item     = $Item
+        OldValue = $OldValue
+        NewValue = $NewValue
+    }
+}
+
+function Compare-GPORunData {
+    <#
+    .SYNOPSIS
+        Compares two loaded runs (Import-GPORun) and returns every difference.
+    .DESCRIPTION
+        Area values: GPO (added, removed, renamed, status, WMI filter, security filtering, owner, description),
+        Link (added, removed, Link Order, enforced, enabled), Container (new/removed OU), Inheritance
+        (Block Inheritance) and Setting (added, removed, changed value, only for GPOs present in both runs).
+        GPOs are matched by their id, so a renamed GPO is reported as rename and not as remove plus add.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [object]$Reference,
+
+        [Parameter(Mandatory)]
+        [object]$Difference
+    )
+
+    $byId = {
+        param($run)
+        $table = @{}
+        foreach ($g in $run.Inventory) { $table[$g.Id.ToLowerInvariant()] = $g }
+        $table
+    }
+    $refGpo = & $byId $Reference
+    $difGpo = & $byId $Difference
+    $groupSettings = {
+        param($run)
+        $table = @{}
+        foreach ($s in $run.Settings) {
+            if (-not $table.ContainsKey($s.GpoId)) { $table[$s.GpoId] = [System.Collections.Generic.List[object]]::new() }
+            $table[$s.GpoId].Add($s)
+        }
+        $table
+    }
+    $refSettings = & $groupSettings $Reference
+    $difSettings = & $groupSettings $Difference
+    $settingCount = { param($table, $id) if ($table.ContainsKey($id)) { $table[$id].Count } else { 0 } }
+    $nameOf = { param($id) if ($difGpo.ContainsKey($id)) { $difGpo[$id].DisplayName } else { $refGpo[$id].DisplayName } }
+
+    $fields = @(
+        @{ Property = 'DisplayName'; Label = 'Name' }
+        @{ Property = 'Status'; Label = 'Status' }
+        @{ Property = 'WmiFilterName'; Label = 'WMI-Filter' }
+        @{ Property = 'SecurityFiltering'; Label = 'Sicherheitsfilterung' }
+        @{ Property = 'Owner'; Label = 'Owner' }
+        @{ Property = 'Description'; Label = 'Beschreibung' }
+    )
+    $changes = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($id in ($difGpo.Keys | Sort-Object { $difGpo[$_].DisplayName })) {
+        $new = $difGpo[$id]
+        if (-not $refGpo.ContainsKey($id)) {
+            $changes.Add((New-GPORunChange -Area GPO -Change Added -GpoName $new.DisplayName -Item 'GPO' `
+                        -NewValue ('{0}, {1} Einstellungen' -f $new.Status, (& $settingCount $difSettings $id))))
+            continue
+        }
+        $old = $refGpo[$id]
+        foreach ($field in $fields) {
+            $oldValue = [string]$old.($field.Property)
+            $newValue = [string]$new.($field.Property)
+            if ($oldValue -ne $newValue) {
+                $changes.Add((New-GPORunChange -Area GPO -Change Changed -GpoName $new.DisplayName -Item $field.Label `
+                            -OldValue $oldValue -NewValue $newValue))
+            }
+        }
+    }
+    foreach ($id in ($refGpo.Keys | Sort-Object { $refGpo[$_].DisplayName })) {
+        if (-not $difGpo.ContainsKey($id)) {
+            $changes.Add((New-GPORunChange -Area GPO -Change Removed -GpoName $refGpo[$id].DisplayName -Item 'GPO' `
+                        -OldValue ('{0}, {1} Einstellungen' -f $refGpo[$id].Status, (& $settingCount $refSettings $id))))
+        }
+    }
+
+    $linkTable = {
+        param($run)
+        $table = @{}
+        foreach ($l in $run.Links) { $table['{0}|{1}' -f $l.GpoId, $l.Target.ToLowerInvariant()] = $l }
+        $table
+    }
+    $refLink = & $linkTable $Reference
+    $difLink = & $linkTable $Difference
+    $linkText = { param($l) 'Order {0}, Durchgesetzt {1}, Aktiv {2}' -f $l.Order, $l.Enforced, $l.Enabled }
+    foreach ($key in ($difLink.Keys | Sort-Object)) {
+        $new = $difLink[$key]
+        if (-not $refLink.ContainsKey($key)) {
+            $changes.Add((New-GPORunChange -Area Link -Change Added -GpoName $new.GpoName -Target $new.Target `
+                        -Item 'Link' -NewValue (& $linkText $new)))
+            continue
+        }
+        $old = $refLink[$key]
+        foreach ($field in @(@('Order', 'Link-Order'), @('Enforced', 'Durchgesetzt'), @('Enabled', 'Aktiv'))) {
+            if ($old.($field[0]) -ne $new.($field[0])) {
+                $changes.Add((New-GPORunChange -Area Link -Change Changed -GpoName $new.GpoName -Target $new.Target `
+                            -Item $field[1] -OldValue ([string]$old.($field[0])) -NewValue ([string]$new.($field[0]))))
+            }
+        }
+    }
+    foreach ($key in ($refLink.Keys | Sort-Object)) {
+        if (-not $difLink.ContainsKey($key)) {
+            $old = $refLink[$key]
+            $changes.Add((New-GPORunChange -Area Link -Change Removed -GpoName $old.GpoName -Target $old.Target `
+                        -Item 'Link' -OldValue (& $linkText $old)))
+        }
+    }
+
+    $containerTable = {
+        param($run)
+        $table = @{}
+        if ($run.Containers) {
+            foreach ($c in $run.Containers) {
+                $table[$c.DistinguishedName.ToLowerInvariant()] = [pscustomobject]@{
+                    Dn = $c.DistinguishedName; Blocked = $c.BlockInheritance -eq 'True'
+                }
+            }
+        } else {
+            foreach ($l in $run.Links) {
+                $table[$l.Target.ToLowerInvariant()] = [pscustomobject]@{ Dn = $l.Target; Blocked = $l.InheritanceBlocked }
+            }
+        }
+        $table
+    }
+    $refContainer = & $containerTable $Reference
+    $difContainer = & $containerTable $Difference
+    $bothHaveContainers = $Reference.Containers -and $Difference.Containers
+    foreach ($key in ($difContainer.Keys | Sort-Object)) {
+        $new = $difContainer[$key]
+        if (-not $refContainer.ContainsKey($key)) {
+            if ($bothHaveContainers) { $changes.Add((New-GPORunChange -Area Container -Change Added -Target $new.Dn -Item 'Container')) }
+            continue
+        }
+        if ($refContainer[$key].Blocked -ne $new.Blocked) {
+            $changes.Add((New-GPORunChange -Area Inheritance -Change Changed -Target $new.Dn -Item 'Block Inheritance' `
+                        -OldValue ([string]$refContainer[$key].Blocked) -NewValue ([string]$new.Blocked)))
+        }
+    }
+    if ($bothHaveContainers) {
+        foreach ($key in ($refContainer.Keys | Sort-Object)) {
+            if (-not $difContainer.ContainsKey($key)) {
+                $changes.Add((New-GPORunChange -Area Container -Change Removed -Target $refContainer[$key].Dn -Item 'Container'))
+            }
+        }
+    }
+
+    $settingIds = @($difGpo.Keys | Where-Object { $refGpo.ContainsKey($_) } | Sort-Object { $difGpo[$_].DisplayName })
+    foreach ($id in $settingIds) {
+        $refRows = if ($refSettings.ContainsKey($id)) { $refSettings[$id] } else { @() }
+        $difRows = if ($difSettings.ContainsKey($id)) { $difSettings[$id] } else { @() }
+        foreach ($row in (Compare-GPOSettingRow -ReferenceRow $refRows -DifferenceRow $difRows)) {
+            $change = switch ($row.Status) {
+                'OnlyInReference' { 'Removed' }
+                'OnlyInDifference' { 'Added' }
+                default { 'Changed' }
+            }
+            $changes.Add((New-GPORunChange -Area Setting -Change $change -GpoName $difGpo[$id].DisplayName `
+                        -Scope $row.Scope -Category $row.Category -Item $row.Setting `
+                        -OldValue $row.ReferenceValue -NewValue $row.DifferenceValue))
+        }
+    }
+    $changes
+}
+
+function New-GPORunComparePage {
+    <#
+    .SYNOPSIS
+        Renders the result of Compare-GPORunData as HTML.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [object]$Reference,
+
+        [Parameter(Mandatory)]
+        [object]$Difference,
+
+        [AllowEmptyCollection()]
+        [object[]]$Result = @(),
+
+        [string]$Title = 'Vergleich zweier GPO-Dokumentationen'
+    )
+
+    $e = { param($v) ConvertTo-HtmlText $v }
+    $badge = {
+        param($change)
+        switch ($change) {
+            'Added' { '<span class="badge ok">Neu</span>' }
+            'Removed' { '<span class="badge warn">Entfernt</span>' }
+            default { '<span class="badge">Ge&auml;ndert</span>' }
+        }
+    }
+    $count = { param($area) @($Result | Where-Object { $_.Area -eq $area }).Count }
+    $itemText = { param($r) & $e $r.Item }
+
+    $sb = [System.Text.StringBuilder]::new()
+    [void]$sb.AppendLine("<h1>$(& $e $Title)</h1>")
+    [void]$sb.AppendLine((ConvertTo-HtmlKeyValueTable -Data ([ordered]@{
+                    'Dom&auml;ne'                = & $e $Reference.Domain
+                    'Referenz (&auml;lterer Stand)' = & $e ('{0} ({1})' -f $Reference.Label, $Reference.Time.ToString('dd.MM.yyyy HH:mm'))
+                    'Vergleich (neuerer Stand)'  = & $e ('{0} ({1})' -f $Difference.Label, $Difference.Time.ToString('dd.MM.yyyy HH:mm'))
+                })))
+    [void]$sb.AppendLine((('<div class="cards"><span><b>{0}</b>GPO-&Auml;nderungen</span><span><b>{1}</b>Verkn&uuml;pfungen</span>' +
+            '<span><b>{2}</b>Container / Vererbung</span><span><b>{3}</b>Einstellungen</span></div>') -f
+        (& $count 'GPO'), (& $count 'Link'), ((& $count 'Container') + (& $count 'Inheritance')), (& $count 'Setting')))
+
+    if ($Result.Count -eq 0) {
+        [void]$sb.AppendLine('<p class="finding ok">Keine &Auml;nderungen zwischen den beiden St&auml;nden.</p>')
+    }
+
+    $gpoRows = [System.Collections.Generic.List[object]]::new()
+    foreach ($r in ($Result | Where-Object { $_.Area -eq 'GPO' })) {
+        $gpoRows.Add(@((& $badge $r.Change), (& $e $r.GpoName), (& $itemText $r), (& $e $r.OldValue), (& $e $r.NewValue)))
+    }
+    if ($gpoRows.Count) {
+        [void]$sb.AppendLine('<h2>GPOs</h2>')
+        [void]$sb.AppendLine((ConvertTo-HtmlTable -Header '&Auml;nderung', 'GPO', 'Element', 'Vorher', 'Nachher' -Row $gpoRows))
+    }
+
+    $linkRows = [System.Collections.Generic.List[object]]::new()
+    foreach ($r in ($Result | Where-Object { $_.Area -eq 'Link' })) {
+        $linkRows.Add(@((& $badge $r.Change), (& $e $r.GpoName), (& $e $r.Target), (& $itemText $r), (& $e $r.OldValue), (& $e $r.NewValue)))
+    }
+    if ($linkRows.Count) {
+        [void]$sb.AppendLine('<h2>Verkn&uuml;pfungen</h2>')
+        [void]$sb.AppendLine((ConvertTo-HtmlTable -Header '&Auml;nderung', 'GPO', 'Verkn&uuml;pft mit', 'Element', 'Vorher', 'Nachher' -Row $linkRows))
+    }
+
+    $containerRows = [System.Collections.Generic.List[object]]::new()
+    foreach ($r in ($Result | Where-Object { $_.Area -in 'Container', 'Inheritance' })) {
+        $containerRows.Add(@((& $badge $r.Change), (& $e $r.Target), (& $e $r.Item), (& $e $r.OldValue), (& $e $r.NewValue)))
+    }
+    if ($containerRows.Count) {
+        [void]$sb.AppendLine('<h2>Container und Vererbung</h2>')
+        [void]$sb.AppendLine((ConvertTo-HtmlTable -Header '&Auml;nderung', 'Container', 'Element', 'Vorher', 'Nachher' -Row $containerRows))
+    }
+
+    $settingResult = @($Result | Where-Object { $_.Area -eq 'Setting' })
+    if ($settingResult.Count) {
+        [void]$sb.AppendLine('<h2>Einstellungen</h2>')
+        foreach ($group in ($settingResult | Group-Object GpoName | Sort-Object Name)) {
+            [void]$sb.AppendLine("<details><summary>$(& $e $group.Name) <span class=""badge"">$($group.Count)</span></summary>")
+            $rows = [System.Collections.Generic.List[object]]::new()
+            foreach ($r in ($group.Group | Sort-Object Scope, Category, Item)) {
+                $scopeLabel = if ($r.Scope -eq 'Computer') { 'Computer' } else { 'Benutzer' }
+                $rows.Add(@((& $badge $r.Change), (& $e "$scopeLabel / $($r.Category)"), (& $e $r.Item), (& $e $r.OldValue), (& $e $r.NewValue)))
+            }
+            [void]$sb.AppendLine((ConvertTo-HtmlTable -Header '&Auml;nderung', 'Bereich', 'Einstellung', 'Vorher', 'Nachher' -Row $rows))
+            [void]$sb.AppendLine('</details>')
+        }
+    }
+    ConvertTo-HtmlPage -Title $Title -Body $sb.ToString()
+}
+
+function Compare-GPODocumentation {
+    <#
+    .SYNOPSIS
+        Compares two New-GPODocumentation runs: what changed between an earlier and a newer assessment.
+    .DESCRIPTION
+        Reports added, removed and renamed GPOs, status / WMI filter / security filtering / owner changes,
+        added, removed and changed links (Link Order, enforced, enabled), new or removed OUs, Block Inheritance
+        changes and every added, removed or changed setting of the GPOs that exist in both runs.
+        Works offline on the CSV files of the run folders, no access to Active Directory is needed.
+    .PARAMETER ReferencePath
+        Run folder of the earlier state.
+    .PARAMETER DifferencePath
+        Run folder of the newer state.
+    .PARAMETER DomainPath
+        Domain folder <OutputPath>\<domain>. The two most recent runs in it are compared.
+    .PARAMETER OutputPath
+        Folder for GPORunCompare_<ref>_vs_<new>.html and .csv. Nothing is written when omitted.
+    .EXAMPLE
+        Compare-GPODocumentation -DomainPath D:\Docs\customer.local -OutputPath D:\Docs\customer.local\Comparisons
+    .EXAMPLE
+        Compare-GPODocumentation -ReferencePath D:\Docs\customer.local\20261001-090000 `
+            -DifferencePath D:\Docs\customer.local\20261207-153000 -OutputPath D:\Reports
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding(DefaultParameterSetName = 'Runs')]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory, ParameterSetName = 'Runs')]
+        [string]$ReferencePath,
+
+        [Parameter(Mandatory, ParameterSetName = 'Runs')]
+        [string]$DifferencePath,
+
+        [Parameter(Mandatory, ParameterSetName = 'Latest')]
+        [string]$DomainPath,
+
+        [string]$OutputPath
+    )
+
+    if ($PSCmdlet.ParameterSetName -eq 'Latest') {
+        $runs = @(Get-ChildItem -LiteralPath $DomainPath -Directory -ErrorAction Stop |
+                Where-Object { $_.Name -match '^\d{8}-\d{6}$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'Inventory.csv')) } |
+                Sort-Object Name)
+        if ($runs.Count -lt 2) {
+            throw "Fewer than two documentation runs found in '$DomainPath'; run New-GPODocumentation again first."
+        }
+        $ReferencePath = $runs[-2].FullName
+        $DifferencePath = $runs[-1].FullName
+    }
+
+    $reference = Import-GPORun -Path $ReferencePath
+    $difference = Import-GPORun -Path $DifferencePath
+    if ($reference.Time -gt $difference.Time) {
+        Write-Warning "The reference ($($reference.Label)) is newer than the comparison ($($difference.Label))."
+    }
+    $result = @(Compare-GPORunData -Reference $reference -Difference $difference)
+
+    if ($OutputPath) {
+        $null = New-Item -ItemType Directory -Path $OutputPath -Force
+        $stem = Join-Path $OutputPath ('GPORunCompare_{0}_vs_{1}' -f $reference.Label, $difference.Label)
+        Write-Utf8File -Path "$stem.html" -Content (New-GPORunComparePage -Reference $reference -Difference $difference -Result $result)
+        Write-CsvFile -Path "$stem.csv" -InputObject $result
+        Write-Verbose "Report written to $stem.html"
+    }
+    $result
+}
+
+#endregion
+
 #region Orchestration
 
 function New-GPODocumentation {
@@ -2284,13 +2720,18 @@ function Invoke-GPODocumentationCore {
         @{ Name = 'SecurityFiltering'; Expression = { @($_.SecurityFiltering) -join ', ' } }
     )
     Write-CsvFile -Path (Join-Path $runPath 'Links.csv') -InputObject $linkRows
+    Write-CsvFile -Path (Join-Path $runPath 'Containers.csv') -InputObject @(
+        $containers | Select-Object Scope, Name, DistinguishedName,
+        @{ Name = 'BlockInheritance'; Expression = { $_.BlockInheritance } },
+        @{ Name = 'LinkCount'; Expression = { @($_.Links).Count } }
+    )
     Write-CsvFile -Path (Join-Path $runPath 'EffectivePolicy.csv') -InputObject $effective
     $settingRows = foreach ($gpo in $inventory) {
         $info = $reportInfoById[$gpo.Id]
         if ($info) {
             foreach ($s in $info.Settings) {
                 [pscustomobject]@{
-                    GpoName = $gpo.DisplayName; Scope = $s.Scope; Category = $s.Category
+                    GpoId = $gpo.Id; GpoName = $gpo.DisplayName; Scope = $s.Scope; Category = $s.Category
                     Extension = $s.Extension; Setting = $s.Setting; Value = $s.Value
                 }
             }
@@ -2313,7 +2754,8 @@ function Invoke-GPODocumentationCore {
 #endregion
 
 Export-ModuleMember -Function @(
-    'New-GPODocumentation', 'Compare-GPO', 'Compare-GroupPolicySettings',
+    'New-GPODocumentation', 'Compare-GPODocumentation', 'Compare-GPO', 'Compare-GroupPolicySettings',
+    'Import-GPORun', 'Compare-GPORunData', 'New-GPORunComparePage',
     'Resolve-GPOTarget', 'Invoke-AsCredential',
     'Get-AppliedGroupPolicies', 'Get-GroupPolicySettings',
     'Get-GPOSettingRow', 'Compare-GPOSettingRow', 'New-GPOComparePage',
