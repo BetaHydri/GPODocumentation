@@ -35,8 +35,7 @@ desselben Containers mit unterschiedlichen Werten konfiguriert sind. Es gewinnt 
 Prioritätsnummer, die anderen werden als überschrieben angezeigt. Gleiche Konflikte mehrerer OUs werden
 zusammengefasst. Geprüft werden nur Kategorien mit genau einem Wert je Einstellung (Administrative Vorlagen,
 Sicherheitseinstellungen, Windows-Einstellungen); listenartige Kategorien (Skripts, Softwareinstallation,
-Preferences) werden übersprungen. Sicherheitsfilterung und WMI-Filter fließen nicht ein. `Get-GPOSettingConflict`
-ist auch als eigener Befehl verfügbar.
+Preferences) werden übersprungen. Sicherheitsfilterung und WMI-Filter fließen nicht ein.
 
 ## Siehe auch
 

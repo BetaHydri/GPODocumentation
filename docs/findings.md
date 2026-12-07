@@ -35,7 +35,7 @@ different values in several GPOs that apply to the same container. The GPO with 
 the others are shown as overridden. Identical conflicts of several OUs are merged. Only categories with a single
 value per setting are checked (administrative templates, security settings, Windows settings), list-like
 categories (scripts, software installation, preferences) are skipped. Security filtering and WMI filters are not
-considered. `Get-GPOSettingConflict` is available as a command as well.
+considered.
 
 ## See also
 

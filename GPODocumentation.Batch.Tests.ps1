@@ -4,7 +4,8 @@
 # New-GPODocumentation and the HTTP call are mocked, no domain and no network are needed.
 
 BeforeAll {
-    Import-Module (Join-Path $PSScriptRoot 'GPODocumentation.psd1') -Force
+    . (Join-Path $PSScriptRoot 'GPODocumentation.TestHelper.ps1')
+    $null = Import-GPODocumentationForTest -Root $PSScriptRoot
     $script:SampleConfig = Join-Path $PSScriptRoot 'Examples\batch-config.sample.json'
 
     $script:StubbedSecret = $false
@@ -58,6 +59,7 @@ BeforeAll {
 }
 
 AfterAll {
+    Remove-GPODocumentationTestFunction
     Remove-Item -Path Env:\GPODOC_TEST_URI -ErrorAction SilentlyContinue
     Remove-Variable -Name BatchFake -Scope Global -ErrorAction SilentlyContinue
     if ($script:StubbedSecret) { Remove-Item -Path Function:\Get-Secret -ErrorAction SilentlyContinue }

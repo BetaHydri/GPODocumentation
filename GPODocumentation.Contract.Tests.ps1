@@ -11,7 +11,8 @@ BeforeDiscovery {
 BeforeAll {
     $script:ModuleRoot = $PSScriptRoot
     $script:ModulePath = Join-Path $PSScriptRoot 'GPODocumentation.psm1'
-    Import-Module (Join-Path $PSScriptRoot 'GPODocumentation.psd1') -Force
+    . (Join-Path $PSScriptRoot 'GPODocumentation.TestHelper.ps1')
+    $null = Import-GPODocumentationForTest -Root $PSScriptRoot
 
     # Parameters of the external commands as documented on Microsoft Learn (GroupPolicy) and as installed (AD).
     # A real cmdlet on the machine always wins over this table.
@@ -56,6 +57,7 @@ BeforeAll {
 }
 
 AfterAll {
+    Remove-GPODocumentationTestFunction
     foreach ($commandName in $script:CreatedStubs) { Remove-Item -Path "Function:\$commandName" -ErrorAction SilentlyContinue }
     Remove-Variable -Name GpoDocFake -Scope Global -ErrorAction SilentlyContinue
 }
@@ -138,7 +140,7 @@ Describe 'Static contract: calls to GroupPolicy and ActiveDirectory cmdlets' {
 Describe 'Module hygiene' {
     It 'exports exactly the functions listed in the manifest' {
         $manifest = Import-PowerShellDataFile -Path (Join-Path $script:ModuleRoot 'GPODocumentation.psd1')
-        $exported = (Get-Command -Module GPODocumentation).Name
+        $exported = @((Get-Module GPODocumentation).ExportedFunctions.Keys)
         $exported | Sort-Object | Should -Be ($manifest.FunctionsToExport | Sort-Object)
     }
 
@@ -146,15 +148,28 @@ Describe 'Module hygiene' {
         { Test-ModuleManifest -Path (Join-Path $script:ModuleRoot 'GPODocumentation.psd1') -ErrorAction Stop } | Should -Not -Throw
     }
 
-    It 'documents the main commands with a synopsis and an example' -ForEach @(
-        @{ Name = 'New-GPODocumentation' }, @{ Name = 'Compare-GPODocumentation' }, @{ Name = 'Compare-GPO' }
-        @{ Name = 'Compare-GroupPolicySettings' }, @{ Name = 'Get-EmptyGPO' }, @{ Name = 'Get-AppliedGroupPolicies' }
-        @{ Name = 'Resolve-GPOTarget' }, @{ Name = 'Invoke-AsCredential' }
-    ) {
-        $help = Get-Help -Name $Name
-        $help.Synopsis | Should -Not -BeNullOrEmpty
-        $help.Synopsis | Should -Not -Match "^\s*$Name\s"
-        @($help.Examples.Example).Count | Should -BeGreaterThan 0
+    It 'exports only commands an administrator uses on their own (internal building blocks stay private)' {
+        $exported = @((Get-Module GPODocumentation).ExportedFunctions.Keys)
+        $exported.Count | Should -BeLessOrEqual 25
+        foreach ($internal in 'Get-GPOInventory', 'Get-GPOSettingRow', 'Write-Utf8File', 'New-GPONotice', 'Read-GPOBatchConfig', 'Get-GPOSettingConflict') {
+            $exported | Should -Not -Contain $internal
+        }
+        # the tests can still reach them (bound to the module scope)
+        Get-Command -Name 'Get-GPOInventory' -CommandType Function | Should -Not -BeNullOrEmpty
+    }
+
+    It 'documents every exported command: synopsis, description, an example and every parameter' {
+        $manifest = Import-PowerShellDataFile -Path (Join-Path $script:ModuleRoot 'GPODocumentation.psd1')
+        $problems = foreach ($name in $manifest.FunctionsToExport) {
+            $help = Get-Help -Name $name -Full
+            if (-not $help.Synopsis -or $help.Synopsis -match "^\s*$name\s") { "${name}: no synopsis" }
+            if (-not $help.Description) { "${name}: no description" }
+            if (@($help.Examples.Example).Count -eq 0) { "${name}: no example" }
+            foreach ($parameter in @($help.Parameters.Parameter) | Where-Object { $_.Name -notin 'WhatIf', 'Confirm' }) {
+                if (-not $parameter.Description) { "${name} -$($parameter.Name): parameter is not documented" }
+            }
+        }
+        $problems | Should -BeNullOrEmpty -Because (@($problems) -join '; ')
     }
 
     It 'has no PSScriptAnalyzer errors' -Skip:(-not $script:HasScriptAnalyzer) {

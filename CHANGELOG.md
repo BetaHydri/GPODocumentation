@@ -5,6 +5,22 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.0] - 2026-12-07
+
+### Changed
+
+- **Breaking for scripts that called internal helpers directly:** the module now exports only the 18 commands an
+  administrator uses on their own (60 before). Helpers such as `Get-GPOInventory`, `Read-GPOBatchConfig`,
+  `Import-GPORun`, `New-GPONotice`, `Get-GPORegistrySettingRow`, `Get-AppliedGroupPolicies` and `Get-GPOSettingConflict`
+  are no longer exported. The setting conflicts remain part of every run (`Conflicts.csv`).
+- A contract test now requires a synopsis, description, example and parameter descriptions for every exported
+  command.
+
+### Documentation
+
+- docs/reference lists the 18 public commands and, separately, all internal functions with their purpose.
+- Completed the help of `Invoke-AsCredential`, `Show-GPORunComparison` and `Show-GPOSettingComparison`.
+
 ## [1.10.2] - 2026-12-07
 
 ### Added

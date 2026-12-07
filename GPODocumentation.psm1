@@ -366,6 +366,8 @@ function Invoke-AsCredential {
         block simply runs as the current user.
     .PARAMETER ScriptBlock
         Code to run. Receives ArgumentList as arguments.
+    .PARAMETER ArgumentList
+        Arguments that are passed to the script block.
     .EXAMPLE
         Invoke-AsCredential -Credential $cred -ScriptBlock { Get-GPO -All -Domain customer.local }
     #>
@@ -3636,12 +3638,17 @@ function Get-GPORegistryRowBatch {
     $modulePath = $ExecutionContext.SessionState.Module.Path
     $GpoId | ForEach-Object -ThrottleLimit $ThrottleLimit -Parallel {
         $id = $_
-        if (-not (Get-Module -Name GPODocumentation)) { Import-Module -Name $using:modulePath }
+        # The helpers are internal, so the work runs inside the module scope of this worker.
+        $workerModule = Get-Module -Name GPODocumentation
+        if (-not $workerModule) { $workerModule = Import-Module -Name $using:modulePath -PassThru }
         try {
-            $rows = @(Invoke-AsCredential -Credential $using:Credential -ArgumentList $id, $using:PoliciesPath -ScriptBlock {
-                    param($gpoId, $policies)
-                    Get-GPORegistrySettingRow -GpoId $gpoId -PoliciesPath $policies
-                })
+            $rows = @(& $workerModule {
+                    param($gpoId, $policies, $credential)
+                    Invoke-AsCredential -Credential $credential -ArgumentList $gpoId, $policies -ScriptBlock {
+                        param($innerId, $innerPolicies)
+                        Get-GPORegistrySettingRow -GpoId $innerId -PoliciesPath $innerPolicies
+                    }
+                } $id $using:PoliciesPath $using:Credential)
             [pscustomobject]@{ GpoId = $id; Row = $rows; Error = $null }
         } catch {
             [pscustomobject]@{ GpoId = $id; Row = @(); Error = $_.Exception.Message }
@@ -4172,6 +4179,12 @@ function Show-GPORunComparison {
         Markers: [ADD ] added, [DEL ] removed, [CHG ] changed.
     .PARAMETER Result
         Output of Compare-GPODocumentation.
+    .PARAMETER ReferenceLabel
+        Label of the earlier run in the title box.
+    .PARAMETER DifferenceLabel
+        Label of the newer run in the title box.
+    .PARAMETER MaxItem
+        Maximum number of lines listed per area.
     .EXAMPLE
         $changes = Compare-GPODocumentation -DomainPath D:\Docs\customer.local -Quiet
         Show-GPORunComparison -Result $changes
@@ -4240,8 +4253,18 @@ function Show-GPOSettingComparison {
     <#
     .SYNOPSIS
         Prints the result of Compare-GPO or Compare-GroupPolicySettings to the console (plain ASCII, colored).
+    .DESCRIPTION
+        Takes the differences of two GPOs or of the applied GPOs of two servers and shows an overview and a table of
+        the details. Compare-GPO and Compare-GroupPolicySettings call it unless -Quiet is used; the colors are skipped
+        when the NO_COLOR environment variable is set.
     .PARAMETER Result
-        Output of Compare-GPO, Compare-GroupPolicySettings or Compare-GPOSettingRow.
+        Output of Compare-GPO, Compare-GroupPolicySettings or Compare-GPOReportFile.
+    .PARAMETER ReferenceLabel
+        Label of the reference in the title box.
+    .PARAMETER DifferenceLabel
+        Label of the compared object in the title box.
+    .PARAMETER MaxItem
+        Maximum number of rows in the detail table.
     .EXAMPLE
         Show-GPOSettingComparison -Result (Compare-GPO -ReferenceName A -DifferenceName B -Quiet) -ReferenceLabel A -DifferenceLabel B
     #>
@@ -5881,22 +5904,19 @@ function Invoke-GPODocumentationCore {
 
 #endregion
 
+# Only the commands an administrator uses on their own are exported. Everything else is an internal building block
+# (listed in docs/reference.md); the tests reach it through GPODocumentation.TestHelper.ps1.
 Export-ModuleMember -Function @(
-    'New-GPODocumentation', 'Invoke-GPODocumentationBatch', 'Read-GPOBatchConfig', 'Resolve-GPOBatchReference',
-    'Send-GPODocumentationNotification', 'New-GPONotice', 'New-GPONotificationPayload', 'Get-GPONotificationState',
-    'Get-EmptyGPO', 'Compare-GPODocumentation', 'Compare-GPO', 'Compare-GPOReportFile', 'Compare-GroupPolicySettings',
+    # document
+    'New-GPODocumentation', 'Invoke-GPODocumentationBatch', 'Send-GPODocumentationNotification',
+    # compare
+    'Compare-GPODocumentation', 'Compare-GPO', 'Compare-GPOReportFile', 'Compare-GroupPolicySettings',
+    # analyze
+    'Get-EmptyGPO', 'Get-GPOCpassword', 'Get-GPORegistryPolicy',
+    # integrity and housekeeping
+    'Test-GPODocumentationIntegrity', 'Write-GPORunManifest', 'Remove-GPOOldRun',
+    # console views of existing results
     'Show-GPODocumentationSummary', 'Show-GPORunComparison', 'Show-GPOSettingComparison',
-    'Get-GPOCpassword', 'Get-GPORegistryPolicy', 'Get-GPORegistrySettingRow', 'Get-GPOReportRegistryRow', 'Get-GPORegistryRowBatch',
-    'Get-GPOSettingConflict', 'Write-GPORunManifest', 'Test-GPODocumentationIntegrity', 'Remove-GPOOldRun',
-    'Import-GPORun', 'Compare-GPORunData', 'New-GPORunComparePage',
-    'Resolve-GPOTarget', 'Invoke-AsCredential',
-    'Get-AppliedGroupPolicies', 'Get-GroupPolicySettings',
-    'Get-GPOSettingRow', 'Compare-GPOSettingRow', 'New-GPOComparePage',
-    'Get-GPOInventory', 'Get-GPOContainerInventory', 'Get-GPOSiteContainerInventory', 'ConvertFrom-GPLink',
-    'ConvertFrom-GPOReportXml', 'Export-GPOReportSet', 'Backup-GPOSet',
-    'ConvertTo-GPOLinkRow', 'Get-GPOEffectiveOrder', 'Get-GPOFinding',
-    'New-GPOSnapshot', 'Compare-GPOSnapshot', 'Save-GPOSnapshot', 'Get-LatestGPOSnapshot',
-    'Import-GPOMetadata', 'Update-GPOMetadataFile', 'Add-GPOChangeLog', 'Get-GPOChangeLog',
-    'Get-GPOChangeOrigin', 'Get-GPOChangeActor', 'Add-GPOChangeOrigin',
-    'New-GPODocumentPage', 'New-GPOIndexPage', 'ConvertTo-SafeFileName', 'Write-Utf8File'
+    # target and credential helpers that are useful on their own
+    'Resolve-GPOTarget', 'Invoke-AsCredential'
 )

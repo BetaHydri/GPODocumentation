@@ -8,7 +8,9 @@ All exported commands with the document that explains them, the general notes, a
 
 ## Command reference
 
-Main commands (all have comment-based help: `Get-Help <command> -Full`):
+The module exports 18 commands, the ones an administrator uses on their own. All have comment-based help with
+description, examples and parameter descriptions (`Get-Help <command> -Full`; a test enforces this). Setting
+conflicts are part of every run (`Conflicts.csv`, see [Findings](findings.md)) and are not a separate command.
 
 | Command | Purpose | Document |
 | --- | --- | --- |
@@ -19,7 +21,6 @@ Main commands (all have comment-based help: `Get-Help <command> -Full`):
 | `Compare-GPOReportFile` | Compares two GPOs offline from report XML files or backup folders | [Comparing](compare.md) |
 | `Compare-GroupPolicySettings` | Compares the applied GPOs of two member servers | [Comparing](compare.md) |
 | `Get-EmptyGPO` | Finds GPOs without settings (linked ones without effect) | [Comparing](compare.md) |
-| `Get-GPOSettingConflict` | Settings configured differently in GPOs of the same container | [Findings](findings.md) |
 | `Get-GPOCpassword` | SYSVOL scan for GPP `cpassword` (MS14-025) | [Findings](findings.md) |
 | `Get-GPORegistryPolicy` | Reads a `registry.pol` file (key, value name, type, data) | [Settings](settings.md) |
 | `Test-GPODocumentationIntegrity`, `Write-GPORunManifest` | Verify or write the SHA-256 manifest of a run | [Automation](automation.md) |
@@ -28,16 +29,25 @@ Main commands (all have comment-based help: `Get-Help <command> -Full`):
 | `Show-GPODocumentationSummary`, `Show-GPORunComparison`, `Show-GPOSettingComparison` | Console summaries of existing results | [Console and validation](console-and-validation.md) |
 | `Resolve-GPOTarget`, `Invoke-AsCredential` | Target domain detection and alternate network credentials | [Cross-forest](cross-forest.md) |
 
-Building blocks (exported for reuse and for the tests): `Get-GPOInventory`, `Get-GPOContainerInventory`,
-`Get-GPOSiteContainerInventory`, `ConvertFrom-GPLink`, `ConvertFrom-GPOReportXml`, `Export-GPOReportSet`, `Backup-GPOSet`,
-`ConvertTo-GPOLinkRow`, `Get-GPOEffectiveOrder`, `Get-GPOFinding`, `Get-GPOSettingRow`, `Compare-GPOSettingRow`,
-`Get-GPORegistrySettingRow`, `Get-GPOReportRegistryRow`, `Get-GPORegistryRowBatch`, `Get-AppliedGroupPolicies`,
-`Get-GroupPolicySettings`, `New-GPOSnapshot`, `Compare-GPOSnapshot`, `Save-GPOSnapshot`, `Get-LatestGPOSnapshot`,
-`Import-GPOMetadata`, `Update-GPOMetadataFile`, `Add-GPOChangeLog`, `Get-GPOChangeLog`, `Get-GPOChangeOrigin`,
-`Get-GPOChangeActor`, `Add-GPOChangeOrigin`, `New-GPONotice`, `New-GPONotificationPayload`, `Get-GPONotificationState`,
-`Read-GPOBatchConfig`, `Resolve-GPOBatchReference`, `Import-GPORun`,
-`Compare-GPORunData`, `New-GPODocumentPage`, `New-GPOIndexPage`, `New-GPOComparePage`, `New-GPORunComparePage`,
-`ConvertTo-SafeFileName`, `Write-Utf8File`.
+### Internal functions (not exported)
+
+Everything else is an internal building block and is not exported, so `Get-Command -Module GPODocumentation` shows
+only the commands above. They are for developers; the tests reach them through `GPODocumentation.TestHelper.ps1`
+and `InModuleScope`. If you really need one, call it with `& (Get-Module GPODocumentation) { <function> ... }`.
+
+| Group | Functions | Purpose |
+| --- | --- | --- |
+| Data collection | `Get-GPOInventory`, `Get-GPOContainerInventory`, `Get-GPOSiteContainerInventory`, `ConvertFrom-GPLink`, `ConvertTo-GPOLinkRow`, `Get-GPOEffectiveOrder` | Read GPOs, links and containers; compute the effective order |
+| Reports and backup | `Export-GPOReportSet`, `ConvertFrom-GPOReportXml`, `Backup-GPOSet` | Native HTML/XML reports, report parsing, GPO backup |
+| Settings | `Get-GPOSettingRow`, `Compare-GPOSettingRow`, `Get-GPORegistrySettingRow`, `Get-GPOReportRegistryRow`, `Get-GPORegistryRowBatch`, `Get-GroupPolicySettings`, `Get-AppliedGroupPolicies` | Flatten and compare settings, read registry values (also in parallel), applied GPOs of a server |
+| Analysis | `Get-GPOFinding`, `Get-GPOSettingConflict` | Security findings and setting conflicts |
+| Snapshot and change log | `New-GPOSnapshot`, `Compare-GPOSnapshot`, `Save-GPOSnapshot`, `Get-LatestGPOSnapshot`, `Add-GPOChangeLog`, `Get-GPOChangeLog`, `Get-GPOChangeOrigin`, `Get-GPOChangeActor`, `Add-GPOChangeOrigin` | Change detection between runs and the origin of a change |
+| Manual fields | `Import-GPOMetadata`, `Update-GPOMetadataFile` | Read and maintain `GPOMetadata.csv` |
+| Run comparison | `Import-GPORun`, `Compare-GPORunData`, `New-GPORunComparePage` | Load and compare two runs |
+| Notifications | `New-GPONotice`, `New-GPONotificationPayload`, `Get-GPONotificationState` | Build notices and payloads, dedup memory |
+| Batch | `Read-GPOBatchConfig`, `Resolve-GPOBatchReference` | Validate the JSON configuration, resolve secret references |
+| HTML output | `New-GPODocumentPage`, `New-GPOIndexPage`, `New-GPOComparePage` | Render the pages |
+| Helpers | `ConvertTo-SafeFileName`, `Write-Utf8File`, `Assert-*` | File names, UTF-8 output, input validation |
 
 The release history is in [CHANGELOG.md](../CHANGELOG.md). A sample configuration for the batch mode is in
 [Examples/batch-config.sample.json](../Examples/batch-config.sample.json).
