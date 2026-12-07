@@ -85,7 +85,7 @@ Voraussetzungen:
 - Namensauflösung (DNS) für die Zieldomäne und Netzwerkzugriff auf einen Domain Controller (ADWS 9389, LDAP, RPC,
   SMB auf SYSVOL).
 - Das Konto braucht Leserechte auf GPOs und Container (Domänen-Admin oder delegiertes „GPO lesen“); für
-  `Compare-GroupPolicySettings` zusätzlich WMI/RPC-Zugriff auf die Server.
+  `Compare-GroupPolicySettings` zusätzlich lokale Administratorrechte auf beiden Servern (Remote-RSoP über WMI/DCOM).
 - Bei einer Vertrauensstellung wird Kerberos verwendet, wenn der KDC des Admin-Forests erreichbar ist, sonst NTLM.
 - Nur Windows (RSAT). Für einen *lokalen* Dateipfad kann sich das Modul nicht als anderes Konto anmelden; als
   `-OutputPath` eine Freigabe verwenden, auf die der aktuelle Benutzer schreiben darf.

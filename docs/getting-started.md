@@ -27,7 +27,7 @@ Compare-GPODocumentation -DomainPath D:\GPO-Dokumentation\corp.local -OutputPath
 # Compare two GPOs (HTML + CSV report)
 Compare-GPO -ReferenceName 'Baseline Win11' -DifferenceName 'Baseline Win11 (Test)' -OutputPath D:\GPO-Vergleich
 
-# Compare the applied GPO settings of two servers
+# Compare the GPO settings that apply to two servers (queried remotely, runs once on this host)
 Compare-GroupPolicySettings -ServerName1 SRV01 -ServerName2 SRV02 -DomainName corp.local `
     -OutputFilePath D:\GPO-Vergleich\Server.csv
 ```
@@ -54,7 +54,7 @@ flowchart TD
     CMP --> CMP1["What changed since the last run"]
     CMP --> CMP2["Two GPOs of a domain"]
     CMP --> CMP3["A GPO against a baseline or backup, offline"]
-    CMP --> CMP4["Applied GPOs of two servers"]
+    CMP --> CMP4["GPOs that apply to two servers<br/>queried remotely"]
     CMP1 --> CMD4["Compare-GPODocumentation<br/>see compare.md"]
     CMP2 --> CMD5["Compare-GPO<br/>see compare.md"]
     CMP3 --> CMD6["Compare-GPOReportFile<br/>see compare.md"]
@@ -81,7 +81,7 @@ flowchart TD
 | see what changed since the previous assessment | `Compare-GPODocumentation` | [Comparing](compare.md) |
 | compare two GPOs of a domain | `Compare-GPO` | [Comparing](compare.md) |
 | compare a GPO with a baseline or a backup without a domain | `Compare-GPOReportFile` | [Comparing](compare.md) |
-| compare the applied GPOs of two servers | `Compare-GroupPolicySettings` | [Comparing](compare.md) |
+| compare the GPOs that apply to two servers (remote query, same domain) | `Compare-GroupPolicySettings` | [Comparing](compare.md) |
 | find GPOs that contain no setting | `Get-EmptyGPO` | [Comparing](compare.md) |
 | send changes and new critical findings to Teams, Slack or a ticket system | `Send-GPODocumentationNotification` | [Notifications](notifications.md) |
 | know who changed a GPO, when and on which DC | `New-GPODocumentation -ResolveChangedBy` | [Change origin](change-origin.md) |

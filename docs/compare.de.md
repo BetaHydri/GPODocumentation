@@ -4,8 +4,16 @@
 
 [Dokumentationsübersicht](README.de.md) > Vergleichen
 
-Alles, was vergleicht: zwei Assessments im Zeitverlauf, zwei GPOs, GPOs aus Dateien, die angewendeten GPOs zweier
-Server und die Suche nach GPOs ohne Einstellungen.
+Alles, was vergleicht: zwei Assessments im Zeitverlauf, zwei GPOs, GPOs aus Dateien, die GPOs, die auf zwei Server
+wirken, und die Suche nach GPOs ohne Einstellungen.
+
+| Befehl | Liest aus | Läuft wo | Braucht |
+| --- | --- | --- | --- |
+| `Compare-GPO` | zwei GPOs einer Domäne (Domänencontroller) | auf deinem Admin-Host, fragt die Domäne ab | Leserecht auf die GPOs |
+| `Compare-GroupPolicySettings` | den GPOs, die auf zwei Server wirken (Remote-RSoP), deren Einstellungen vom Domänencontroller | auf deinem Admin-Host, fragt beide Server aus der Ferne ab | lokaler Admin auf beiden Servern, Leserecht auf die GPOs, beide Server in derselben Domäne |
+| `Compare-GPOReportFile` | Report-XML-Dateien oder Backup-Ordnern | auf deinem Admin-Host, offline | nur Dateizugriff |
+| `Compare-GPODocumentation` | zwei Lauf-Ordnern von `New-GPODocumentation` (CSV-Dateien) | auf deinem Admin-Host, offline | nur Dateizugriff |
+| `Get-EmptyGPO` | allen GPOs einer Domäne (Domänencontroller) | auf deinem Admin-Host, fragt die Domäne ab | Leserecht auf die GPOs |
 
 ## Zwei GPOs und zwei Server vergleichen
 
@@ -13,13 +21,35 @@ Server und die Suche nach GPOs ohne Einstellungen.
 # Zwei GPOs vergleichen (HTML- und CSV-Report)
 Compare-GPO -ReferenceName 'Baseline Win11' -DifferenceName 'Baseline Win11 (Test)' -OutputPath D:\GPO-Vergleich
 
-# Angewendete GPO-Einstellungen zweier Server vergleichen
+# GPO-Einstellungen vergleichen, die auf zwei Server wirken
 Compare-GroupPolicySettings -ServerName1 SRV01 -ServerName2 SRV02 -DomainName corp.local `
     -OutputFilePath D:\GPO-Vergleich\Server.csv
 ```
 
 Beide Befehle akzeptieren `-Credential` für eine andere Domäne, siehe [Cross-Forest](cross-forest.de.md). Ohne
 Domänencontroller `Compare-GPOReportFile` verwenden (unten).
+
+### So arbeitet `Compare-GroupPolicySettings`
+
+Der Befehl wird **einmal auf deinem Admin-Host** ausgeführt. Er führt nichts auf SRV01 oder SRV02 aus und schaut nicht
+in Dateien auf den Servern.
+
+1. Für jeden Server fragt er, welche GPOs auf die **Computerkonfiguration** wirken: ein Remote-Resultant-Set-of-Policy
+   (`Get-GPResultantSetOfPolicy -Computer`, WMI/DCOM). Herausgefilterte oder verweigerte GPOs fehlen.
+2. Danach liest er die **Einstellungen dieser GPOs vom Domänencontroller** (Active Directory und SYSVOL, einschließlich
+   `registry.pol`) und vergleicht die beiden Mengen.
+
+Daraus folgt:
+
+- Das Ergebnis zeigt, was die wirkenden GPOs **aktuell definieren**, nicht was der Server zuletzt verarbeitet hat.
+  Hat ein Server die Richtlinie noch nicht aktualisiert oder wurde eine GPO nach der letzten Aktualisierung geändert,
+  läuft auf dem Server eventuell noch der ältere Stand.
+- Die **Benutzerkonfiguration** und **lokale Richtlinien** sind nicht Teil des Vergleichs.
+- Beide Server müssen in **derselben Domäne** liegen. `-DomainName`, `-Server` und `-Credential` gelten für beide
+  Server. Bei zwei Domänen oder Forests jede Seite dokumentieren und `Compare-GPOReportFile` auf die exportierten
+  Reports oder Backups anwenden.
+- Das Konto (`-Credential`, sonst das aktuelle) braucht **lokale Administratorrechte auf beiden Servern** (Remote-RSoP)
+  und Leserecht auf die GPOs. Für beide Server wird dasselbe Credential verwendet.
 
 ## Zwei Assessments vergleichen (was hat sich geändert?)
 

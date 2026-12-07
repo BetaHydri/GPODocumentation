@@ -6,7 +6,7 @@
 
 GPODocumentation ist ein PowerShell-Modul, das eine **revisionssichere Dokumentation der Active-Directory-
 Gruppenrichtlinien** erstellt (Inventar, Verknüpfungen und Link-Order je OU, effektive Reihenfolge, Einstellungen,
-Change Log, Backup/Rollback) und **GPOs vergleicht**, die angewendeten GPOs von Servern sowie **zwei Assessments im
+Change Log, Backup/Rollback) und **GPOs vergleicht**, die GPOs, die auf zwei Server wirken (Remote-Abfrage vom Admin-Host), sowie **zwei Assessments im
 Zeitverlauf**. Diese Übersicht zeigt, wie die Teile zusammenhängen und welches Dokument Sie brauchen.
 
 ## Gesamtablauf

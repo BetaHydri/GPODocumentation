@@ -6,7 +6,7 @@ English | [Deutsch](README.de.md)
 
 GPODocumentation is a PowerShell module that creates **revision-proof documentation of Active Directory Group
 Policy** (inventory, links and Link Order per OU, effective precedence, settings, change log, backup/rollback) and
-**compares GPOs**, the applied GPOs of servers, and **two assessments over time**. This index shows how the pieces fit
+**compares GPOs**, the GPOs that apply to two servers (queried remotely from the admin host), and **two assessments over time**. This index shows how the pieces fit
 together and which document you need.
 
 ## Overall flow

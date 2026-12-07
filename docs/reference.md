@@ -12,6 +12,11 @@ The module exports 18 commands, the ones an administrator uses on their own. All
 description, examples and parameter descriptions (`Get-Help <command> -Full`; a test enforces this). Setting
 conflicts are part of every run (`Conflicts.csv`, see [Findings](findings.md)) and are not a separate command.
 
+All commands run on the host where you start them (your admin host) and query domain controllers or servers
+remotely; nothing is installed or executed on the servers. `Compare-GPOReportFile`, `Compare-GPODocumentation`,
+`Get-GPORegistryPolicy`, `Test-GPODocumentationIntegrity`, `Show-*` and `Remove-GPOOldRun` work on local files only and
+need no domain. Details per comparison command: [Comparing](compare.md).
+
 | Command | Purpose | Document |
 | --- | --- | --- |
 | `New-GPODocumentation` | Documents a domain: index, GPO pages, CSV files, backup, change log | [Output](output.md) |
@@ -19,7 +24,7 @@ conflicts are part of every run (`Conflicts.csv`, see [Findings](findings.md)) a
 | `Compare-GPODocumentation` | Compares two documentation runs (what changed?) | [Comparing](compare.md) |
 | `Compare-GPO` | Compares two GPOs of a domain | [Comparing](compare.md) |
 | `Compare-GPOReportFile` | Compares two GPOs offline from report XML files or backup folders | [Comparing](compare.md) |
-| `Compare-GroupPolicySettings` | Compares the applied GPOs of two member servers | [Comparing](compare.md) |
+| `Compare-GroupPolicySettings` | Compares the settings of the GPOs that apply to two member servers of one domain; runs on your admin host and queries the servers remotely (RSoP), reads the settings from the domain controller | [Comparing](compare.md) |
 | `Get-EmptyGPO` | Finds GPOs without settings (linked ones without effect) | [Comparing](compare.md) |
 | `Get-GPOCpassword` | SYSVOL scan for GPP `cpassword` (MS14-025) | [Findings](findings.md) |
 | `Get-GPORegistryPolicy` | Reads a `registry.pol` file (key, value name, type, data) | [Settings](settings.md) |
@@ -39,7 +44,7 @@ and `InModuleScope`. If you really need one, call it with `& (Get-Module GPODocu
 | --- | --- | --- |
 | Data collection | `Get-GPOInventory`, `Get-GPOContainerInventory`, `Get-GPOSiteContainerInventory`, `ConvertFrom-GPLink`, `ConvertTo-GPOLinkRow`, `Get-GPOEffectiveOrder` | Read GPOs, links and containers; compute the effective order |
 | Reports and backup | `Export-GPOReportSet`, `ConvertFrom-GPOReportXml`, `Backup-GPOSet` | Native HTML/XML reports, report parsing, GPO backup |
-| Settings | `Get-GPOSettingRow`, `Compare-GPOSettingRow`, `Get-GPORegistrySettingRow`, `Get-GPOReportRegistryRow`, `Get-GPORegistryRowBatch`, `Get-GroupPolicySettings`, `Get-AppliedGroupPolicies` | Flatten and compare settings, read registry values (also in parallel), applied GPOs of a server |
+| Settings | `Get-GPOSettingRow`, `Compare-GPOSettingRow`, `Get-GPORegistrySettingRow`, `Get-GPOReportRegistryRow`, `Get-GPORegistryRowBatch`, `Get-GroupPolicySettings`, `Get-AppliedGroupPolicies` | Flatten and compare settings, read registry values (also in parallel), remote RSoP: which GPOs apply to a server |
 | Analysis | `Get-GPOFinding`, `Get-GPOSettingConflict` | Security findings and setting conflicts |
 | Snapshot and change log | `New-GPOSnapshot`, `Compare-GPOSnapshot`, `Save-GPOSnapshot`, `Get-LatestGPOSnapshot`, `Add-GPOChangeLog`, `Get-GPOChangeLog`, `Get-GPOChangeOrigin`, `Get-GPOChangeActor`, `Add-GPOChangeOrigin` | Change detection between runs and the origin of a change |
 | Manual fields | `Import-GPOMetadata`, `Update-GPOMetadataFile` | Read and maintain `GPOMetadata.csv` |

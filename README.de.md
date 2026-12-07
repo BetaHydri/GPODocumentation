@@ -6,7 +6,7 @@
 
 PowerShell-Modul, das eine **revisionssichere Dokumentation der Active-Directory-Gruppenrichtlinien** erstellt
 (Inventar, Verknüpfungen und Link-Order je OU, effektive Reihenfolge, Einstellungen, Change Log,
-Backup/Rollback) und **GPOs vergleicht**, die angewendeten GPOs von Servern sowie **zwei Assessments im
+Backup/Rollback) und **GPOs vergleicht**, die GPOs, die auf zwei Server wirken (Remote-Abfrage vom Admin-Host), sowie **zwei Assessments im
 Zeitverlauf** (was hat sich seit der letzten Dokumentation geändert). Es kann über ein Konto aus einem
 Admin-Forest einen anderen Forest bzw. eine andere Domäne dokumentieren.
 
@@ -14,8 +14,8 @@ Admin-Forest einen anderen Forest bzw. eine andere Domäne dokumentieren.
 
 - **Dokumentation** einer Domäne: Index, eine Seite je GPO, native Reports, Backup, CSV-Dateien, Change Log
   ([Ausgabe](docs/output.de.md))
-- **Vergleichen** von zwei Assessments, zwei GPOs, GPOs aus Dateien und Baselines sowie den angewendeten GPOs zweier
-  Server ([Vergleichen](docs/compare.de.md))
+- **Vergleichen** von zwei Assessments, zwei GPOs, GPOs aus Dateien und Baselines sowie den GPOs, die auf zwei Server wirken
+  (Remote-Abfrage vom Admin-Host) ([Vergleichen](docs/compare.de.md))
 - **Sicherheits- und Hygiene-Prüfungen** (`cpassword`, Delegation, hängende Links) und Einstellungskonflikte
   ([Prüfungen](docs/findings.de.md))
 - **Registry-Werte** (Schlüssel, Wertname, Typ, Daten) Administrativer Vorlagen ([Einstellungen](docs/settings.de.md))

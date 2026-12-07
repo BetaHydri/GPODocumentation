@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - docs/reference lists the 18 public commands and, separately, all internal functions with their purpose.
 - Completed the help of `Invoke-AsCredential`, `Show-GPORunComparison` and `Show-GPOSettingComparison`.
+- Made clear how `Compare-GroupPolicySettings` works: it runs once on the admin host, asks which GPOs apply to each
+  server by remote RSoP, reads their settings from the domain controller (current definition, not the last processed
+  state), covers the computer configuration only, needs both servers in one domain and local administrator rights on
+  both. A table in docs/compare shows where each comparison command runs and what it reads; the wording "applied GPOs"
+  was replaced throughout.
 
 ## [1.10.2] - 2026-12-07
 

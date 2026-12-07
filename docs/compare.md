@@ -4,8 +4,16 @@ English | [Deutsch](compare.de.md)
 
 [Documentation index](README.md) > Comparing
 
-Everything that compares: two assessments over time, two GPOs, GPOs from files, the applied GPOs of two servers,
+Everything that compares: two assessments over time, two GPOs, GPOs from files, the GPOs that apply to two servers,
 and the search for GPOs without settings.
+
+| Command | Reads from | Runs where | Needs |
+| --- | --- | --- | --- |
+| `Compare-GPO` | two GPOs in one domain (domain controller) | on your admin host, queries the domain | read access to the GPOs |
+| `Compare-GroupPolicySettings` | the GPOs that apply to two servers (remote RSoP), their settings from the domain controller | on your admin host, queries both servers remotely | local admin on both servers, read access to the GPOs, both servers in the same domain |
+| `Compare-GPOReportFile` | report XML files or backup folders | on your admin host, offline | file access only |
+| `Compare-GPODocumentation` | two run folders of `New-GPODocumentation` (CSV files) | on your admin host, offline | file access only |
+| `Get-EmptyGPO` | all GPOs of a domain (domain controller) | on your admin host, queries the domain | read access to the GPOs |
 
 ## Compare two GPOs and two servers
 
@@ -13,13 +21,33 @@ and the search for GPOs without settings.
 # Compare two GPOs (HTML + CSV report)
 Compare-GPO -ReferenceName 'Baseline Win11' -DifferenceName 'Baseline Win11 (Test)' -OutputPath D:\GPO-Vergleich
 
-# Compare the applied GPO settings of two servers
+# Compare the GPO settings that apply to two servers
 Compare-GroupPolicySettings -ServerName1 SRV01 -ServerName2 SRV02 -DomainName corp.local `
     -OutputFilePath D:\GPO-Vergleich\Server.csv
 ```
 
 Both commands accept `-Credential` for another domain, see [Cross-forest](cross-forest.md). Without a domain
 controller, use `Compare-GPOReportFile` (below).
+
+### How `Compare-GroupPolicySettings` works
+
+The command is run **once, on your admin host**. It does not run anything on SRV01 or SRV02 and does not look at
+files on the servers.
+
+1. For each server it asks which GPOs apply to the **computer configuration**: a remote Resultant Set of Policy
+   (`Get-GPResultantSetOfPolicy -Computer`, WMI/DCOM). GPOs that are filtered out or denied are left out.
+2. It then reads the **settings of those GPOs from the domain controller** (Active Directory and SYSVOL, including
+   `registry.pol`) and compares the two sets.
+
+Consequences:
+
+- The result shows what the applied GPOs **currently define**, not what the server last processed. If a server has
+  not refreshed its policy yet, or a GPO was edited after the last refresh, the server may still run the older state.
+- The **user configuration** and **local policies** are not part of the comparison.
+- Both servers must be in the **same domain**. `-DomainName`, `-Server` and `-Credential` apply to both servers. For
+  two domains or forests, document each side and use `Compare-GPOReportFile` on the exported reports or backups.
+- The account (`-Credential`, otherwise the current one) needs **local administrator rights on both servers**
+  (remote RSoP) and read access to the GPOs. One credential is used for both servers.
 
 ## Compare two assessments (what changed?)
 

@@ -27,7 +27,7 @@ Compare-GPODocumentation -DomainPath D:\GPO-Dokumentation\corp.local -OutputPath
 # Zwei GPOs vergleichen (HTML- und CSV-Report)
 Compare-GPO -ReferenceName 'Baseline Win11' -DifferenceName 'Baseline Win11 (Test)' -OutputPath D:\GPO-Vergleich
 
-# Angewendete GPO-Einstellungen zweier Server vergleichen
+# GPO-Einstellungen vergleichen, die auf zwei Server wirken (Remote-Abfrage, läuft einmal auf diesem Host)
 Compare-GroupPolicySettings -ServerName1 SRV01 -ServerName2 SRV02 -DomainName corp.local `
     -OutputFilePath D:\GPO-Vergleich\Server.csv
 ```
@@ -54,7 +54,7 @@ flowchart TD
     CMP --> CMP1["Was hat sich seit dem letzten Lauf geändert"]
     CMP --> CMP2["Zwei GPOs einer Domäne"]
     CMP --> CMP3["Eine GPO gegen Baseline oder Backup, offline"]
-    CMP --> CMP4["Angewendete GPOs zweier Server"]
+    CMP --> CMP4["GPOs, die auf zwei Server wirken<br/>Remote-Abfrage"]
     CMP1 --> CMD4["Compare-GPODocumentation<br/>siehe compare.de.md"]
     CMP2 --> CMD5["Compare-GPO<br/>siehe compare.de.md"]
     CMP3 --> CMD6["Compare-GPOReportFile<br/>siehe compare.de.md"]
@@ -81,7 +81,7 @@ flowchart TD
 | sehen, was sich seit dem letzten Assessment geändert hat | `Compare-GPODocumentation` | [Vergleichen](compare.de.md) |
 | zwei GPOs einer Domäne vergleichen | `Compare-GPO` | [Vergleichen](compare.de.md) |
 | eine GPO ohne Domäne mit einer Baseline oder einem Backup vergleichen | `Compare-GPOReportFile` | [Vergleichen](compare.de.md) |
-| die angewendeten GPOs zweier Server vergleichen | `Compare-GroupPolicySettings` | [Vergleichen](compare.de.md) |
+| die GPOs vergleichen, die auf zwei Server wirken (Remote-Abfrage, gleiche Domäne) | `Compare-GroupPolicySettings` | [Vergleichen](compare.de.md) |
 | GPOs finden, die keine Einstellung enthalten | `Get-EmptyGPO` | [Vergleichen](compare.de.md) |
 | Änderungen und neue kritische Findings an Teams, Slack oder ein Ticketsystem senden | `Send-GPODocumentationNotification` | [Benachrichtigungen](notifications.de.md) |
 | wissen, wer eine GPO wann und auf welchem DC geändert hat | `New-GPODocumentation -ResolveChangedBy` | [Änderungsherkunft](change-origin.de.md) |

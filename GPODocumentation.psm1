@@ -1627,10 +1627,17 @@ function Get-GroupPolicySettings {
 function Compare-GroupPolicySettings {
     <#
     .SYNOPSIS
-        Compares the applied Group Policy settings of two member servers.
+        Compares the Group Policy settings that apply to two member servers.
     .DESCRIPTION
+        Runs on ONE admin host and queries both servers remotely; nothing is executed on the servers. For each server
+        the list of GPOs that apply to its computer configuration is read with a remote Resultant Set of Policy
+        (WMI/DCOM, needs local administrator rights on the server). The settings of those GPOs are then read from
+        the domain controller (Active Directory and SYSVOL), so the result shows what the GPOs currently define,
+        not what the server last processed. The user configuration and local policies are not included.
+        Both servers must be in the same domain (-DomainName, -Server and -Credential apply to both).
         Without -DomainName the domain of the computer the tool runs on is used. Use -Credential to
-        authenticate as an account from another forest (admin forest).
+        authenticate as an account from another forest (admin forest); it needs administrator rights on both
+        servers and read access to the GPOs.
     .PARAMETER ServerName1
         Reference server.
     .PARAMETER ServerName2

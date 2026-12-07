@@ -13,6 +13,12 @@ Quelltext mit Beschreibung, Beispielen und Parameterbeschreibungen (`Get-Help <B
 Einstellungskonflikte sind Teil jedes Laufs (`Conflicts.csv`, siehe [Prüfungen](findings.de.md)) und kein eigener
 Befehl.
 
+Alle Befehle laufen auf dem Host, auf dem du sie startest (dein Admin-Host), und fragen Domänencontroller oder Server
+aus der Ferne ab; auf den Servern wird nichts installiert oder ausgeführt. `Compare-GPOReportFile`,
+`Compare-GPODocumentation`, `Get-GPORegistryPolicy`, `Test-GPODocumentationIntegrity`, `Show-*` und `Remove-GPOOldRun`
+arbeiten nur mit lokalen Dateien und brauchen keine Domäne. Details zu den Vergleichsbefehlen:
+[Vergleichen](compare.de.md).
+
 | Befehl | Zweck | Dokument |
 | --- | --- | --- |
 | `New-GPODocumentation` | Dokumentiert eine Domäne: Index, GPO-Seiten, CSV-Dateien, Backup, Change Log | [Ausgabe](output.de.md) |
@@ -20,7 +26,7 @@ Befehl.
 | `Compare-GPODocumentation` | Vergleicht zwei Dokumentationsläufe (was hat sich geändert?) | [Vergleichen](compare.de.md) |
 | `Compare-GPO` | Vergleicht zwei GPOs einer Domäne | [Vergleichen](compare.de.md) |
 | `Compare-GPOReportFile` | Vergleicht zwei GPOs offline aus Report-XML-Dateien oder Backup-Ordnern | [Vergleichen](compare.de.md) |
-| `Compare-GroupPolicySettings` | Vergleicht die angewendeten GPOs zweier Member-Server | [Vergleichen](compare.de.md) |
+| `Compare-GroupPolicySettings` | Vergleicht die Einstellungen der GPOs, die auf zwei Member-Server einer Domäne wirken; läuft auf deinem Admin-Host und fragt die Server aus der Ferne ab (RSoP), liest die Einstellungen vom Domänencontroller | [Vergleichen](compare.de.md) |
 | `Get-EmptyGPO` | Findet GPOs ohne Einstellungen (verknüpfte ohne Wirkung) | [Vergleichen](compare.de.md) |
 | `Get-GPOCpassword` | SYSVOL-Scan auf GPP-`cpassword` (MS14-025) | [Prüfungen](findings.de.md) |
 | `Get-GPORegistryPolicy` | Liest eine `registry.pol` (Schlüssel, Wertname, Typ, Daten) | [Einstellungen](settings.de.md) |
@@ -40,7 +46,7 @@ Befehle oben. Sie sind für Entwickler gedacht; die Tests erreichen sie über `G
 | --- | --- | --- |
 | Datenerfassung | `Get-GPOInventory`, `Get-GPOContainerInventory`, `Get-GPOSiteContainerInventory`, `ConvertFrom-GPLink`, `ConvertTo-GPOLinkRow`, `Get-GPOEffectiveOrder` | GPOs, Verknüpfungen und Container lesen; effektive Reihenfolge berechnen |
 | Reports und Backup | `Export-GPOReportSet`, `ConvertFrom-GPOReportXml`, `Backup-GPOSet` | Native HTML-/XML-Reports, Report-Parsing, GPO-Backup |
-| Einstellungen | `Get-GPOSettingRow`, `Compare-GPOSettingRow`, `Get-GPORegistrySettingRow`, `Get-GPOReportRegistryRow`, `Get-GPORegistryRowBatch`, `Get-GroupPolicySettings`, `Get-AppliedGroupPolicies` | Einstellungen abflachen und vergleichen, Registry-Werte lesen (auch parallel), angewendete GPOs eines Servers |
+| Einstellungen | `Get-GPOSettingRow`, `Compare-GPOSettingRow`, `Get-GPORegistrySettingRow`, `Get-GPOReportRegistryRow`, `Get-GPORegistryRowBatch`, `Get-GroupPolicySettings`, `Get-AppliedGroupPolicies` | Einstellungen abflachen und vergleichen, Registry-Werte lesen (auch parallel), Remote-RSoP: welche GPOs auf einen Server wirken |
 | Analyse | `Get-GPOFinding`, `Get-GPOSettingConflict` | Sicherheits-Findings und Einstellungskonflikte |
 | Snapshot und Change Log | `New-GPOSnapshot`, `Compare-GPOSnapshot`, `Save-GPOSnapshot`, `Get-LatestGPOSnapshot`, `Add-GPOChangeLog`, `Get-GPOChangeLog`, `Get-GPOChangeOrigin`, `Get-GPOChangeActor`, `Add-GPOChangeOrigin` | Änderungserkennung zwischen Läufen und Herkunft einer Änderung |
 | Manuelle Felder | `Import-GPOMetadata`, `Update-GPOMetadataFile` | `GPOMetadata.csv` lesen und pflegen |

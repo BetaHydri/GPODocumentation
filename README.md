@@ -6,14 +6,14 @@
 
 PowerShell module that creates **revision-proof documentation of Active Directory Group Policy** (inventory,
 links and Link Order per OU, effective precedence, settings, change log, backup/rollback) and **compares GPOs**,
-the applied GPOs of servers, and **two assessments over time** (what changed since the last documentation).
+the GPOs that apply to two servers (queried remotely from the admin host), and **two assessments over time** (what changed since the last documentation).
 It can document another forest/domain from an admin forest account.
 
 ## Key features
 
 - **Documentation** of a domain: index, one page per GPO, native reports, backup, CSV files, change log
   ([Output](docs/output.md))
-- **Compare** two assessments, two GPOs, GPOs from files and baselines, and the applied GPOs of two servers
+- **Compare** two assessments, two GPOs, GPOs from files and baselines, and the GPOs that apply to two servers (remote query from the admin host)
   ([Comparing](docs/compare.md))
 - **Security and hygiene checks** (`cpassword`, delegation, dangling links) and setting conflicts
   ([Findings](docs/findings.md))
