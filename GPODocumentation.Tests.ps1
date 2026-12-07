@@ -677,3 +677,288 @@ Describe 'Console output (plain ASCII, no pipeline output)' {
         }
     }
 }
+
+Describe 'Security findings, comments and stale GPOs' {
+    BeforeAll {
+        function New-TestGpo {
+            param([object[]]$Permissions, $Modified = (Get-Date), $Description = 'A comment')
+            [pscustomobject]@{
+                Id = 'g1'; DisplayName = 'X'; Status = 'AllSettingsEnabled'; Description = $Description; ModificationTime = $Modified
+                ComputerVersionAD = 1; ComputerVersionSysvol = 1; UserVersionAD = 1; UserVersionSysvol = 1
+                SecurityFiltering = @('Authenticated Users'); Permissions = $Permissions
+            }
+        }
+        function New-TestAce($Name, $Sid, $Permission, [bool]$Denied = $false) {
+            [pscustomobject]@{ Name = $Name; Sid = $Sid; TrusteeType = 'Group'; Permission = $Permission; Denied = $Denied; Inherited = $false }
+        }
+        $script:Domain = 'S-1-5-21-111-222-333'
+        $script:StandardAcl = @(
+            (New-TestAce 'Authenticated Users' 'S-1-5-11' 'GpoRead')
+            (New-TestAce 'Domain Admins' "$script:Domain-512" 'GpoEditDeleteModifySecurity')
+            (New-TestAce 'Enterprise Admins' 'S-1-5-21-999-888-777-519' 'GpoEditDeleteModifySecurity')
+            (New-TestAce 'SYSTEM' 'S-1-5-18' 'GpoEditDeleteModifySecurity')
+            (New-TestAce 'ENTERPRISE DOMAIN CONTROLLERS' 'S-1-5-9' 'GpoRead')
+        )
+        $script:Linked = @([pscustomobject]@{ Enabled = $true })
+        $script:Codes = { param($gpo, $extra) @(Get-GPOFinding -Gpo $gpo -LinkRow $script:Linked -ReportInfo $null @extra).Code }
+    }
+
+    It 'reports nothing for a standard delegation' {
+        (& $script:Codes (New-TestGpo $script:StandardAcl) @{}) | Should -BeNullOrEmpty
+    }
+
+    It 'flags a GPO that neither Authenticated Users nor Domain Computers can read (MS16-072)' {
+        $acl = @((New-TestAce 'Marketing' "$script:Domain-1105" 'GpoApply'), (New-TestAce 'Domain Admins' "$script:Domain-512" 'GpoEditDeleteModifySecurity'))
+        (& $script:Codes (New-TestGpo $acl) @{}) | Should -Contain 'NoAuthenticatedUsersRead'
+    }
+
+    It 'accepts Domain Computers or a localized Authenticated Users name because it checks SIDs' {
+        $acl = @((New-TestAce 'Domaenencomputer' "$script:Domain-515" 'GpoRead'))
+        (& $script:Codes (New-TestGpo $acl) @{}) | Should -Not -Contain 'NoAuthenticatedUsersRead'
+        $acl = @((New-TestAce 'Authentifizierte Benutzer' 'S-1-5-11' 'GpoRead'))
+        (& $script:Codes (New-TestGpo $acl) @{}) | Should -Not -Contain 'NoAuthenticatedUsersRead'
+    }
+
+    It 'ignores denied entries when looking for read permission' {
+        $acl = @((New-TestAce 'Authenticated Users' 'S-1-5-11' 'GpoRead' $true))
+        (& $script:Codes (New-TestGpo $acl) @{}) | Should -Contain 'NoAuthenticatedUsersRead'
+    }
+
+    It 'flags non-administrative editors but not admin groups, SYSTEM or Group Policy Creator Owners' {
+        $acl = $script:StandardAcl + @((New-TestAce 'Helpdesk' "$script:Domain-1105" 'GpoEdit'), (New-TestAce 'GP Creator Owners' "$script:Domain-520" 'GpoEdit'))
+        $codes = & $script:Codes (New-TestGpo $acl) @{}
+        $codes | Should -Contain 'NonAdminEdit'
+        $text = (Get-GPOFinding -Gpo (New-TestGpo $acl) -LinkRow $script:Linked -ReportInfo $null | Where-Object Code -eq 'NonAdminEdit').Text
+        $text | Should -Match 'Helpdesk'
+        $text | Should -Not -Match 'Creator'
+        $text | Should -Not -Match 'Domain Admins'
+    }
+
+    It 'flags unresolved SIDs in the ACL' {
+        $acl = $script:StandardAcl + @((New-TestAce 'S-1-5-21-111-222-333-4001' 'S-1-5-21-111-222-333-4001' 'GpoRead'))
+        (& $script:Codes (New-TestGpo $acl) @{}) | Should -Contain 'UnknownTrustee'
+    }
+
+    It 'skips delegation checks when permissions are unknown (not readable or old data)' {
+        (& $script:Codes (New-TestGpo $null) @{}) | Should -BeNullOrEmpty
+    }
+
+    It 'reports a cpassword with the file name and stale GPOs only when enabled' {
+        $gpo = New-TestGpo $script:StandardAcl (Get-Date).AddDays(-900)
+        (& $script:Codes $gpo @{ CpasswordFile = 'Machine\Preferences\Groups\Groups.xml' }) | Should -Contain 'CpasswordFound'
+        (& $script:Codes $gpo @{}) | Should -Not -Contain 'Stale'
+        (& $script:Codes $gpo @{ StaleAfterDays = 365 }) | Should -Contain 'Stale'
+        (& $script:Codes (New-TestGpo $script:StandardAcl) @{ StaleAfterDays = 365 }) | Should -Not -Contain 'Stale'
+    }
+
+    It 'reports a missing GPO comment only with -RequireComment' {
+        (& $script:Codes (New-TestGpo $script:StandardAcl (Get-Date) '') @{}) | Should -Not -Contain 'NoComment'
+        (& $script:Codes (New-TestGpo $script:StandardAcl (Get-Date) '') @{ RequireComment = $true }) | Should -Contain 'NoComment'
+        (& $script:Codes (New-TestGpo $script:StandardAcl) @{ RequireComment = $true }) | Should -Not -Contain 'NoComment'
+    }
+}
+
+Describe 'Get-GPOCpassword' {
+    BeforeAll {
+        $script:Policies = Join-Path $TestDrive 'SYSVOL\corp.local\Policies'
+        function New-PolicyFile($id, $relative, $content) {
+            $path = Join-Path $script:Policies ('{{{0}}}\{1}' -f $id, $relative)
+            $null = New-Item -ItemType Directory -Path (Split-Path $path -Parent) -Force
+            Set-Content -LiteralPath $path -Value $content
+        }
+        New-PolicyFile 'AAAAAAAA-0000-0000-0000-000000000001' 'Machine\Preferences\Groups\Groups.xml' '<Groups><User name="x"><Properties cpassword="SECRETVALUE123" userName="adm"/></User></Groups>'
+        New-PolicyFile 'BBBBBBBB-0000-0000-0000-000000000002' 'Machine\Preferences\Groups\Groups.xml' '<Groups><User name="x"><Properties cpassword="" userName="adm"/></User></Groups>'
+        New-PolicyFile 'CCCCCCCC-0000-0000-0000-000000000003' 'User\Preferences\Drives\Drives.xml' '<Drives><Drive><Properties path="\\s\x"/></Drive></Drives>'
+        New-PolicyFile 'DDDDDDDD-0000-0000-0000-000000000004' 'User\Preferences\Printers\Printers.xml' '<Printers><SharedPrinter><Properties cpassword="PRINTERSECRET" /></SharedPrinter></Printers>'
+    }
+
+    It 'finds non-empty cpassword attributes, ignores empty ones and never returns the password' {
+        $result = @(Get-GPOCpassword -PoliciesPath $script:Policies -GpoId @(
+                'aaaaaaaa-0000-0000-0000-000000000001', 'bbbbbbbb-0000-0000-0000-000000000002',
+                'cccccccc-0000-0000-0000-000000000003', 'dddddddd-0000-0000-0000-000000000004'))
+        $hits = @($result | Where-Object { -not $_.ReadError })
+        $hits.GpoId | Should -Be @('aaaaaaaa-0000-0000-0000-000000000001', 'dddddddd-0000-0000-0000-000000000004')
+        $hits[0].File | Should -Be 'Machine\Preferences\Groups\Groups.xml'
+        ($result | Out-String) | Should -Not -Match 'SECRETVALUE123|PRINTERSECRET'
+    }
+
+    It 'never treats an unreadable or missing GPO folder as clean' {
+        $result = @(Get-GPOCpassword -PoliciesPath $script:Policies -GpoId 'eeeeeeee-0000-0000-0000-000000000005')
+        $result.Count | Should -Be 1
+        $result[0].ReadError | Should -Match 'Folder not found'
+    }
+
+    It 'builds the SYSVOL path from domain and server and needs both' {
+        { Get-GPOCpassword -GpoId 'x' } | Should -Throw '*-Domain and -Server*'
+        { Get-GPOCpassword -GpoId 'x' -Domain 'corp.local' -Server 'bad server' } | Should -Throw '*not a valid server name*'
+    }
+}
+
+Describe 'Get-GPOSettingConflict' {
+    BeforeAll {
+        function New-Eff($target, $prec, $id, $name) { [pscustomobject]@{ Target = $target; Precedence = $prec; GpoId = $id; GpoName = $name } }
+        function New-Set($setting, $value, $category = 'Administrative Vorlagen', $scope = 'Computer') {
+            [pscustomobject]@{ Scope = $scope; Category = $category; Setting = $setting; Value = $value }
+        }
+        $script:Effective = @(
+            (New-Eff 'OU=A' 1 'g1' 'High')
+            (New-Eff 'OU=A' 2 'g2' 'Low')
+            (New-Eff 'OU=B' 1 'g1' 'High')
+            (New-Eff 'OU=B' 2 'g2' 'Low')
+            (New-Eff 'OU=C' 1 'g3' 'Solo')
+        )
+        $script:Settings = @{
+            g1 = @((New-Set 'Policy1' 'Enabled'), (New-Set 'Same' 'x'), (New-Set 'List' 'a' 'Skripts'))
+            g2 = @((New-Set 'Policy1' 'Disabled'), (New-Set 'Same' 'x'), (New-Set 'List' 'b' 'Skripts'), (New-Set 'OnlyLow' '1'))
+            g3 = @((New-Set 'Policy1' 'Enabled'))
+        }
+        $script:Conflict = @(Get-GPOSettingConflict -EffectiveOrder $script:Effective -SettingsByGpoId $script:Settings)
+    }
+
+    It 'reports the winner by precedence and the overridden GPO with both values' {
+        $script:Conflict.Count | Should -Be 1
+        $script:Conflict[0].Setting | Should -Be 'Policy1'
+        $script:Conflict[0].WinnerGpo | Should -Be 'High'
+        $script:Conflict[0].WinnerValue | Should -Be 'Enabled'
+        $script:Conflict[0].OverriddenGpo | Should -Be 'Low'
+        $script:Conflict[0].OverriddenValue | Should -Be 'Disabled'
+    }
+
+    It 'merges identical conflicts of several containers' {
+        $script:Conflict[0].TargetCount | Should -Be 2
+        $script:Conflict[0].Targets | Should -Match 'OU=A'
+        $script:Conflict[0].Targets | Should -Match 'OU=B'
+    }
+
+    It 'ignores equal values, settings in one GPO only and list-like categories' {
+        $script:Conflict.Setting | Should -Not -Contain 'Same'
+        $script:Conflict.Setting | Should -Not -Contain 'OnlyLow'
+        $script:Conflict.Setting | Should -Not -Contain 'List'
+    }
+
+    It 'returns nothing without effective GPOs' {
+        @(Get-GPOSettingConflict -EffectiveOrder @() -SettingsByGpoId @{}).Count | Should -Be 0
+    }
+}
+
+Describe 'Run manifest, integrity and retention' {
+    BeforeAll {
+        function New-FakeRun($root, $name) {
+            $dir = Join-Path $root $name
+            $null = New-Item -ItemType Directory -Path (Join-Path $dir 'GPOs') -Force
+            Set-Content -LiteralPath (Join-Path $dir 'Inventory.csv') -Value 'x'
+            Set-Content -LiteralPath (Join-Path $dir 'GPOs\a b.html') -Value '<html>a</html>'
+            $dir
+        }
+        $script:Root = Join-Path $TestDrive 'integrity'
+        $script:RunDir = New-FakeRun $script:Root '20261201-100000'
+        $script:Manifest = Write-GPORunManifest -RunPath $script:RunDir
+    }
+
+    It 'writes a sha256sum compatible manifest with relative paths' {
+        $lines = Get-Content -LiteralPath $script:Manifest
+        $lines.Count | Should -Be 2
+        $lines | Should -Contain ('{0} *Inventory.csv' -f (Get-FileHash -LiteralPath (Join-Path $script:RunDir 'Inventory.csv') -Algorithm SHA256).Hash.ToLowerInvariant())
+        ($lines -join "`n") | Should -Match '\*GPOs/a b\.html'
+    }
+
+    It 'verifies an untouched run and detects modified, missing and added files' {
+        Test-GPODocumentationIntegrity -RunPath $script:RunDir -Quiet | Should -BeTrue
+        Add-Content -LiteralPath (Join-Path $script:RunDir 'Inventory.csv') -Value 'tampered'
+        Remove-Item -LiteralPath (Join-Path $script:RunDir 'GPOs\a b.html')
+        Set-Content -LiteralPath (Join-Path $script:RunDir 'new.txt') -Value 'x'
+        $result = @(Test-GPODocumentationIntegrity -RunPath $script:RunDir)
+        ($result | Where-Object Path -eq 'Inventory.csv').Status | Should -Be 'Modified'
+        ($result | Where-Object Path -eq 'GPOs/a b.html').Status | Should -Be 'Missing'
+        ($result | Where-Object Path -eq 'new.txt').Status | Should -Be 'Added'
+        Test-GPODocumentationIntegrity -RunPath $script:RunDir -Quiet | Should -BeFalse
+    }
+
+    It 'fails clearly without a manifest' {
+        $plain = Join-Path $TestDrive 'plain'
+        $null = New-Item -ItemType Directory -Path $plain
+        { Test-GPODocumentationIntegrity -RunPath $plain } | Should -Throw '*No Manifest.sha256*'
+    }
+
+    It 'keeps the newest runs, touches nothing else, and honors -WhatIf' {
+        $domain = Join-Path $TestDrive 'retention'
+        foreach ($name in '20261201-100000', '20261202-100000', '20261203-100000', '20261204-100000') { $null = New-FakeRun $domain $name }
+        $null = New-Item -ItemType Directory -Path (Join-Path $domain 'State') -Force
+        Set-Content -LiteralPath (Join-Path $domain 'ChangeLog.csv') -Value 'x'
+        Remove-GPOOldRun -DomainPath $domain -Keep 2 -WhatIf | Should -BeNullOrEmpty
+        @(Get-ChildItem -LiteralPath $domain -Directory -Filter '2026*').Count | Should -Be 4
+        $removed = @(Remove-GPOOldRun -DomainPath $domain -Keep 2 -Confirm:$false)
+        $removed.Count | Should -Be 2
+        (Get-ChildItem -LiteralPath $domain -Directory -Filter '2026*').Name | Should -Be @('20261203-100000', '20261204-100000')
+        Test-Path (Join-Path $domain 'State') | Should -BeTrue
+        Test-Path (Join-Path $domain 'ChangeLog.csv') | Should -BeTrue
+    }
+
+    It 'refuses to keep fewer than two runs' {
+        { Remove-GPOOldRun -DomainPath $TestDrive -Keep 1 } | Should -Throw
+    }
+}
+
+Describe 'GPO and setting comments' {
+    BeforeAll {
+        $script:CommentXml = @'
+<?xml version="1.0" encoding="utf-16"?>
+<GPO xmlns="http://www.microsoft.com/GroupPolicy/Settings">
+  <Name>C</Name>
+  <Computer><Enabled>true</Enabled>
+    <ExtensionData>
+      <Extension xmlns:q1="http://www.microsoft.com/GroupPolicy/Settings/Registry">
+        <q1:Policy>
+          <q1:Name>Turn off X</q1:Name><q1:State>Enabled</q1:State><q1:Category>Windows Components/Foo</q1:Category>
+          <q1:Comment>Needed because of audit finding 42</q1:Comment>
+        </q1:Policy>
+        <q1:Policy>
+          <q1:Name>Turn off Y</q1:Name><q1:State>Disabled</q1:State><q1:Category>Windows Components/Foo</q1:Category>
+        </q1:Policy>
+      </Extension>
+      <Name>Registry</Name>
+    </ExtensionData>
+  </Computer>
+  <User><Enabled>true</Enabled></User>
+</GPO>
+'@
+        $script:Rows = @(Get-GPOSettingRow -XmlText $script:CommentXml)
+    }
+
+    It 'reads the per-setting comment into its own property and keeps it out of the value' {
+        $x = $script:Rows | Where-Object Setting -like '*Turn off X'
+        $x.Comment | Should -Be 'Needed because of audit finding 42'
+        $x.Value | Should -Not -Match 'audit finding'
+        ($script:Rows | Where-Object Setting -like '*Turn off Y').Comment | Should -Be ''
+    }
+
+    It 'treats a changed setting comment as a difference' {
+        $changed = @($script:Rows | ForEach-Object {
+                [pscustomobject]@{ Scope = $_.Scope; Category = $_.Category; Setting = $_.Setting; Value = $_.Value; Source = ''; Comment = "new $($_.Comment)" }
+            })
+        $diff = @(Compare-GPOSettingRow -ReferenceRow $script:Rows -DifferenceRow $changed)
+        $diff.Count | Should -Be 2
+        $diff[0].Status | Should -Be 'Different'
+        ($diff.ReferenceValue + $diff.DifferenceValue) -join ' ' | Should -Match 'Comment:'
+    }
+
+    It 'shows the GPO comment (multi-line, escaped) and the setting comments on the GPO page' {
+        $info = ConvertFrom-GPOReportXml -XmlText $script:CommentXml
+        $info | Add-Member -NotePropertyName Settings -NotePropertyValue $script:Rows -Force
+        $info | Add-Member -NotePropertyName Error -NotePropertyValue $null -Force
+        $gpo = [pscustomobject]@{
+            Id = '11111111-2222-3333-4444-555555555555'; DisplayName = 'C'; Description = "Line one`r`nLine <two>"
+            Status = 'AllSettingsEnabled'; CreationTime = Get-Date; ModificationTime = Get-Date; Owner = 'F\Admins'
+            WmiFilterName = $null; ComputerVersionAD = 1; ComputerVersionSysvol = 1; UserVersionAD = 0; UserVersionSysvol = 0
+            SecurityFiltering = @('Authenticated Users')
+        }
+        $html = New-GPODocumentPage -Gpo $gpo -DomainName 'f.local' -ReportInfo $info -LinkRow @() -Metadata $null -CustomerName 'Contoso <AG>'
+        $html | Should -Match 'Kommentar \(GPMC\)'
+        $html | Should -Match 'Line one<br>Line &lt;two&gt;'
+        $html | Should -Match 'Needed because of audit finding 42'
+        $html | Should -Match '<th>Kommentar</th>'
+        $html | Should -Match 'Contoso &lt;AG&gt;'
+        $gpo.Description = ''
+        (New-GPODocumentPage -Gpo $gpo -DomainName 'f.local' -ReportInfo $info -LinkRow @() -Metadata $null) | Should -Match 'kein Kommentar gepflegt'
+    }
+}

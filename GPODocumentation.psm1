@@ -542,16 +542,27 @@ function Get-GPOInventory {
             -PercentComplete (100 * $index / [math]::Max($gpos.Count, 1))
 
         $securityFiltering = $null
+        $permissions = $null
         try {
             # Get-GPPermission names its domain parameter -DomainName (unlike the other GroupPolicy cmdlets).
             $permissionParams = @{}
             if ($Domain) { $permissionParams.DomainName = $Domain }
             if ($Server) { $permissionParams.Server = $Server }
-            $securityFiltering = @(
-                Get-GPPermission -Guid $gpo.Id -All @permissionParams -ErrorAction Stop |
-                    Where-Object { $_.Permission -eq 'GpoApply' } |
-                    ForEach-Object { $_.Trustee.Name }
+            $permissions = @(
+                foreach ($entry in (Get-GPPermission -Guid $gpo.Id -All @permissionParams -ErrorAction Stop)) {
+                    $sid = $null
+                    if ($entry.Trustee.PSObject.Properties['Sid'] -and $entry.Trustee.Sid) { $sid = $entry.Trustee.Sid.ToString() }
+                    [pscustomobject]@{
+                        Name        = [string]$entry.Trustee.Name
+                        Sid         = $sid
+                        TrusteeType = [string]$entry.Trustee.SidType
+                        Permission  = [string]$entry.Permission
+                        Denied      = [bool]$entry.Denied
+                        Inherited   = [bool]$entry.Inherited
+                    }
+                }
             )
+            $securityFiltering = @($permissions | Where-Object { $_.Permission -eq 'GpoApply' -and -not $_.Denied } | ForEach-Object { $_.Name })
         } catch {
             Write-Warning "Security filtering of '$($gpo.DisplayName)' could not be read: $($_.Exception.Message)"
         }
@@ -571,6 +582,7 @@ function Get-GPOInventory {
             UserVersionAD       = $gpo.User.DSVersion
             UserVersionSysvol   = $gpo.User.SysvolVersion
             SecurityFiltering   = $securityFiltering
+            Permissions         = $permissions
         }
     }
     Write-Progress -Activity 'Reading GPO inventory' -Completed
@@ -1013,7 +1025,10 @@ function Get-GPOSettingRow {
             foreach ($item in @($extension.ChildNodes | Where-Object { $_.NodeType -eq 'Element' })) {
                 $category = Get-GPOSettingCategory -ExtensionName $extensionName -ItemName $item.LocalName
                 $skip = [System.Collections.Generic.List[string]]::new()
-                $skip.AddRange([string[]]@('Explain', 'Supported', 'Category'))
+                $skip.AddRange([string[]]@('Explain', 'Supported', 'Category', 'Comment'))
+                # Per-setting comment (the "Comment" field of an administrative template policy in the GPMC editor).
+                $commentNode = $item.SelectSingleNode("*[local-name()='Comment']")
+                $comment = if ($commentNode) { $commentNode.InnerText.Trim() } else { '' }
 
                 $name = $null
                 foreach ($candidate in 'Name', 'Display/Name', 'KeyName') {
@@ -1045,6 +1060,7 @@ function Get-GPOSettingRow {
                     Extension = $extensionName
                     Setting   = $name
                     Value     = $value
+                    Comment   = $comment
                     Source    = $Source
                 }
             }
@@ -1085,13 +1101,19 @@ function Compare-GPOSettingRow {
     foreach ($row in $ReferenceRow) { $reference[(& $keyOf $row)] = $row }
     $difference = @{}
     foreach ($row in $DifferenceRow) { $difference[(& $keyOf $row)] = $row }
+    # The per-setting comment is part of the compared text, so a changed comment shows up as a difference.
+    $textOf = {
+        param($row)
+        $comment = if ($row.PSObject.Properties['Comment']) { [string]$row.Comment } else { '' }
+        if ($comment) { '{0} [Comment: {1}]' -f $row.Value, $comment } else { [string]$row.Value }
+    }
 
     $result = foreach ($key in (@($reference.Keys) + @($difference.Keys) | Sort-Object -Unique)) {
         $a = $reference[$key]
         $b = $difference[$key]
         $status = if (-not $b) { 'OnlyInReference' }
         elseif (-not $a) { 'OnlyInDifference' }
-        elseif ($a.Value -ne $b.Value) { 'Different' }
+        elseif ((& $textOf $a) -ne (& $textOf $b)) { 'Different' }
         else { 'Equal' }
         if ($status -eq 'Equal' -and -not $IncludeEqual) { continue }
 
@@ -1102,8 +1124,8 @@ function Compare-GPOSettingRow {
             Category         = $source.Category
             Setting          = $source.Setting
             Source           = $source.Source
-            ReferenceValue   = if ($a) { $a.Value } else { $null }
-            DifferenceValue  = if ($b) { $b.Value } else { $null }
+            ReferenceValue   = if ($a) { & $textOf $a } else { $null }
+            DifferenceValue  = if ($b) { & $textOf $b } else { $null }
         }
     }
     $result | Sort-Object Scope, Category, Setting
@@ -1571,7 +1593,12 @@ function Get-GPOFinding {
     .DESCRIPTION
         Codes: Unlinked, AllLinksDisabled, AllSettingsDisabled, EmptyLinked (linked and active, but without any
         configured setting, so the link has no effect), Empty (no settings, not actively linked), ReportFailed
-        (content unknown, never treated as "empty"), VersionMismatch, NoApplyPermission.
+        (content unknown, never treated as "empty"), VersionMismatch, NoApplyPermission,
+        NoAuthenticatedUsersRead (neither Authenticated Users nor Domain Computers can read the GPO, which breaks
+        user policy processing since MS16-072), UnknownTrustee (unresolved SID in the ACL), NonAdminEdit (a
+        non-administrative account may edit the GPO), CpasswordFound (GPP password in SYSVOL, MS14-025),
+        Stale (not modified for -StaleAfterDays days), NoComment (only with -RequireComment: no GPO comment).
+        Delegation checks use SIDs, so they work on localized systems.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -1583,7 +1610,15 @@ function Get-GPOFinding {
         [object[]]$LinkRow = @(),
 
         [AllowNull()]
-        [object]$ReportInfo
+        [object]$ReportInfo,
+
+        [AllowEmptyCollection()]
+        [string[]]$CpasswordFile = @(),
+
+        [ValidateRange(0, 36500)]
+        [int]$StaleAfterDays = 0,
+
+        [switch]$RequireComment
     )
 
     $finding = {
@@ -1619,6 +1654,45 @@ function Get-GPOFinding {
     }
     if ($null -ne $Gpo.SecurityFiltering -and @($Gpo.SecurityFiltering).Count -eq 0) {
         & $finding 'NoApplyPermission' 'Kein Konto besitzt das Recht &quot;Gruppenrichtlinie anwenden&quot;.'
+    }
+
+    $permissions = if ($Gpo.PSObject.Properties['Permissions']) { $Gpo.Permissions } else { $null }
+    $permissionList = @(if ($null -ne $permissions) { $permissions })
+    $withSid = @($permissionList | Where-Object { $_.Sid })
+    if ($null -ne $permissions -and $withSid.Count -gt 0) {
+        $readSids = @($withSid | Where-Object {
+                -not $_.Denied -and $_.Permission -in 'GpoRead', 'GpoApply', 'GpoEdit', 'GpoEditDeleteModifySecurity' -and
+                ($_.Sid -in 'S-1-5-11', 'S-1-1-0' -or $_.Sid -match '-515$')
+            })
+        if ($readSids.Count -eq 0) {
+            & $finding 'NoAuthenticatedUsersRead' 'Weder &quot;Authenticated Users&quot; noch &quot;Domain Computers&quot; haben Leserecht; Benutzerrichtlinien werden seit MS16-072 nicht mehr angewendet.'
+        }
+        $editors = @($withSid | Where-Object {
+                -not $_.Denied -and $_.Permission -in 'GpoEdit', 'GpoEditDeleteModifySecurity' -and
+                $_.Sid -notin 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-5-9' -and $_.Sid -notmatch '-(512|519|520)$'
+            })
+        if ($editors.Count -gt 0) {
+            & $finding 'NonAdminEdit' ('Nicht-administrative Konten d&uuml;rfen die GPO bearbeiten: {0}' -f
+                ((@($editors | ForEach-Object { ConvertTo-HtmlText $_.Name } | Select-Object -Unique)) -join ', '))
+        }
+    }
+    $unknown = @($permissionList | Where-Object { -not $_.Name -or $_.Name -match '^S-1-\d' })
+    if ($unknown.Count -gt 0) {
+        & $finding 'UnknownTrustee' ('Die ACL enth&auml;lt {0} nicht aufl&ouml;sbare SID(s) (gel&ouml;schte Konten oder Gruppen).' -f $unknown.Count)
+    }
+    $cpasswordList = @($CpasswordFile | Where-Object { $_ })
+    if ($cpasswordList.Count -gt 0) {
+        & $finding 'CpasswordFound' ('In SYSVOL wurde ein cpassword gefunden (MS14-025, mit &ouml;ffentlich bekanntem Schl&uuml;ssel entschl&uuml;sselbar): {0}' -f
+            (($cpasswordList | ForEach-Object { ConvertTo-HtmlText $_ }) -join ', '))
+    }
+    if ($RequireComment -and [string]::IsNullOrWhiteSpace([string]$Gpo.Description)) {
+        & $finding 'NoComment' 'F&uuml;r die GPO ist kein Kommentar (GPMC: Registerkarte &quot;Kommentar&quot;) gepflegt.'
+    }
+    if ($StaleAfterDays -gt 0 -and $Gpo.ModificationTime) {
+        $modified = [datetime]$Gpo.ModificationTime
+        if ($modified -lt (Get-Date).AddDays(-$StaleAfterDays)) {
+            & $finding 'Stale' ('Die GPO wurde seit {0} Tagen nicht ge&auml;ndert (zuletzt {1}).' -f [int]((Get-Date) - $modified).TotalDays, $modified.ToString('yyyy-MM-dd'))
+        }
     }
 }
 
@@ -1984,7 +2058,12 @@ function New-GPODocumentPage {
         [AllowEmptyCollection()]
         [object[]]$ChangeLog = @(),
 
-        [string]$ReportRelativePath
+        [string]$ReportRelativePath,
+
+        [AllowEmptyCollection()]
+        [object[]]$Finding,
+
+        [string]$CustomerName
     )
 
     $e = { param($v) ConvertTo-HtmlText $v }
@@ -2000,17 +2079,19 @@ function New-GPODocumentPage {
 
     $sb = [System.Text.StringBuilder]::new()
     [void]$sb.AppendLine('<p><a href="../index.html">&larr; &Uuml;bersicht</a></p>')
-    [void]$sb.AppendLine("<h1>GPO-Dokumentation: $(& $e $Gpo.DisplayName)</h1>")
+    $customerSuffix = if ($CustomerName) { ' ({0})' -f (& $e $CustomerName) } else { '' }
+    [void]$sb.AppendLine("<h1>GPO-Dokumentation: $(& $e $Gpo.DisplayName)$customerSuffix</h1>")
 
-    foreach ($f in (Get-GPOFinding -Gpo $Gpo -LinkRow $LinkRow -ReportInfo $ReportInfo)) {
+    $pageFindings = if ($PSBoundParameters.ContainsKey('Finding')) { @($Finding) } else { @(Get-GPOFinding -Gpo $Gpo -LinkRow $LinkRow -ReportInfo $ReportInfo) }
+    foreach ($f in $pageFindings) {
         [void]$sb.AppendLine("<div class=""finding"">$($f.Text)</div>")
     }
 
-    $description = if ($Gpo.Description) { & $e $Gpo.Description } else { '<span class="muted">-</span>' }
+    $description = if ($Gpo.Description) { (& $e $Gpo.Description) -replace '\r?\n', '<br>' } else { '<span class="muted">- (kein Kommentar gepflegt)</span>' }
     $general = [ordered]@{
         'Name der GPO'        = & $e $Gpo.DisplayName
         'GPO-ID'              = & $e $Gpo.Id
-        'Beschreibung (AD)'   = $description
+        'Kommentar (GPMC)'    = $description
         'Status'              = & $e $(if ($script:StatusLabel[$Gpo.Status]) { $script:StatusLabel[$Gpo.Status] } else { $Gpo.Status })
         'Erstellt am'         = & $e $Gpo.CreationTime
         'Erstellt von / Owner' = & $e $Gpo.Owner
@@ -2070,10 +2151,16 @@ function New-GPODocumentPage {
                     Select-Object -ExpandProperty Category -Unique)
             foreach ($category in $categories) {
                 $categoryRows = @($scopeRows | Where-Object { $_.Category -eq $category } | Sort-Object Setting)
+                $withComment = @($categoryRows | Where-Object { $_.PSObject.Properties['Comment'] -and $_.Comment }).Count
                 $tableRows = [System.Collections.Generic.List[object]]::new()
-                foreach ($s in $categoryRows) { $tableRows.Add(@((& $e $s.Setting), (& $e $s.Value))) }
+                foreach ($s in $categoryRows) {
+                    $cells = @((& $e $s.Setting), (& $e $s.Value))
+                    if ($withComment) { $cells += (& $e $(if ($s.PSObject.Properties['Comment']) { $s.Comment } else { '' })) }
+                    $tableRows.Add($cells)
+                }
+                $header = if ($withComment) { 'Einstellung', 'Wert', 'Kommentar' } else { 'Einstellung', 'Wert' }
                 [void]$sb.AppendLine("<details><summary>$(& $e $category) <span class=""badge"">$($categoryRows.Count)</span></summary>")
-                [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Einstellung', 'Wert' -Row $tableRows -EmptyText 'Nicht konfiguriert.'))
+                [void]$sb.AppendLine((ConvertTo-HtmlTable -Header $header -Row $tableRows -EmptyText 'Nicht konfiguriert.'))
                 [void]$sb.AppendLine('</details>')
             }
         }
@@ -2186,6 +2273,11 @@ function New-GPOIndexPage {
 
         [string]$BackupRelativePath,
         [System.Collections.Specialized.OrderedDictionary]$RunInfo,
+
+        [AllowEmptyCollection()]
+        [object[]]$Conflict = @(),
+
+        [string]$CustomerName,
         [int]$MaxChangeRows = 200
     )
 
@@ -2197,7 +2289,8 @@ function New-GPOIndexPage {
     $withFindings = @($FindingCountById.Values | Where-Object { $_ -gt 0 }).Count
 
     $sb = [System.Text.StringBuilder]::new()
-    [void]$sb.AppendLine("<h1>GPO-Dokumentation: $(& $e $DomainName)</h1>")
+    $customerSuffix = if ($CustomerName) { ' ({0})' -f (& $e $CustomerName) } else { '' }
+    [void]$sb.AppendLine("<h1>GPO-Dokumentation: $(& $e $DomainName)$customerSuffix</h1>")
     [void]$sb.AppendLine("<p class=""muted"">Erstellt am $(& $e (Get-Date -Format 'dd.MM.yyyy HH:mm'))</p>")
     if ($RunInfo) {
         [void]$sb.AppendLine('<h2>Scope dieser Dokumentation</h2>')
@@ -2211,9 +2304,14 @@ function New-GPOIndexPage {
         $Inventory.Count, $unlinked, $disabled, $withFindings, @($Container | Where-Object { $_.Links.Count }).Count))
     [void]$sb.AppendLine('<p><a href="AllGPOs.html">Nativer Gesamtreport (alle GPOs)</a> | ' +
         '<a href="Inventory.csv">Inventory.csv</a> | <a href="Links.csv">Links.csv</a> | ' +
-        '<a href="Settings.csv">Settings.csv</a> | ' +
+        '<a href="Settings.csv">Settings.csv</a> | <a href="Findings.csv">Findings.csv</a> | ' +
+        '<a href="Conflicts.csv">Conflicts.csv</a> | <a href="Summary.json">Summary.json</a> | ' +
         '<a href="EffectivePolicy.csv">EffectivePolicy.csv</a>' +
         $(if ($BackupRelativePath) { " | Backup: $(& $e $BackupRelativePath)" } else { '' }) + '</p>')
+    [void]$sb.AppendLine('<p>Filter: <input type="search" id="gpofilter" placeholder="GPO, Code, Text ..." oninput="gpoFilter(this.value)"></p>')
+    [void]$sb.AppendLine('<script>function gpoFilter(q){q=q.toLowerCase();var rows=document.querySelectorAll("#inventory tr,#findings tr,#conflicts tr");' +
+        'for(var i=0;i<rows.length;i++){if(rows[i].querySelector("th")){continue;}' +
+        'rows[i].style.display=rows[i].textContent.toLowerCase().indexOf(q)<0?"none":"";}}</script>')
 
     [void]$sb.AppendLine('<h2>GPO-Inventar</h2>')
     $linkCount = @{}
@@ -2223,26 +2321,52 @@ function New-GPOIndexPage {
         $name = & $e $gpo.DisplayName
         if ($PageById.ContainsKey($gpo.Id)) { $name = "<a href=""$(& $e $PageById[$gpo.Id])"">$name</a>" }
         $findings = [int]$FindingCountById[$gpo.Id]
+        $comment = if ($gpo.PSObject.Properties['Description']) { [string]$gpo.Description } else { '' }
+        $commentCell = if ($comment) { '<span title="{0}">{1}</span>' -f ((& $e $comment) -replace '"', '&quot;'), (& $e (Limit-Text -Text $comment -Length 80)) } else { '' }
         $rows.Add(@(
-                $name, (& $e $gpo.Status), [int]$linkCount[$gpo.Id], (& $e $gpo.WmiFilterName),
+                $name, $commentCell, (& $e $gpo.Status), [int]$linkCount[$gpo.Id], (& $e $gpo.WmiFilterName),
                 (& $e $gpo.Owner), (& $e $gpo.ModificationTime),
                 $(if ($findings) { "<span class=""badge warn"">$findings</span>" } else { '' })
             ))
     }
-    [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'GPO', 'Status', 'Links', 'WMI-Filter', 'Owner', 'Ge&auml;ndert', 'Hinweise' -Row $rows))
+    [void]$sb.AppendLine('<div id="inventory">')
+    [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'GPO', 'Kommentar', 'Status', 'Links', 'WMI-Filter', 'Owner', 'Ge&auml;ndert', 'Hinweise' -Row $rows))
+    [void]$sb.AppendLine('</div>')
 
     if ($Finding.Count) {
         [void]$sb.AppendLine('<h2>Hinweise</h2>')
         $findingRows = [System.Collections.Generic.List[object]]::new()
-        $codeOrder = @{ EmptyLinked = 0; ReportFailed = 1; AllSettingsDisabled = 2; NoApplyPermission = 3; VersionMismatch = 4 }
-        $sortedFindings = $Finding | Sort-Object { if ($codeOrder.ContainsKey($_.Code)) { $codeOrder[$_.Code] } else { 9 } }, GpoName
+        $codeOrder = @{
+            CpasswordFound = 0; NoAuthenticatedUsersRead = 1; EmptyLinked = 2; ReportFailed = 3; NonAdminEdit = 4
+            AllSettingsDisabled = 5; UnknownTrustee = 6; NoApplyPermission = 7; VersionMismatch = 8
+        }
+        $sortedFindings = $Finding | Sort-Object { if ($codeOrder.ContainsKey($_.Code)) { $codeOrder[$_.Code] } else { 20 } }, GpoName
         foreach ($f in $sortedFindings) {
             $name = & $e $f.GpoName
             if ($PageById.ContainsKey($f.GpoId)) { $name = "<a href=""$(& $e $PageById[$f.GpoId])"">$name</a>" }
-            $badge = if ($f.Code -in 'EmptyLinked', 'ReportFailed') { 'badge warn' } else { 'badge' }
+            $badge = if ($f.Code -in 'CpasswordFound', 'NoAuthenticatedUsersRead', 'EmptyLinked', 'ReportFailed', 'NonAdminEdit') { 'badge warn' } else { 'badge' }
             $findingRows.Add(@($name, "<span class=""$badge"">$(& $e $f.Code)</span>", $f.Text))
         }
+        [void]$sb.AppendLine('<div id="findings">')
         [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'GPO', 'Code', 'Hinweis' -Row $findingRows))
+        [void]$sb.AppendLine('</div>')
+    }
+
+    if ($Conflict.Count) {
+        [void]$sb.AppendLine("<h2>Einstellungskonflikte ($($Conflict.Count))</h2>")
+        [void]$sb.AppendLine('<p class="muted">Dieselbe Einstellung ist in mehreren wirksamen GPOs desselben Containers mit unterschiedlichen ' +
+            'Werten konfiguriert. Es gewinnt die GPO mit der niedrigsten Priorit&auml;tsnummer. Sicherheitsfilterung und WMI-Filter ' +
+            'sind nicht ber&uuml;cksichtigt; Skripte, Softwareinstallation und Preferences werden nicht gepr&uuml;ft.</p>')
+        $conflictRows = [System.Collections.Generic.List[object]]::new()
+        foreach ($c in ($Conflict | Select-Object -First 300)) {
+            $scopeLabel = if ($c.Scope -eq 'Computer') { 'Computer' } else { 'Benutzer' }
+            $conflictRows.Add(@((& $e "$scopeLabel / $($c.Category)"), (& $e $c.Setting), (& $e $c.WinnerGpo), (& $e $c.WinnerValue),
+                    (& $e $c.OverriddenGpo), (& $e $c.OverriddenValue), (& $e "$($c.TargetCount): $($c.Targets)")))
+        }
+        [void]$sb.AppendLine('<div id="conflicts">')
+        [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Bereich', 'Einstellung', 'Gewinnt', 'Wert', '&Uuml;berschrieben', 'Wert', 'Container' -Row $conflictRows))
+        [void]$sb.AppendLine('</div>')
+        if ($Conflict.Count -gt 300) { [void]$sb.AppendLine('<p class="muted">Weitere Konflikte siehe Conflicts.csv.</p>') }
     }
 
     [void]$sb.AppendLine('<h2>Verkn&uuml;pfungen und Reihenfolge je Container</h2>')
@@ -2355,7 +2479,8 @@ function Import-GPORun {
             $id = if ($s.PSObject.Properties['GpoId'] -and $s.GpoId) { $s.GpoId.ToLowerInvariant() } else { $idByName[$s.GpoName] }
             if (-not $id) { continue }
             [pscustomobject]@{
-                GpoId = $id; Scope = $s.Scope; Category = $s.Category; Setting = $s.Setting; Value = $s.Value; Source = ''
+                GpoId = $id; Scope = $s.Scope; Category = $s.Category; Setting = $s.Setting; Value = $s.Value
+                Comment = $(if ($s.PSObject.Properties['Comment']) { $s.Comment } else { '' }); Source = ''
             }
         }
     )
@@ -2457,7 +2582,7 @@ function Compare-GPORunData {
         @{ Property = 'WmiFilterName'; Label = 'WMI-Filter' }
         @{ Property = 'SecurityFiltering'; Label = 'Sicherheitsfilterung' }
         @{ Property = 'Owner'; Label = 'Owner' }
-        @{ Property = 'Description'; Label = 'Beschreibung' }
+        @{ Property = 'Description'; Label = 'Kommentar' }
     )
     $changes = [System.Collections.Generic.List[object]]::new()
 
@@ -2755,6 +2880,286 @@ function Compare-GPODocumentation {
 
 #endregion
 
+#region Security checks, conflicts and run housekeeping
+
+function Get-GPOCpassword {
+    <#
+    .SYNOPSIS
+        Finds Group Policy Preferences files with a cpassword attribute in SYSVOL (MS14-025).
+    .DESCRIPTION
+        GPP items such as local users, services, scheduled tasks, data sources, drive maps and printers could store
+        a password in Groups.xml, Services.xml, ScheduledTasks.xml, DataSources.xml, Drives.xml or Printers.xml.
+        The cpassword is encrypted with a publicly known key and therefore must be treated as a clear text password.
+        The password value is never returned or logged, only the file name. A GPO folder that cannot be read is
+        returned with ReadError set (never silently treated as clean).
+        Runs with the network identity of the session, so it works with -Credential of New-GPODocumentation.
+    .PARAMETER GpoId
+        GPO ids (GUIDs) to check.
+    .PARAMETER Domain
+        DNS name of the domain (part of the SYSVOL path).
+    .PARAMETER Server
+        Domain controller whose SYSVOL share is read.
+    .PARAMETER PoliciesPath
+        Path of the Policies folder; overrides the path built from Domain and Server.
+    .EXAMPLE
+        Get-GPOCpassword -GpoId (Get-GPO -All).Id -Domain corp.local -Server dc01.corp.local
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [string[]]$GpoId,
+
+        [ValidateScript({ Assert-DnsHostName $_ 'domain name' })]
+        [string]$Domain,
+
+        [ValidateScript({ Assert-DnsHostName $_ 'server name' })]
+        [string]$Server,
+
+        [string]$PoliciesPath
+    )
+
+    if (-not $PoliciesPath) {
+        if (-not $Domain -or -not $Server) { throw 'Specify -Domain and -Server, or -PoliciesPath.' }
+        $PoliciesPath = '\\{0}\SYSVOL\{1}\Policies' -f $Server.Trim(), $Domain.Trim()
+    }
+    $fileNames = 'Groups.xml', 'Services.xml', 'ScheduledTasks.xml', 'DataSources.xml', 'Drives.xml', 'Printers.xml'
+    foreach ($id in $GpoId) {
+        $folder = Join-Path $PoliciesPath ('{{{0}}}' -f $id.Trim('{', '}'))
+        if (-not (Test-Path -LiteralPath $folder)) {
+            [pscustomobject]@{ GpoId = $id; File = $null; ReadError = "Folder not found: $folder" }
+            continue
+        }
+        try {
+            $files = @(Get-ChildItem -LiteralPath $folder -Recurse -File -Include $fileNames -ErrorAction Stop)
+            foreach ($file in $files) {
+                if (Select-String -LiteralPath $file.FullName -Pattern 'cpassword\s*=\s*"[^"]+"' -Quiet -ErrorAction Stop) {
+                    [pscustomobject]@{ GpoId = $id; File = $file.FullName.Substring($folder.Length).TrimStart('\'); ReadError = $null }
+                }
+            }
+        } catch {
+            [pscustomobject]@{ GpoId = $id; File = $null; ReadError = $_.Exception.Message }
+        }
+    }
+}
+
+function Get-GPOSettingConflict {
+    <#
+    .SYNOPSIS
+        Finds settings that are configured with different values in several GPOs that apply to the same container.
+    .DESCRIPTION
+        For every domain/OU the effective GPO order (Get-GPOEffectiveOrder) is evaluated. When the same setting
+        (scope, category, name) is configured in more than one GPO with different values, the GPO with the lowest
+        precedence number wins and the others are reported as overridden. Identical results for several OUs are
+        merged (TargetCount, Targets).
+        Only categories where a setting has one value are checked (administrative templates, security settings,
+        Windows settings). List-like categories (scripts, software installation, preferences) are skipped.
+        Security filtering, WMI filters and site links are not considered.
+    .PARAMETER EffectiveOrder
+        Output of Get-GPOEffectiveOrder.
+    .PARAMETER SettingsByGpoId
+        Hashtable GpoId -> setting rows (Scope, Category, Setting, Value) as returned by Get-GPOSettingRow.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]]$EffectiveOrder,
+
+        [Parameter(Mandatory)]
+        [hashtable]$SettingsByGpoId,
+
+        [string[]]$Category = @('Administrative Vorlagen', 'Sicherheitseinstellungen', 'Windows-Einstellungen'),
+
+        [ValidateRange(1, 100)]
+        [int]$MaxTarget = 5
+    )
+
+    $conflicts = @{}
+    foreach ($group in ($EffectiveOrder | Group-Object Target)) {
+        $byKey = @{}
+        foreach ($entry in ($group.Group | Sort-Object Precedence)) {
+            if (-not $SettingsByGpoId.ContainsKey($entry.GpoId)) { continue }
+            foreach ($setting in $SettingsByGpoId[$entry.GpoId]) {
+                if ($setting.Category -notin $Category) { continue }
+                $key = '{0}|{1}|{2}' -f $setting.Scope, $setting.Category, $setting.Setting
+                if (-not $byKey.ContainsKey($key)) { $byKey[$key] = [System.Collections.Generic.List[object]]::new() }
+                $byKey[$key].Add([pscustomobject]@{ Entry = $entry; Setting = $setting })
+            }
+        }
+        foreach ($key in $byKey.Keys) {
+            $list = $byKey[$key]
+            if ($list.Count -lt 2) { continue }
+            $winner = $list[0]
+            foreach ($other in ($list | Select-Object -Skip 1)) {
+                if ($other.Entry.GpoId -eq $winner.Entry.GpoId -or $other.Setting.Value -eq $winner.Setting.Value) { continue }
+                $conflictKey = '{0}|{1}|{2}' -f $key, $winner.Entry.GpoId, $other.Entry.GpoId
+                if (-not $conflicts.ContainsKey($conflictKey)) {
+                    $conflicts[$conflictKey] = [pscustomobject]@{
+                        Scope           = $winner.Setting.Scope
+                        Category        = $winner.Setting.Category
+                        Setting         = $winner.Setting.Setting
+                        WinnerGpo       = $winner.Entry.GpoName
+                        WinnerValue     = $winner.Setting.Value
+                        OverriddenGpo   = $other.Entry.GpoName
+                        OverriddenValue = $other.Setting.Value
+                        Target          = [System.Collections.Generic.List[string]]::new()
+                    }
+                }
+                $conflicts[$conflictKey].Target.Add($group.Name)
+            }
+        }
+    }
+    foreach ($conflict in ($conflicts.Values | Sort-Object Scope, Category, Setting, WinnerGpo, OverriddenGpo)) {
+        [pscustomobject]@{
+            Scope           = $conflict.Scope
+            Category        = $conflict.Category
+            Setting         = $conflict.Setting
+            WinnerGpo       = $conflict.WinnerGpo
+            WinnerValue     = $conflict.WinnerValue
+            OverriddenGpo   = $conflict.OverriddenGpo
+            OverriddenValue = $conflict.OverriddenValue
+            TargetCount     = $conflict.Target.Count
+            Targets         = (@($conflict.Target | Select-Object -First $MaxTarget) -join '; ')
+        }
+    }
+}
+
+function Write-GPORunManifest {
+    <#
+    .SYNOPSIS
+        Writes Manifest.sha256 with the SHA256 hash of every file of a documentation run.
+    .DESCRIPTION
+        The format is compatible with "sha256sum -c" (hash, space, asterisk, relative path with forward slashes).
+        Test-GPODocumentationIntegrity verifies a run later, which makes tampering visible (revision proof).
+    .PARAMETER RunPath
+        Run folder of New-GPODocumentation.
+    .OUTPUTS
+        System.String (path of the manifest)
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateScript({ Assert-ExistingFolder $_ })]
+        [string]$RunPath
+    )
+
+    $root = (Resolve-Path -LiteralPath $RunPath).ProviderPath.TrimEnd('\')
+    $manifest = Join-Path $root 'Manifest.sha256'
+    $lines = @(
+        foreach ($file in (Get-ChildItem -LiteralPath $root -Recurse -File | Where-Object { $_.Name -ne 'Manifest.sha256' } | Sort-Object FullName)) {
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            '{0} *{1}' -f $hash, $file.FullName.Substring($root.Length + 1).Replace('\', '/')
+        }
+    )
+    if ($PSCmdlet.ShouldProcess($manifest, 'Write manifest')) {
+        [System.IO.File]::WriteAllLines($manifest, [string[]]$lines, [System.Text.UTF8Encoding]::new($false))
+        $manifest
+    }
+}
+
+function Test-GPODocumentationIntegrity {
+    <#
+    .SYNOPSIS
+        Verifies a documentation run against its Manifest.sha256.
+    .DESCRIPTION
+        Returns one object per file with Status OK, Modified, Missing or Added (file not in the manifest).
+        Works offline. Use -Quiet to get only a boolean.
+    .PARAMETER RunPath
+        Run folder of New-GPODocumentation.
+    .PARAMETER Quiet
+        Return $true when every file matches and nothing was added, otherwise $false.
+    .EXAMPLE
+        Test-GPODocumentationIntegrity -RunPath D:\Docs\customer.local\20261207-153000 | Where-Object Status -ne OK
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject, or System.Boolean with -Quiet
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject], [bool])]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateScript({ Assert-ExistingFolder $_ })]
+        [string]$RunPath,
+
+        [switch]$Quiet
+    )
+
+    $root = (Resolve-Path -LiteralPath $RunPath).ProviderPath.TrimEnd('\')
+    $manifest = Join-Path $root 'Manifest.sha256'
+    if (-not (Test-Path -LiteralPath $manifest)) { throw "No Manifest.sha256 in '$root'; the run was created without a manifest." }
+
+    $expected = [ordered]@{}
+    foreach ($line in [System.IO.File]::ReadAllLines($manifest)) {
+        if ($line -match '^([0-9a-fA-F]{64}) \*(.+)$') { $expected[$Matches[2]] = $Matches[1].ToLowerInvariant() }
+    }
+    $result = [System.Collections.Generic.List[object]]::new()
+    foreach ($relative in $expected.Keys) {
+        $file = Join-Path $root $relative.Replace('/', '\')
+        if (-not (Test-Path -LiteralPath $file)) {
+            $result.Add([pscustomobject]@{ Path = $relative; Status = 'Missing'; Expected = $expected[$relative]; Actual = $null })
+            continue
+        }
+        $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+        $status = if ($actual -eq $expected[$relative]) { 'OK' } else { 'Modified' }
+        $result.Add([pscustomobject]@{ Path = $relative; Status = $status; Expected = $expected[$relative]; Actual = $actual })
+    }
+    foreach ($file in (Get-ChildItem -LiteralPath $root -Recurse -File | Where-Object { $_.Name -ne 'Manifest.sha256' })) {
+        $relative = $file.FullName.Substring($root.Length + 1).Replace('\', '/')
+        if (-not $expected.Contains($relative)) {
+            $result.Add([pscustomobject]@{ Path = $relative; Status = 'Added'; Expected = $null; Actual = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant() })
+        }
+    }
+    if ($Quiet) { return (@($result | Where-Object { $_.Status -ne 'OK' }).Count -eq 0) }
+    $result
+}
+
+function Remove-GPOOldRun {
+    <#
+    .SYNOPSIS
+        Deletes the oldest documentation runs of a domain and keeps the newest ones.
+    .DESCRIPTION
+        Only run folders (yyyyMMdd-HHmmss with an Inventory.csv) are touched. ChangeLog.csv, GPOMetadata.csv and the
+        State folder are never deleted. At least two runs must be kept so that Compare-GPODocumentation keeps working.
+    .PARAMETER DomainPath
+        Domain folder <OutputPath>\<domain>.
+    .PARAMETER Keep
+        Number of newest runs to keep (minimum 2).
+    .EXAMPLE
+        Remove-GPOOldRun -DomainPath D:\Docs\customer.local -Keep 12 -WhatIf
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateScript({ Assert-ExistingFolder $_ })]
+        [string]$DomainPath,
+
+        [Parameter(Mandatory)]
+        [ValidateRange(2, 1000)]
+        [int]$Keep
+    )
+
+    $runs = @(Get-ChildItem -LiteralPath $DomainPath -Directory |
+            Where-Object { $_.Name -match '^\d{8}-\d{6}$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'Inventory.csv')) } |
+            Sort-Object Name)
+    foreach ($run in @($runs | Select-Object -First ([math]::Max(0, $runs.Count - $Keep)))) {
+        if ($PSCmdlet.ShouldProcess($run.FullName, 'Remove old documentation run')) {
+            Remove-Item -LiteralPath $run.FullName -Recurse -Force -ErrorAction Stop
+            [pscustomobject]@{ Removed = $run.FullName }
+        }
+    }
+}
+
+#endregion
+
 #region Console output (plain ASCII, identical on Windows PowerShell 5.1 and PowerShell 7)
 
 # Only ASCII characters are used for structure and symbols, so the output renders the same in every console,
@@ -2978,6 +3383,13 @@ function Show-GPODocumentationSummary {
         ReportFailed        = 'Report could not be read, content unknown'
         VersionMismatch     = 'AD and SYSVOL version differ (replication issue possible)'
         NoApplyPermission   = 'No account has the Apply Group Policy permission'
+        NoAuthenticatedUsersRead = 'Neither Authenticated Users nor Domain Computers can read it (MS16-072)'
+        UnknownTrustee      = 'ACL contains unresolved SID(s) (deleted accounts)'
+        NonAdminEdit        = 'Non-administrative accounts may edit it'
+        CpasswordFound      = 'GPP cpassword in SYSVOL (MS14-025), treat as clear text password'
+        DanglingLink        = 'Link to a GPO that no longer exists'
+        Stale               = 'Not modified for a long time'
+        NoComment           = 'No GPO comment maintained'
     }
 
     $version = $ExecutionContext.SessionState.Module.Version
@@ -2990,27 +3402,48 @@ function Show-GPODocumentationSummary {
     $disabled = @($run.Inventory | Where-Object { $_.Status -eq 'AllSettingsDisabled' }).Count
     $emptyLinked = @($finding | Where-Object { $_.Code -eq 'EmptyLinked' }).Count
     $failed = @($finding | Where-Object { $_.Code -eq 'ReportFailed' }).Count
+    $count = { param($code) @($finding | Where-Object { $_.Code -eq $code } | Select-Object -ExpandProperty GpoId -Unique).Count }
+    $cpassword = & $count 'CpasswordFound'
+    $noRead = & $count 'NoAuthenticatedUsersRead'
+    $nonAdmin = & $count 'NonAdminEdit'
+    $unknownTrustee = & $count 'UnknownTrustee'
+    $dangling = @($finding | Where-Object { $_.Code -eq 'DanglingLink' }).Count
+    $conflictFile = Join-Path $run.Path 'Conflicts.csv'
+    $conflictCount = if (Test-Path -LiteralPath $conflictFile) { @(Import-Csv -LiteralPath $conflictFile -Delimiter ';' -Encoding UTF8).Count } else { -1 }
     $containers = @($run.Links | Select-Object -ExpandProperty Target -Unique).Count
 
     Write-ConsoleSection 'Overview'
     Write-ConsoleStatus -Status INFO -Message ('{0} GPOs, {1} containers with links, {2} links' -f $run.Inventory.Count, $containers, $run.Links.Count)
+    if ($cpassword) { Write-ConsoleStatus -Status FAIL -Message ('{0} GPO(s) contain a GPP cpassword in SYSVOL (MS14-025), treat it as a clear text password' -f $cpassword) }
     if ($failed) { Write-ConsoleStatus -Status FAIL -Message ('{0} GPO report(s) could not be read, their content is unknown' -f $failed) }
+    if ($noRead) { Write-ConsoleStatus -Status WARN -Message ('{0} GPO(s) without read permission for Authenticated Users / Domain Computers (MS16-072)' -f $noRead) }
+    if ($nonAdmin) { Write-ConsoleStatus -Status WARN -Message ('{0} GPO(s) can be edited by non-administrative accounts' -f $nonAdmin) }
+    if ($unknownTrustee) { Write-ConsoleStatus -Status WARN -Message ('{0} GPO(s) with unresolved SIDs in the ACL' -f $unknownTrustee) }
+    if ($dangling) { Write-ConsoleStatus -Status WARN -Message ('{0} link(s) point to a GPO that no longer exists' -f $dangling) }
     if ($emptyLinked) { Write-ConsoleStatus -Status WARN -Message ('{0} linked GPO(s) without any setting (no effect)' -f $emptyLinked) }
     else { Write-ConsoleStatus -Status OK -Message 'No linked GPO without settings' }
     if ($unlinked) { Write-ConsoleStatus -Status WARN -Message ('{0} GPO(s) not linked anywhere' -f $unlinked) }
     else { Write-ConsoleStatus -Status OK -Message 'Every GPO is linked' }
     if ($disabled) { Write-ConsoleStatus -Status WARN -Message ('{0} GPO(s) completely disabled' -f $disabled) }
+    if ($conflictCount -gt 0) { Write-ConsoleStatus -Status WARN -Message ('{0} setting conflict(s) between effective GPOs (see Conflicts.csv)' -f $conflictCount) }
+    elseif ($conflictCount -eq 0) { Write-ConsoleStatus -Status OK -Message 'No setting conflicts between effective GPOs' }
 
     if ($finding.Count -gt 0) {
         Write-ConsoleSection ('Findings ({0})' -f $finding.Count)
-        $priority = @{ ReportFailed = 0; EmptyLinked = 1; AllSettingsDisabled = 2; NoApplyPermission = 3; VersionMismatch = 4 }
-        $sorted = @($finding | Sort-Object { if ($priority.ContainsKey($_.Code)) { $priority[$_.Code] } else { 9 } }, GpoName)
+        $priority = @{
+            CpasswordFound = 0; NoAuthenticatedUsersRead = 1; ReportFailed = 2; EmptyLinked = 3; NonAdminEdit = 4
+            AllSettingsDisabled = 5; UnknownTrustee = 6; DanglingLink = 7; NoApplyPermission = 8; VersionMismatch = 9
+        }
+        $sorted = @($finding | Sort-Object { if ($priority.ContainsKey($_.Code)) { $priority[$_.Code] } else { 20 } }, GpoName)
         $shown = @($sorted | Select-Object -First $MaxFinding)
         $rows = [System.Collections.Generic.List[object]]::new()
         $colors = [System.Collections.Generic.List[string]]::new()
         foreach ($f in $shown) {
             $rows.Add(@($f.Code, $f.GpoName, $(if ($findingText.ContainsKey($f.Code)) { $findingText[$f.Code] } else { $f.Finding })))
-            $colors.Add($(switch ($f.Code) { 'ReportFailed' { 'Red' } 'EmptyLinked' { 'Red' } 'Unlinked' { 'Gray' } 'Empty' { 'Gray' } default { 'Yellow' } }))
+            $colors.Add($(switch ($f.Code) {
+                        'CpasswordFound' { 'Red' } 'ReportFailed' { 'Red' } 'EmptyLinked' { 'Red' } 'NoAuthenticatedUsersRead' { 'Red' }
+                        'Unlinked' { 'Gray' } 'Empty' { 'Gray' } 'NoComment' { 'Gray' } 'Stale' { 'Gray' } default { 'Yellow' }
+                    }))
         }
         Write-ConsoleTable -Column 'Code', 'GPO', 'Finding' -Row $rows.ToArray() -RowColor $colors.ToArray()
         if ($sorted.Count -gt $shown.Count) {
@@ -3318,6 +3751,20 @@ function New-GPODocumentation {
     .PARAMETER Quiet
         Suppress the console output (banner, progress steps and summary). The result object is still returned.
         Without it a plain ASCII, colored summary is printed (NO_COLOR disables the colors).
+    .PARAMETER CustomerName
+        Customer or project name shown in the reports and stored in Summary.json.
+    .PARAMETER StaleAfterDays
+        Report GPOs that were not modified for this many days (finding Stale). 0 = off (default).
+    .PARAMETER RequireComment
+        Report GPOs without a comment (GPMC tab "Comment", finding NoComment).
+    .PARAMETER SkipSysvolScan
+        Do not scan SYSVOL for GPP cpassword (MS14-025).
+    .PARAMETER KeepRuns
+        Keep only the newest n run folders of the domain after the run (minimum 2, 0 = keep all). ChangeLog.csv,
+        GPOMetadata.csv and State are never deleted.
+    .PARAMETER FailOnFinding
+        Finding codes that make the command fail AFTER the documentation was written (terminating error, so
+        "pwsh -File" returns a non-zero exit code). The result object is still emitted before the error.
     .EXAMPLE
         New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Verbose
     .EXAMPLE
@@ -3347,7 +3794,23 @@ function New-GPODocumentation {
 
         [switch]$SkipBackup,
         [switch]$SkipSites,
-        [switch]$Quiet
+        [switch]$Quiet,
+
+        [ValidateLength(0, 100)]
+        [string]$CustomerName,
+
+        [ValidateRange(0, 36500)]
+        [int]$StaleAfterDays = 0,
+
+        [switch]$RequireComment,
+        [switch]$SkipSysvolScan,
+
+        [ValidateScript({ if ($_ -eq 0 -or ($_ -ge 2 -and $_ -le 1000)) { $true } else { throw 'KeepRuns must be 0 (keep all) or between 2 and 1000.' } })]
+        [int]$KeepRuns = 0,
+
+        [ValidateSet('CpasswordFound', 'NoAuthenticatedUsersRead', 'EmptyLinked', 'ReportFailed', 'NonAdminEdit', 'AllSettingsDisabled',
+            'UnknownTrustee', 'NoApplyPermission', 'VersionMismatch', 'DanglingLink', 'Unlinked', 'AllLinksDisabled', 'Empty', 'Stale', 'NoComment')]
+        [string[]]$FailOnFinding = @()
     )
 
     Assert-ValidCredential -Credential $Credential
@@ -3369,7 +3832,8 @@ function New-GPODocumentation {
     if (-not $Quiet) {
         Write-ConsoleBox -Title ('GPODocumentation {0} - documenting {1} ({2})' -f
             $ExecutionContext.SessionState.Module.Version, $target.Domain, $target.NetBiosName) -Line (@(
-                ('Domain determined from: {0}' -f $target.Source)) + $heading + ('Output: {0}' -f (Join-Path $OutputPath $target.Domain)))
+                ('Domain determined from: {0}' -f $target.Source)) + $(if ($CustomerName) { ('Customer: {0}' -f $CustomerName) }) + $heading +
+                ('Output: {0}' -f (Join-Path $OutputPath $target.Domain)))
     }
 
     $runInfo = [ordered]@{
@@ -3389,6 +3853,13 @@ function New-GPODocumentation {
         SkipSites  = $SkipSites
         RunInfo    = $runInfo
         Quiet      = $Quiet
+        CustomerName   = $CustomerName
+        StaleAfterDays = $StaleAfterDays
+        RequireComment = $RequireComment
+        SkipSysvolScan = $SkipSysvolScan
+        KeepRuns       = $KeepRuns
+        Forest         = $target.Forest
+        NetBiosName    = $target.NetBiosName
     }
 
     $script:RecordedBy = $runAs
@@ -3402,6 +3873,13 @@ function New-GPODocumentation {
     }
     if (-not $Quiet -and $result) { Show-GPODocumentationSummary -RunPath $result.RunPath -Heading $heading }
     $result
+    if ($result -and $FailOnFinding.Count -gt 0) {
+        $matching = @($result.Findings | Where-Object { $_.Code -in $FailOnFinding })
+        if ($matching.Count -gt 0) {
+            $codes = ($matching | Group-Object Code | ForEach-Object { '{0} x {1}' -f $_.Count, $_.Name }) -join ', '
+            throw "Documentation finished, but $($matching.Count) finding(s) match -FailOnFinding: $codes. See $($result.RunPath)\Findings.csv"
+        }
+    }
 }
 
 function Invoke-GPODocumentationCore {
@@ -3415,6 +3893,13 @@ function Invoke-GPODocumentationCore {
         [switch]$SkipBackup,
         [switch]$SkipSites,
         [switch]$Quiet,
+        [string]$CustomerName,
+        [int]$StaleAfterDays = 0,
+        [switch]$RequireComment,
+        [switch]$SkipSysvolScan,
+        [int]$KeepRuns = 0,
+        [string]$Forest,
+        [string]$NetBiosName,
         [System.Collections.Specialized.OrderedDictionary]$RunInfo
     )
 
@@ -3431,7 +3916,7 @@ function Invoke-GPODocumentationCore {
     $metadataPath = Join-Path $DomainRoot 'GPOMetadata.csv'
     $changeLogPath = Join-Path $DomainRoot 'ChangeLog.csv'
 
-    $step = { param($index, $text, $detail) if (-not $Quiet) { Write-ConsoleStep -Index $index -Total 6 -Text $text -Result $detail } }
+    $step = { param($index, $text, $detail) if (-not $Quiet) { Write-ConsoleStep -Index $index -Total 7 -Text $text -Result $detail } }
     Write-Verbose 'Reading GPO inventory'
     $inventory = @(Get-GPOInventory @common)
     if ($inventory.Count -eq 0) { throw "No GPOs found in '$domainName'." }
@@ -3481,6 +3966,26 @@ function Invoke-GPODocumentationCore {
     $linkRows = @(ConvertTo-GPOLinkRow -Container $containers)
     $effective = @(Get-GPOEffectiveOrder -Container $containers)
 
+    # Security checks (SYSVOL cpassword scan) and setting conflicts between effective GPOs.
+    $cpasswordByGpo = @{}
+    $sysvolErrors = 0
+    if (-not $SkipSysvolScan) {
+        foreach ($hit in @(Get-GPOCpassword -GpoId @($inventory | ForEach-Object { $_.Id }) -Domain $Domain -Server $Server)) {
+            if ($hit.ReadError) { $sysvolErrors++; continue }
+            if (-not $cpasswordByGpo.ContainsKey($hit.GpoId)) { $cpasswordByGpo[$hit.GpoId] = [System.Collections.Generic.List[string]]::new() }
+            $cpasswordByGpo[$hit.GpoId].Add($hit.File)
+        }
+        if ($sysvolErrors -gt 0) { Write-Warning "SYSVOL scan: $sysvolErrors GPO folder(s) could not be read, the cpassword check is incomplete." }
+    }
+    $settingsById = @{}
+    foreach ($gpo in $inventory) {
+        $info = $reportInfoById[$gpo.Id]
+        if ($info -and -not $info.Error) { $settingsById[$gpo.Id] = @($info.Settings) }
+    }
+    $conflicts = @(Get-GPOSettingConflict -EffectiveOrder $effective -SettingsByGpoId $settingsById)
+    & $step 6 'Security checks and setting conflicts' ('{0} cpassword hit(s){1}, {2} conflict(s)' -f
+        $cpasswordByGpo.Count, $(if ($SkipSysvolScan) { ' (skipped)' } else { '' }), $conflicts.Count)
+
     Write-Verbose 'Rendering pages'
     $pageById = @{}
     $findingCountById = @{}
@@ -3491,15 +3996,30 @@ function Invoke-GPODocumentationCore {
         $gpoLinks = @($linkRows | Where-Object { $_.GpoId -eq $gpo.Id })
         $reportRelative = if ($info -and $info.HtmlFile) { "../Reports/$($info.HtmlFile)" } else { $null }
 
-        $html = New-GPODocumentPage -Gpo $gpo -DomainName $domainName -LinkRow $gpoLinks -ReportInfo $info `
-            -Metadata $metadata[$gpo.Id.ToLowerInvariant()] -Backup $backupById[$gpo.Id] -ChangeLog $changeLog `
-            -ReportRelativePath $reportRelative
-        Write-Utf8File -Path (Join-Path $pagePath "$baseName.html") -Content $html
-        $pageById[$gpo.Id] = "GPOs/$baseName.html"
-        $gpoFindings = @(Get-GPOFinding -Gpo $gpo -LinkRow $gpoLinks -ReportInfo $info)
+        $cpasswordFiles = @(if ($cpasswordByGpo.ContainsKey($gpo.Id)) { $cpasswordByGpo[$gpo.Id].ToArray() })
+        $gpoFindings = @(Get-GPOFinding -Gpo $gpo -LinkRow $gpoLinks -ReportInfo $info -CpasswordFile $cpasswordFiles `
+                -StaleAfterDays $StaleAfterDays -RequireComment:$RequireComment)
         $findingCountById[$gpo.Id] = $gpoFindings.Count
         foreach ($f in $gpoFindings) {
             $allFindings.Add([pscustomobject]@{ GpoId = $gpo.Id; GpoName = $gpo.DisplayName; Code = $f.Code; Text = $f.Text })
+        }
+
+        $html = New-GPODocumentPage -Gpo $gpo -DomainName $domainName -LinkRow $gpoLinks -ReportInfo $info `
+            -Metadata $metadata[$gpo.Id.ToLowerInvariant()] -Backup $backupById[$gpo.Id] -ChangeLog $changeLog `
+            -ReportRelativePath $reportRelative -Finding $gpoFindings -CustomerName $CustomerName
+        Write-Utf8File -Path (Join-Path $pagePath "$baseName.html") -Content $html
+        $pageById[$gpo.Id] = "GPOs/$baseName.html"
+    }
+
+    # Links that point to a GPO that no longer exists (dangling links on OUs, domain or sites).
+    $knownIds = @{}
+    foreach ($gpo in $inventory) { $knownIds[$gpo.Id] = $true }
+    foreach ($row in $linkRows) {
+        if (-not $knownIds.ContainsKey($row.GpoId)) {
+            $allFindings.Add([pscustomobject]@{
+                    GpoId   = $row.GpoId; GpoName = '(unbekannte GPO)'; Code = 'DanglingLink'
+                    Text    = 'Verkn&uuml;pfung auf eine nicht (mehr) vorhandene GPO: {0}' -f (ConvertTo-HtmlText $row.Target)
+                })
         }
     }
 
@@ -3507,11 +4027,13 @@ function Invoke-GPODocumentationCore {
     $backupRelative = if ($backupById.Count) { 'Backup\' } else { $null }
     Write-Utf8File -Path $indexPath -Content (New-GPOIndexPage -DomainName $domainName -Inventory $inventory `
             -Container $containers -EffectiveOrder $effective -ChangeLog $changeLog -PageById $pageById `
-            -FindingCountById $findingCountById -Finding $allFindings.ToArray() -BackupRelativePath $backupRelative -RunInfo $RunInfo)
+            -FindingCountById $findingCountById -Finding $allFindings.ToArray() -BackupRelativePath $backupRelative -RunInfo $RunInfo `
+            -Conflict $conflicts -CustomerName $CustomerName)
     Write-CsvFile -Path (Join-Path $runPath 'Findings.csv') -InputObject @(
         $allFindings | Select-Object GpoId, GpoName, Code,
         @{ Name = 'Finding'; Expression = { [System.Net.WebUtility]::HtmlDecode($_.Text) } }
     )
+    Write-CsvFile -Path (Join-Path $runPath 'Conflicts.csv') -InputObject $conflicts
 
     Write-CsvFile -Path (Join-Path $runPath 'Inventory.csv') -InputObject @(
         $inventory | Select-Object Id, DisplayName, Description, Status, CreationTime, ModificationTime, Owner,
@@ -3531,13 +4053,44 @@ function Invoke-GPODocumentationCore {
             foreach ($s in $info.Settings) {
                 [pscustomobject]@{
                     GpoId = $gpo.Id; GpoName = $gpo.DisplayName; Scope = $s.Scope; Category = $s.Category
-                    Extension = $s.Extension; Setting = $s.Setting; Value = $s.Value
+                    Extension = $s.Extension; Setting = $s.Setting; Value = $s.Value; Comment = $s.Comment
                 }
             }
         }
     }
     Write-CsvFile -Path (Join-Path $runPath 'Settings.csv') -InputObject @($settingRows)
-    & $step 6 'Writing pages and CSV files' ('{0} GPO pages' -f $pageById.Count)
+
+    $unlinkedCount = @($allFindings | Where-Object { $_.Code -eq 'Unlinked' }).Count
+    $summary = [ordered]@{
+        Tool           = 'GPODocumentation'
+        Version        = [string]$ExecutionContext.SessionState.Module.Version
+        Generated      = (Get-Date).ToString('o')
+        Run            = Split-Path -Path $runPath -Leaf
+        Domain         = $domainName
+        Forest         = $Forest
+        NetBiosName    = $NetBiosName
+        DomainController = $Server
+        CustomerName   = $CustomerName
+        Counts         = [ordered]@{
+            Gpos        = $inventory.Count
+            Containers  = $containers.Count
+            Links       = $linkRows.Count
+            Unlinked    = $unlinkedCount
+            Findings    = $allFindings.Count
+            Conflicts   = $conflicts.Count
+            Changes     = @($changes).Count
+        }
+        FindingsByCode = [ordered]@{}
+        Findings       = @($allFindings | ForEach-Object {
+                [ordered]@{ Code = $_.Code; Gpo = $_.GpoName; GpoId = $_.GpoId; Finding = [System.Net.WebUtility]::HtmlDecode($_.Text) }
+            })
+    }
+    foreach ($group in ($allFindings | Group-Object Code | Sort-Object Name)) { $summary.FindingsByCode[$group.Name] = $group.Count }
+    Write-Utf8File -Path (Join-Path $runPath 'Summary.json') -Content ($summary | ConvertTo-Json -Depth 6)
+    & $step 7 'Writing pages, CSV files, Summary.json and manifest' ('{0} GPO pages' -f $pageById.Count)
+
+    $manifestPath = Write-GPORunManifest -RunPath $runPath
+    if ($KeepRuns -ge 2) { $null = Remove-GPOOldRun -DomainPath $DomainRoot -Keep $KeepRuns -Confirm:$false }
 
     [pscustomobject]@{
         Domain        = $domainName
@@ -3545,9 +4098,13 @@ function Invoke-GPODocumentationCore {
         IndexPath     = $indexPath
         GpoCount      = $inventory.Count
         ChangeCount   = @($changes).Count
+        FindingCount  = $allFindings.Count
+        Findings      = $allFindings.ToArray()
+        ConflictCount = $conflicts.Count
         ChangeLogPath = $changeLogPath
         MetadataPath  = $metadataPath
         SnapshotPath  = $snapshotFile
+        ManifestPath  = $manifestPath
     }
 }
 
@@ -3556,6 +4113,7 @@ function Invoke-GPODocumentationCore {
 Export-ModuleMember -Function @(
     'New-GPODocumentation', 'Get-EmptyGPO', 'Compare-GPODocumentation', 'Compare-GPO', 'Compare-GroupPolicySettings',
     'Show-GPODocumentationSummary', 'Show-GPORunComparison', 'Show-GPOSettingComparison',
+    'Get-GPOCpassword', 'Get-GPOSettingConflict', 'Write-GPORunManifest', 'Test-GPODocumentationIntegrity', 'Remove-GPOOldRun',
     'Import-GPORun', 'Compare-GPORunData', 'New-GPORunComparePage',
     'Resolve-GPOTarget', 'Invoke-AsCredential',
     'Get-AppliedGroupPolicies', 'Get-GroupPolicySettings',

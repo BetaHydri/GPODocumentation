@@ -264,14 +264,14 @@ Describe 'End to end with contract-enforcing mocks' {
         $c = 'cccccccc-0000-0000-0000-000000000003'
         $script:Ns = 'xmlns="http://www.microsoft.com/GroupPolicy/Settings"'
         function New-FilledXml($Value) {
-            "<GPO $script:Ns><Computer><Enabled>true</Enabled><ExtensionData><Extension xmlns:q1=""http://www.microsoft.com/GroupPolicy/Settings/Registry""><q1:Policy><q1:Name>Turn off X</q1:Name><q1:State>$Value</q1:State><q1:Category>Windows Components/Foo</q1:Category></q1:Policy></Extension><Name>Registry</Name></ExtensionData></Computer><User><Enabled>true</Enabled></User></GPO>"
+            "<GPO $script:Ns><Computer><Enabled>true</Enabled><ExtensionData><Extension xmlns:q1=""http://www.microsoft.com/GroupPolicy/Settings/Registry""><q1:Policy><q1:Name>Turn off X</q1:Name><q1:State>$Value</q1:State><q1:Category>Windows Components/Foo</q1:Category><q1:Comment>Why this setting exists</q1:Comment></q1:Policy></Extension><Name>Registry</Name></ExtensionData></Computer><User><Enabled>true</Enabled></User></GPO>"
         }
         $script:EmptyXml = "<GPO $script:Ns><Computer><Enabled>true</Enabled></Computer><User><Enabled>true</Enabled></User></GPO>"
         $script:NewFilledXml = ${function:New-FilledXml}
 
         $global:GpoDocFake = @{
             Gpos = @(
-                @{ Id = $a; Name = 'Baseline'; Xml = (New-FilledXml 'Enabled'); Linked = $true }
+                @{ Id = $a; Name = 'Baseline'; Xml = (New-FilledXml 'Enabled'); Linked = $true; Description = "Baseline for clients`nOwner: IT <ops>" }
                 @{ Id = $b; Name = 'Empty but linked'; Xml = $script:EmptyXml; Linked = $true }
                 @{ Id = $c; Name = 'Unlinked'; Xml = (New-FilledXml 'Enabled'); Linked = $false }
             )
@@ -294,7 +294,7 @@ Describe 'End to end with contract-enforcing mocks' {
         Mock -ModuleName GPODocumentation Get-GPO {
             foreach ($g in $global:GpoDocFake.Gpos) {
                 [pscustomobject]@{
-                    Id = [guid]$g.Id; DisplayName = $g.Name; Description = ''; GpoStatus = 'AllSettingsEnabled'
+                    Id = [guid]$g.Id; DisplayName = $g.Name; Description = [string]$g.Description; GpoStatus = 'AllSettingsEnabled'
                     CreationTime = [datetime]'2026-01-01'; ModificationTime = [datetime]'2026-02-01'; Owner = 'F\Domain Admins'
                     WmiFilter = $null; Computer = [pscustomobject]@{ DSVersion = 1; SysvolVersion = 1 }
                     User = [pscustomobject]@{ DSVersion = 0; SysvolVersion = 0 }
@@ -302,7 +302,20 @@ Describe 'End to end with contract-enforcing mocks' {
             }
         }
         Mock -ModuleName GPODocumentation Get-GPPermission {
-            [pscustomobject]@{ Trustee = [pscustomobject]@{ Name = 'Authenticated Users' }; Permission = 'GpoApply' }
+            $entry = {
+                param($name, $sid, $permission)
+                [pscustomobject]@{
+                    Trustee = [pscustomobject]@{ Name = $name; Sid = $sid; SidType = 'Group' }
+                    Permission = $permission; Denied = $false; Inherited = $false
+                }
+            }
+            & $entry 'Authenticated Users' 'S-1-5-11' 'GpoApply'
+            & $entry 'Domain Admins' 'S-1-5-21-1-2-3-512' 'GpoEditDeleteModifySecurity'
+            # The "Unlinked" GPO additionally lets the helpdesk edit it.
+            if ("$Guid" -eq 'cccccccc-0000-0000-0000-000000000003') { & $entry 'Helpdesk' 'S-1-5-21-1-2-3-1105' 'GpoEdit' }
+        }
+        Mock -ModuleName GPODocumentation Get-GPOCpassword {
+            [pscustomobject]@{ GpoId = 'cccccccc-0000-0000-0000-000000000003'; File = 'Machine\Preferences\Groups\Groups.xml'; ReadError = $null }
         }
         Mock -ModuleName GPODocumentation Get-GPInheritance {
             $links = @()
@@ -348,7 +361,7 @@ Describe 'End to end with contract-enforcing mocks' {
 
     It 'shows banner, six progress steps and the summary on the console, and returns only the result object' {
         $script:ConsoleText | Should -Match 'documenting f\.local \(F\)'
-        foreach ($step in 1..6) { $script:ConsoleText | Should -Match "\[$step/6\]" }
+        foreach ($step in 1..7) { $script:ConsoleText | Should -Match "\[$step/7\]" }
         $script:ConsoleText | Should -Match 'Summary'
         $script:ConsoleText | Should -Match 'linked GPO\(s\) without any setting'
         $script:ConsoleText | Should -Match 'EmptyLinked'
@@ -366,13 +379,48 @@ Describe 'End to end with contract-enforcing mocks' {
     It 'creates the complete output structure per domain' {
         $run = $script:Run1.RunPath
         $run | Should -BeLike (Join-Path $script:Out 'f.local*')
-        foreach ($file in 'index.html', 'AllGPOs.html', 'Inventory.csv', 'Links.csv', 'Containers.csv', 'EffectivePolicy.csv', 'Settings.csv', 'Findings.csv') {
+        foreach ($file in 'index.html', 'AllGPOs.html', 'Inventory.csv', 'Links.csv', 'Containers.csv', 'EffectivePolicy.csv', 'Settings.csv', 'Findings.csv', 'Conflicts.csv', 'Summary.json', 'Manifest.sha256') {
             Test-Path -LiteralPath (Join-Path $run $file) | Should -BeTrue -Because $file
         }
         @(Get-ChildItem -Path (Join-Path $run 'GPOs') -Filter *.html).Count | Should -Be 3
         @(Get-ChildItem -Path (Join-Path $run 'Reports') -Filter *.xml).Count | Should -Be 3
         Test-Path (Join-Path $script:Out 'f.local\ChangeLog.csv') | Should -BeTrue
         Test-Path (Join-Path $script:Out 'f.local\GPOMetadata.csv') | Should -BeTrue
+    }
+
+    It 'writes the security findings, the GPO comment and the setting comment' {
+        $run = $script:Run1.RunPath
+        $findings = @(Import-Csv -LiteralPath (Join-Path $run 'Findings.csv') -Delimiter ';')
+        ($findings | Where-Object { $_.GpoName -eq 'Unlinked' }).Code | Should -Contain 'CpasswordFound'
+        ($findings | Where-Object { $_.GpoName -eq 'Unlinked' }).Code | Should -Contain 'NonAdminEdit'
+        ($findings | Where-Object { $_.GpoName -eq 'Baseline' }).Code | Should -Not -Contain 'NonAdminEdit'
+        $inventory = @(Import-Csv -LiteralPath (Join-Path $run 'Inventory.csv') -Delimiter ';')
+        ($inventory | Where-Object DisplayName -eq 'Baseline').Description | Should -Match 'Baseline for clients'
+        $settings = @(Import-Csv -LiteralPath (Join-Path $run 'Settings.csv') -Delimiter ';')
+        $settings[0].PSObject.Properties.Name | Should -Contain 'Comment'
+        ($settings | Where-Object GpoName -eq 'Baseline').Comment | Should -Be 'Why this setting exists'
+        ($settings | Where-Object GpoName -eq 'Baseline').Value | Should -Not -Match 'Why this setting'
+        $page = Get-ChildItem -Path (Join-Path $run 'GPOs') -Filter 'Baseline*.html' | Select-Object -First 1
+        $html = Get-Content -LiteralPath $page.FullName -Raw
+        $html | Should -Match 'Baseline for clients<br>Owner: IT &lt;ops&gt;'
+        $html | Should -Match 'Why this setting exists'
+        $html | Should -Match 'CpasswordFound|NonAdminEdit|Kommentar \(GPMC\)'
+        $index = Get-Content -LiteralPath (Join-Path $run 'index.html') -Raw
+        $index | Should -Match '<th>Kommentar</th>'
+        $index | Should -Match 'gpofilter'
+        $index | Should -Match 'CpasswordFound'
+    }
+
+    It 'writes Summary.json and a verifiable manifest' {
+        $run = $script:Run1.RunPath
+        $summary = Get-Content -LiteralPath (Join-Path $run 'Summary.json') -Raw | ConvertFrom-Json
+        $summary.Tool | Should -Be 'GPODocumentation'
+        $summary.Domain | Should -Be 'f.local'
+        $summary.Counts.Gpos | Should -Be 3
+        $summary.FindingsByCode.EmptyLinked | Should -Be 1
+        $summary.FindingsByCode.CpasswordFound | Should -Be 1
+        @($summary.Findings).Count | Should -Be $summary.Counts.Findings
+        Test-GPODocumentationIntegrity -RunPath $run -Quiet | Should -BeTrue
     }
 
     It 'reports security filtering, links, effective order and the empty linked GPO' {
@@ -413,6 +461,35 @@ Describe 'End to end with contract-enforcing mocks' {
         $setting = $diff | Where-Object { $_.Area -eq 'Setting' -and $_.Change -eq 'Changed' }
         $setting.OldValue | Should -Match 'Enabled'
         $setting.NewValue | Should -Match 'Disabled'
+    }
+
+    It 'fails after writing when a finding matches -FailOnFinding and passes otherwise' {
+        $out = Join-Path $TestDrive 'docs-fail'
+        { New-GPODocumentation -OutputPath $out -Domain 'f.local' -Quiet -FailOnFinding EmptyLinked } | Should -Throw '*match -FailOnFinding*EmptyLinked*'
+        @(Get-ChildItem -Path (Join-Path $out 'f.local') -Directory -Filter '2*').Count | Should -Be 1
+        $ok = Join-Path $TestDrive 'docs-pass'
+        { New-GPODocumentation -OutputPath $ok -Domain 'f.local' -Quiet -FailOnFinding CpasswordFound, ReportFailed } | Should -Not -Throw
+    }
+
+    It 'shows the customer name, can skip the SYSVOL scan and validates -KeepRuns' {
+        $out = Join-Path $TestDrive 'docs-customer'
+        $result = New-GPODocumentation -OutputPath $out -Domain 'f.local' -Quiet -CustomerName 'Contoso <AG>' -SkipSysvolScan
+        (Get-Content -LiteralPath (Join-Path $result.RunPath 'index.html') -Raw) | Should -Match 'Contoso &lt;AG&gt;'
+        (Get-Content -LiteralPath (Join-Path $result.RunPath 'Summary.json') -Raw | ConvertFrom-Json).CustomerName | Should -Be 'Contoso <AG>'
+        Should -Invoke -ModuleName GPODocumentation Get-GPOCpassword -Times 0 -Exactly
+        { New-GPODocumentation -OutputPath $out -Domain 'f.local' -Quiet -KeepRuns 1 } | Should -Throw '*KeepRuns must be 0*'
+    }
+
+    It 'keeps only the newest runs with -KeepRuns' {
+        $out = Join-Path $TestDrive 'docs-keep'
+        foreach ($i in 1..3) {
+            $null = New-GPODocumentation -OutputPath $out -Domain 'f.local' -Quiet -KeepRuns 2 -SkipSysvolScan
+            Start-Sleep -Milliseconds 1200
+        }
+        $runs = @(Get-ChildItem -Path (Join-Path $out 'f.local') -Directory -Filter '2*')
+        $runs.Count | Should -Be 2
+        Test-Path (Join-Path $out 'f.local\ChangeLog.csv') | Should -BeTrue
+        Test-Path (Join-Path $out 'f.local\State') | Should -BeTrue
     }
 
     It 'finds the empty linked GPO with Get-EmptyGPO' {

@@ -173,6 +173,57 @@ Prerequisites:
 - Setting values are flattened generically (`path=value`), so every extension type is covered. Use the native
   report for the formatted view.
 
+## Security and hygiene checks
+
+`New-GPODocumentation` adds these findings (GPO page, **Hinweise** table in `index.html`, `Findings.csv`, console):
+
+| Code | Meaning |
+| --- | --- |
+| `CpasswordFound` | A GPP file in SYSVOL (Groups.xml, Services.xml, ScheduledTasks.xml, DataSources.xml, Drives.xml, Printers.xml) contains a `cpassword` (MS14-025). The password value is never read out or logged, only the file name. Skip with `-SkipSysvolScan` |
+| `NoAuthenticatedUsersRead` | Neither Authenticated Users nor Domain Computers can read the GPO, so user policy is not applied since MS16-072 |
+| `NonAdminEdit` | A non-administrative account may edit the GPO (Domain/Enterprise Admins, Group Policy Creator Owners, SYSTEM, Administrators are allowed) |
+| `UnknownTrustee` | The ACL contains unresolved SIDs (deleted accounts or groups) |
+| `DanglingLink` | A link points to a GPO that no longer exists |
+| `Stale` | Not modified for `-StaleAfterDays` days (off by default) |
+| `NoComment` | No GPO comment maintained (only with `-RequireComment`) |
+| `EmptyLinked`, `Unlinked`, `AllSettingsDisabled`, `ReportFailed`, ... | see above |
+
+Delegation checks use SIDs, so they work on localized systems. A GPO folder in SYSVOL that cannot be read is
+reported as a warning and never treated as clean.
+
+## Setting conflicts
+
+`Conflicts.csv` and the **Einstellungskonflikte** table in `index.html` list settings that are configured with
+different values in several GPOs that apply to the same container. The GPO with the lowest precedence number wins;
+the others are shown as overridden. Identical conflicts of several OUs are merged. Only categories with a single
+value per setting are checked (administrative templates, security settings, Windows settings), list-like
+categories (scripts, software installation, preferences) are skipped. Security filtering and WMI filters are not
+considered. `Get-GPOSettingConflict` is available as a command as well.
+
+## Comments
+
+The GPO comment (GPMC: *Properties > Comment*) is read and shown as **Kommentar (GPMC)** on the GPO page, as a
+column in the index, in `Inventory.csv` (`Description`) and in the comparison (`Compare-GPODocumentation`). Comments
+of individual administrative-template settings are read from the GPO report into the `Comment` column of
+`Settings.csv` and shown next to the setting; a changed comment counts as a difference in `Compare-GPO`.
+
+## Automation, integrity and housekeeping
+
+| Feature | Description |
+| --- | --- |
+| `Summary.json` | Machine readable result of every run (counts, findings by code, findings) |
+| `Manifest.sha256` | SHA256 of every file of the run (`sha256sum -c` compatible). `Test-GPODocumentationIntegrity -RunPath ...` reports Modified, Missing and Added files (revision proof) |
+| `-KeepRuns <n>` / `Remove-GPOOldRun` | Keep only the newest n runs (minimum 2); ChangeLog, metadata and State are never deleted; `-WhatIf` supported |
+| `-FailOnFinding <codes>` | Documentation is written first, then a terminating error is raised if one of the codes occurs (non-zero exit code for scheduled tasks and CI) |
+| `-CustomerName` | Shown in the reports, the console banner and `Summary.json` |
+| Filter box | The index has a client-side filter for the GPO, findings and conflict tables (works offline) |
+
+```powershell
+New-GPODocumentation -OutputPath D:\Docs -CustomerName 'Contoso' -KeepRuns 12 `
+    -StaleAfterDays 730 -FailOnFinding CpasswordFound, NoAuthenticatedUsersRead -Quiet
+Test-GPODocumentationIntegrity -RunPath D:\Docs\corp.local\20261207-153000 | Where-Object Status -ne OK
+```
+
 ## Console output
 
 Every command that produces a result prints a compact, colored summary to the console, and still returns its

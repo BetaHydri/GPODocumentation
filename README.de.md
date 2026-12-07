@@ -177,6 +177,59 @@ Voraussetzungen:
 - Einstellungswerte werden generisch abgeflacht (`Pfad=Wert`), damit jeder Erweiterungstyp abgedeckt ist. Für die
   formatierte Ansicht den nativen Report verwenden.
 
+## Sicherheits- und Hygiene-Prüfungen
+
+`New-GPODocumentation` ergänzt diese Hinweise (GPO-Seite, Tabelle **Hinweise** in `index.html`, `Findings.csv`, Konsole):
+
+| Code | Bedeutung |
+| --- | --- |
+| `CpasswordFound` | Eine GPP-Datei in SYSVOL (Groups.xml, Services.xml, ScheduledTasks.xml, DataSources.xml, Drives.xml, Printers.xml) enthält ein `cpassword` (MS14-025). Der Kennwortwert wird nie ausgelesen oder protokolliert, nur der Dateiname. Abschaltbar mit `-SkipSysvolScan` |
+| `NoAuthenticatedUsersRead` | Weder Authenticated Users noch Domain Computers können die GPO lesen, Benutzerrichtlinien werden seit MS16-072 dann nicht angewendet |
+| `NonAdminEdit` | Ein nicht-administratives Konto darf die GPO bearbeiten (erlaubt: Domain-/Enterprise-Admins, Group Policy Creator Owners, SYSTEM, Administratoren) |
+| `UnknownTrustee` | Die ACL enthält nicht auflösbare SIDs (gelöschte Konten oder Gruppen) |
+| `DanglingLink` | Eine Verknüpfung zeigt auf eine GPO, die es nicht mehr gibt |
+| `Stale` | Seit `-StaleAfterDays` Tagen nicht geändert (standardmäßig aus) |
+| `NoComment` | Kein GPO-Kommentar gepflegt (nur mit `-RequireComment`) |
+| `EmptyLinked`, `Unlinked`, `AllSettingsDisabled`, `ReportFailed`, ... | siehe oben |
+
+Die Delegationsprüfungen arbeiten mit SIDs und funktionieren daher auch auf lokalisierten Systemen. Ein
+SYSVOL-Ordner, der nicht gelesen werden kann, wird als Warnung gemeldet und nie als unauffällig gewertet.
+
+## Einstellungskonflikte
+
+`Conflicts.csv` und die Tabelle **Einstellungskonflikte** in `index.html` listen Einstellungen, die in mehreren GPOs
+desselben Containers mit unterschiedlichen Werten konfiguriert sind. Es gewinnt die GPO mit der niedrigsten
+Prioritätsnummer, die anderen werden als überschrieben angezeigt. Gleiche Konflikte mehrerer OUs werden
+zusammengefasst. Geprüft werden nur Kategorien mit genau einem Wert je Einstellung (Administrative Vorlagen,
+Sicherheitseinstellungen, Windows-Einstellungen); listenartige Kategorien (Skripts, Softwareinstallation,
+Preferences) werden übersprungen. Sicherheitsfilterung und WMI-Filter fließen nicht ein. `Get-GPOSettingConflict`
+ist auch als eigener Befehl verfügbar.
+
+## Kommentare
+
+Der GPO-Kommentar (GPMC: *Eigenschaften > Kommentar*) wird als **Kommentar (GPMC)** auf der GPO-Seite, als Spalte im
+Index, in `Inventory.csv` (`Description`) und im Vergleich (`Compare-GPODocumentation`) ausgegeben. Kommentare an
+einzelnen Einstellungen der Administrativen Vorlagen werden aus dem GPO-Report in die Spalte `Comment` der
+`Settings.csv` gelesen und neben der Einstellung angezeigt; ein geänderter Kommentar zählt in `Compare-GPO` als
+Unterschied.
+
+## Automatisierung, Integrität und Aufräumen
+
+| Funktion | Beschreibung |
+| --- | --- |
+| `Summary.json` | Maschinenlesbares Ergebnis jedes Laufs (Zähler, Hinweise je Code, Hinweise) |
+| `Manifest.sha256` | SHA256 jeder Datei des Laufs (kompatibel zu `sha256sum -c`). `Test-GPODocumentationIntegrity -RunPath ...` meldet geänderte, fehlende und hinzugefügte Dateien (revisionssicher) |
+| `-KeepRuns <n>` / `Remove-GPOOldRun` | Nur die neuesten n Läufe behalten (mindestens 2); ChangeLog, Metadaten und State werden nie gelöscht; `-WhatIf` wird unterstützt |
+| `-FailOnFinding <Codes>` | Die Dokumentation wird zuerst geschrieben, danach gibt es einen Abbruchfehler, wenn einer der Codes auftritt (Exit-Code ungleich 0 für geplante Aufgaben und CI) |
+| `-CustomerName` | Wird in den Berichten, im Konsolen-Banner und in `Summary.json` angezeigt |
+| Filterfeld | Der Index hat einen Filter für die Tabellen GPO, Hinweise und Konflikte (läuft offline im Browser) |
+
+```powershell
+New-GPODocumentation -OutputPath D:\Docs -CustomerName 'Contoso' -KeepRuns 12 `
+    -StaleAfterDays 730 -FailOnFinding CpasswordFound, NoAuthenticatedUsersRead -Quiet
+Test-GPODocumentationIntegrity -RunPath D:\Docs\corp.local\20261207-153000 | Where-Object Status -ne OK
+```
+
 ## Konsolenausgabe
 
 Jeder Befehl, der ein Ergebnis erzeugt, gibt zusätzlich eine kompakte, farbige Zusammenfassung in der Konsole aus und

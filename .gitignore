@@ -9,3 +9,8 @@ Legacy/
 
 # Agent memory bank (local only)
 .memory-bank/
+
+# Sample / demo output of the tool (may contain customer data)
+sample-output/
+Sample-Output/
+sample-output*/
