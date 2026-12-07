@@ -165,8 +165,30 @@ Voraussetzungen:
 - Nur Windows (RSAT). Für einen *lokalen* Dateipfad kann sich das Modul nicht als anderes Konto anmelden; als
   `-OutputPath` eine Freigabe verwenden, auf die der aktuelle Benutzer schreiben darf.
 
-## Hinweise
+## Manuell gepflegte Felder (`GPOMetadata.csv`)
 
+AD weiß nicht, warum eine GPO existiert oder wer sie freigegeben hat. Diese Felder stehen in
+`<OutputPath>\<Domäne>\GPOMetadata.csv` (neben den Lauf-Ordnern, daher bleibt die Datei über alle Läufe und
+`-KeepRuns` hinweg erhalten):
+
+| Spalte | Angezeigt auf der GPO-Seite unter |
+| --- | --- |
+| `Verantwortlicher` | Allgemeine Informationen |
+| `Zweck`, `BetroffeneSysteme` | Zweck der Richtlinie |
+| `BetroffeneBenutzergruppen`, `BetroffeneComputer`, `Nebenwirkungen`, `Abhaengigkeiten` | Auswirkungen |
+| `Testumgebung`, `Testdatum`, `Tester`, `FreigabeDurch` | Test und Freigabe |
+| `RollbackHinweis` | Wiederherstellung / Rollback |
+
+1. Das Tool einmal ausführen: Es legt für jede neue GPO (Zuordnung über `GpoId`) eine Zeile mit leeren Feldern an.
+2. Die Spalten ausfüllen (Excel oder beliebiger Editor, als UTF-8 mit `;` als Trennzeichen speichern) und das Tool
+   erneut ausführen.
+3. Die Werte erscheinen auf den GPO-Seiten; noch leere Felder zeigen einen orangen Platzhalter mit dem Spaltennamen.
+
+Vorhandene Einträge werden nie überschrieben, nur `GpoName` wird aktualisiert. Ist `Zweck` leer, wird der
+GPMC-Kommentar als Zweck angezeigt (Hinweis „aus AD-Beschreibung“). Die betroffenen Container (aktive Links) werden
+automatisch eingetragen. Die Felder sind nicht Teil der CSV-Exporte, Findings oder Vergleiche.
+
+## Hinweise
 - Felder, die AD nicht kennt (Verantwortlicher, Zweck, Test, Freigabe), stammen aus `GPOMetadata.csv`. Für neue GPOs
   werden automatisch Zeilen angelegt, vorhandene Einträge werden nie überschrieben.
 - Der Change Log erfasst, *was* sich seit dem letzten Lauf geändert hat. AD speichert nicht, *wer* eine GPO geändert

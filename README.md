@@ -161,8 +161,28 @@ Prerequisites:
 - Windows only (RSAT). The module cannot authenticate as a different account for a *local* file path;
   use a share the current user can write to as `-OutputPath`.
 
-## Notes
+## Manually maintained fields (`GPOMetadata.csv`)
 
+AD cannot know why a GPO exists or who approved it. These fields are kept in `<OutputPath>\<domain>\GPOMetadata.csv`
+(next to the run folders, so it survives all runs and `-KeepRuns`):
+
+| Column | Shown on the GPO page in |
+| --- | --- |
+| `Verantwortlicher` | General information |
+| `Zweck`, `BetroffeneSysteme` | Purpose of the policy |
+| `BetroffeneBenutzergruppen`, `BetroffeneComputer`, `Nebenwirkungen`, `Abhaengigkeiten` | Impact |
+| `Testumgebung`, `Testdatum`, `Tester`, `FreigabeDurch` | Test and approval |
+| `RollbackHinweis` | Rollback |
+
+1. Run the tool once: it adds a row with empty fields for every new GPO (matched by `GpoId`).
+2. Fill in the columns (Excel or any editor, save as UTF-8 with `;` as separator) and run the tool again.
+3. The values appear on the GPO pages; fields that are still empty show an orange placeholder with the column name.
+
+Existing entries are never overwritten, only `GpoName` is refreshed. If `Zweck` is empty, the GPMC comment is shown
+as the purpose (marked "aus AD-Beschreibung"). The affected containers (active links) are filled in automatically.
+The fields are not part of the CSV exports, findings or comparisons.
+
+## Notes
 - Fields that AD cannot know (owner, purpose, test, approval) come from `GPOMetadata.csv`. Rows are created
   automatically for new GPOs and are never overwritten.
 - The change log records *what* changed since the last run. AD does not store *who* changed a GPO, so
