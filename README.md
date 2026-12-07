@@ -173,11 +173,31 @@ Prerequisites:
 - Setting values are flattened generically (`path=value`), so every extension type is covered. Use the native
   report for the formatted view.
 
+## Input validation
+
+Parameters are checked before anything is executed, with a clear message:
+
+- `-Domain`, `-Server`, `-DomainName`: DNS or NetBIOS name only. A DN (`DC=corp,DC=local`), URL, `DOMAIN\name`,
+  blanks or wildcards are rejected. If `-Domain` is actually a domain controller name, the error tells you to use
+  `-Server`.
+- `-ServerName`: host name, FQDN or `domain\computer`.
+- `-Credential`: needs `DOMAIN\user` or `user@domain` (a plain user name would be a local account) and a password.
+- Paths: `-OutputPath` must not be an existing file, `-OutputFilePath` not an existing folder, run folders must
+  exist; relative paths are resolved against the current PowerShell location.
+- Comparing something with itself (same GPO, same server, same run folder) is refused.
+
 ## Tests
 
 ```powershell
-Invoke-Pester -Path .\GPODocumentation.Tests.ps1
+Invoke-Pester -Path .\GPODocumentation.Tests.ps1, .\GPODocumentation.Contract.Tests.ps1
 ```
+
+- `GPODocumentation.Tests.ps1`: unit tests of the logic (parsing, comparison, rendering, validation).
+- `GPODocumentation.Contract.Tests.ps1`: protects against calling `GroupPolicy`/`ActiveDirectory` cmdlets with
+  parameters that do not exist. A static check parses the module and verifies every named and splatted parameter
+  against the real cmdlet (or the documented parameter list when RSAT is not installed). End-to-end tests run the
+  whole documentation, both comparisons and `Get-EmptyGPO` against mocks that keep the real parameter sets and
+  fail on any warning. No RSAT and no domain are needed.
 
 ## License
 

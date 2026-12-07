@@ -177,11 +177,32 @@ Voraussetzungen:
 - Einstellungswerte werden generisch abgeflacht (`Pfad=Wert`), damit jeder Erweiterungstyp abgedeckt ist. Für die
   formatierte Ansicht den nativen Report verwenden.
 
+## Eingabeprüfung
+
+Parameter werden geprüft, bevor etwas ausgeführt wird, mit klarer Meldung:
+
+- `-Domain`, `-Server`, `-DomainName`: nur DNS- oder NetBIOS-Namen. DN (`DC=corp,DC=local`), URL, `DOMAIN\name`,
+  Leerzeichen oder Platzhalter werden abgelehnt. Ist `-Domain` in Wahrheit der Name eines Domain Controllers, weist
+  der Fehler auf `-Server` hin.
+- `-ServerName`: Hostname, FQDN oder `domain\computer`.
+- `-Credential`: braucht `DOMAIN\user` oder `user@domain` (ein einfacher Benutzername wäre ein lokales Konto) und ein
+  Kennwort.
+- Pfade: `-OutputPath` darf keine vorhandene Datei sein, `-OutputFilePath` kein vorhandener Ordner, Lauf-Ordner
+  müssen existieren; relative Pfade werden gegen den aktuellen PowerShell-Pfad aufgelöst.
+- Etwas mit sich selbst zu vergleichen (dieselbe GPO, derselbe Server, derselbe Lauf-Ordner) wird abgelehnt.
+
 ## Tests
 
 ```powershell
-Invoke-Pester -Path .\GPODocumentation.Tests.ps1
+Invoke-Pester -Path .\GPODocumentation.Tests.ps1, .\GPODocumentation.Contract.Tests.ps1
 ```
+
+- `GPODocumentation.Tests.ps1`: Unit-Tests der Logik (Parsing, Vergleich, Rendering, Validierung).
+- `GPODocumentation.Contract.Tests.ps1`: schützt davor, `GroupPolicy`-/`ActiveDirectory`-Cmdlets mit nicht
+  existierenden Parametern aufzurufen. Eine statische Prüfung parst das Modul und gleicht jeden benannten und
+  gesplatteten Parameter mit dem echten Cmdlet ab (oder mit der dokumentierten Parameterliste, wenn RSAT fehlt).
+  End-to-End-Tests lassen die komplette Dokumentation, beide Vergleiche und `Get-EmptyGPO` gegen Mocks laufen, die die
+  echten Parametersätze behalten und bei jeder Warnung fehlschlagen. Weder RSAT noch eine Domäne sind nötig.
 
 ## Lizenz
 

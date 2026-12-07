@@ -249,6 +249,98 @@ function ConvertTo-CsvLine {
     @($InputObject | ConvertTo-Csv @parameters)
 }
 
+function Test-DnsHostName {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [AllowNull()][AllowEmptyString()]
+        [string]$Value
+    )
+
+    # DNS or NetBIOS name: no DN (CN=...), URL (ldap://), backslash, inner blanks or wildcards. Outer blanks are trimmed later.
+    $Value.Trim() -match '^(?=.{1,253}\.?$)[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?(\.[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?)*\.?$'
+}
+
+function Test-ComputerName {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [AllowNull()][AllowEmptyString()]
+        [string]$Value
+    )
+
+    # Host name, FQDN, or domain\computer (the formats Get-GPResultantSetOfPolicy -Computer accepts).
+    if ($Value.Trim() -match '^([^\\]+)\\([^\\]+)$') {
+        (Test-DnsHostName $Matches[1]) -and (Test-DnsHostName $Matches[2])
+    } else {
+        Test-DnsHostName $Value
+    }
+}
+
+function Assert-DnsHostName {
+    [CmdletBinding()]
+    param([string]$Value, [string]$ParameterName = 'value')
+
+    # An empty value means "not specified" (callers pass optional values through unchanged).
+    if ([string]::IsNullOrWhiteSpace($Value)) { return $true }
+    if (-not (Test-DnsHostName $Value)) {
+        throw "'$Value' is not a valid $ParameterName. Use a DNS or NetBIOS name such as corp.local or dc01.corp.local, not a DN, URL or DOMAIN\name."
+    }
+    $true
+}
+
+function Assert-ComputerName {
+    [CmdletBinding()]
+    param([string]$Value)
+
+    if (-not (Test-ComputerName $Value)) {
+        throw "'$Value' is not a valid computer name. Use a host name, an FQDN or domain\computer."
+    }
+    $true
+}
+
+function Assert-FolderPath {
+    [CmdletBinding()]
+    param([string]$Value)
+
+    if ([string]::IsNullOrWhiteSpace($Value)) { throw 'The path must not be empty.' }
+    if ($Value.IndexOfAny([System.IO.Path]::GetInvalidPathChars()) -ge 0) { throw "The path '$Value' contains invalid characters." }
+    if (Test-Path -LiteralPath $Value -PathType Leaf) { throw "'$Value' is an existing file, a folder is required." }
+    $true
+}
+
+function Assert-ExistingFolder {
+    [CmdletBinding()]
+    param([string]$Value)
+
+    if (-not (Test-Path -LiteralPath $Value -PathType Container)) { throw "The folder '$Value' does not exist." }
+    $true
+}
+
+function Assert-NewFilePath {
+    [CmdletBinding()]
+    param([string]$Value)
+
+    if ([string]::IsNullOrWhiteSpace($Value)) { throw 'The file path must not be empty.' }
+    if ($Value.IndexOfAny([System.IO.Path]::GetInvalidPathChars()) -ge 0) { throw "The path '$Value' contains invalid characters." }
+    if (Test-Path -LiteralPath $Value -PathType Container) { throw "'$Value' is an existing folder, a file path such as '$Value\result.csv' is required." }
+    $true
+}
+
+function Assert-ValidCredential {
+    [CmdletBinding()]
+    param([AllowNull()][pscredential]$Credential)
+
+    if (-not $Credential) { return }
+    $user = $Credential.UserName
+    if ([string]::IsNullOrWhiteSpace($user)) { throw 'The credential has no user name.' }
+    # A plain user name would be treated as a local account of the target, so require a domain part.
+    if ($user -notmatch '^[^\\@\s]+\\[^\\@\s]+$' -and $user -notmatch '^[^\\@\s]+@[^\\@\s]+$') {
+        throw "The user name '$user' needs a domain: use 'DOMAIN\user' or 'user@domain.tld'."
+    }
+    if ($Credential.Password.Length -eq 0) { throw "The credential for '$user' has an empty password." }
+}
+
 #endregion
 
 #region Target domain and alternate credentials
@@ -290,6 +382,7 @@ function Invoke-AsCredential {
         & $ScriptBlock @ArgumentList
         return
     }
+    Assert-ValidCredential -Credential $Credential
 
     if (-not ('GPODocumentation.Native.Logon' -as [type])) {
         Add-Type -Namespace 'GPODocumentation.Native' -Name 'Logon' -MemberDefinition @'
@@ -356,11 +449,18 @@ function Resolve-GPOTarget {
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param(
+        [ValidateScript({ Assert-DnsHostName $_ 'domain name' })]
         [string]$Domain,
+
+        [ValidateScript({ Assert-DnsHostName $_ 'server name' })]
         [string]$Server,
+
         [pscredential]$Credential
     )
 
+    Assert-ValidCredential -Credential $Credential
+    $Domain = $Domain.Trim().TrimEnd('.')
+    $Server = $Server.Trim().TrimEnd('.')
     $source = if ($Domain) { 'Parameter' } else { 'Derived from -Server' }
     if (-not $Domain -and -not $Server) {
         $computer = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
@@ -392,7 +492,10 @@ function Resolve-GPOTarget {
     }
 
     if ($Domain -and $domainObject.DNSRoot -ne $Domain -and $domainObject.NetBIOSName -ne $Domain) {
-        throw "Server '$Server' belongs to '$($domainObject.DNSRoot)', not to '$Domain'."
+        $hint = if ($Domain -eq $Server -or $Domain -eq $domainObject.DNSRoot) { '' } else {
+            " If '$Domain' is the name of a domain controller, pass it with -Server and omit -Domain."
+        }
+        throw "Server '$Server' belongs to '$($domainObject.DNSRoot)', not to '$Domain'.$hint"
     }
 
     [pscustomobject]@{
@@ -440,8 +543,12 @@ function Get-GPOInventory {
 
         $securityFiltering = $null
         try {
+            # Get-GPPermission names its domain parameter -DomainName (unlike the other GroupPolicy cmdlets).
+            $permissionParams = @{}
+            if ($Domain) { $permissionParams.DomainName = $Domain }
+            if ($Server) { $permissionParams.Server = $Server }
             $securityFiltering = @(
-                Get-GPPermission -Guid $gpo.Id -All @common -ErrorAction Stop |
+                Get-GPPermission -Guid $gpo.Id -All @permissionParams -ErrorAction Stop |
                     Where-Object { $_.Permission -eq 'GpoApply' } |
                     ForEach-Object { $_.Trustee.Name }
             )
@@ -1094,18 +1201,32 @@ function Compare-GPO {
     [OutputType([pscustomobject])]
     param(
         [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
         [string]$ReferenceName,
 
         [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
         [string]$DifferenceName,
 
+        [ValidateScript({ Assert-FolderPath $_ })]
         [string]$OutputPath,
+
+        [ValidateScript({ Assert-DnsHostName $_ 'domain name' })]
         [string]$Domain,
+
+        [ValidateScript({ Assert-DnsHostName $_ 'server name' })]
         [string]$Server,
+
         [pscredential]$Credential,
+
         [switch]$IncludeEqual
     )
 
+    Assert-ValidCredential -Credential $Credential
+    if ($ReferenceName.Trim() -eq $DifferenceName.Trim()) {
+        throw "ReferenceName and DifferenceName are the same GPO ('$ReferenceName'), there is nothing to compare."
+    }
+    if ($OutputPath) { $OutputPath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($OutputPath) }
     Import-Module GroupPolicy -ErrorAction Stop
     $target = Resolve-GPOTarget -Domain $Domain -Server $Server -Credential $Credential
     Write-Verbose "Target domain $($target.Domain) via $($target.Server)"
@@ -1175,13 +1296,16 @@ function Get-AppliedGroupPolicies {
     [OutputType([pscustomobject])]
     param(
         [Parameter(Mandatory)]
+        [ValidateScript({ Assert-ComputerName $_ })]
         [string]$ServerName,
 
+        [ValidateScript({ Assert-DnsHostName $_ 'domain name' })]
         [string]$DomainName
     )
 
     Import-Module GroupPolicy -ErrorAction Stop
-    $computer = if ($DomainName -and $ServerName -notmatch '[\\.]') { '{0}\{1}' -f $DomainName, $ServerName } else { $ServerName }
+    $ServerName = $ServerName.Trim()
+    $computer = if ($DomainName -and $ServerName -notmatch '[\\.]') { '{0}\{1}' -f $DomainName.Trim(), $ServerName } else { $ServerName }
     $tempFile = Join-Path ([System.IO.Path]::GetTempPath()) ('rsop_{0}.xml' -f [guid]::NewGuid())
     try {
         # Get-GPResultantSetOfPolicy only writes to a file (-Path is mandatory).
@@ -1227,7 +1351,10 @@ function Get-GroupPolicySettings {
         [AllowEmptyCollection()]
         [object[]]$AppliedGPOs,
 
+        [ValidateScript({ Assert-DnsHostName $_ 'domain name' })]
         [string]$Domain,
+
+        [ValidateScript({ Assert-DnsHostName $_ 'server name' })]
         [string]$Server
     )
 
@@ -1273,17 +1400,30 @@ function Compare-GroupPolicySettings {
     [OutputType([pscustomobject])]
     param(
         [Parameter(Mandatory)]
+        [ValidateScript({ Assert-ComputerName $_ })]
         [string]$ServerName1,
 
         [Parameter(Mandatory)]
+        [ValidateScript({ Assert-ComputerName $_ })]
         [string]$ServerName2,
 
+        [ValidateScript({ Assert-DnsHostName $_ 'domain name' })]
         [string]$DomainName,
+
+        [ValidateScript({ Assert-DnsHostName $_ 'server name' })]
         [string]$Server,
+
         [pscredential]$Credential,
+
+        [ValidateScript({ Assert-NewFilePath $_ })]
         [string]$OutputFilePath
     )
 
+    Assert-ValidCredential -Credential $Credential
+    if ($ServerName1.Trim() -eq $ServerName2.Trim()) {
+        throw "ServerName1 and ServerName2 are the same server ('$ServerName1'), there is nothing to compare."
+    }
+    if ($OutputFilePath) { $OutputFilePath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($OutputFilePath) }
     Import-Module GroupPolicy -ErrorAction Stop
     $target = Resolve-GPOTarget -Domain $DomainName -Server $Server -Credential $Credential
     Write-Verbose "Target domain $($target.Domain) via $($target.Server)"
@@ -2537,17 +2677,29 @@ function Compare-GPODocumentation {
     [OutputType([pscustomobject])]
     param(
         [Parameter(Mandatory, ParameterSetName = 'Runs')]
+        [ValidateScript({ Assert-ExistingFolder $_ })]
         [string]$ReferencePath,
 
         [Parameter(Mandatory, ParameterSetName = 'Runs')]
+        [ValidateScript({ Assert-ExistingFolder $_ })]
         [string]$DifferencePath,
 
         [Parameter(Mandatory, ParameterSetName = 'Latest')]
+        [ValidateScript({ Assert-ExistingFolder $_ })]
         [string]$DomainPath,
 
+        [ValidateScript({ Assert-FolderPath $_ })]
         [string]$OutputPath
     )
 
+    if ($OutputPath) { $OutputPath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($OutputPath) }
+    if ($PSCmdlet.ParameterSetName -eq 'Runs') {
+        $referenceFull = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($ReferencePath).TrimEnd('\', '/')
+        $differenceFull = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($DifferencePath).TrimEnd('\', '/')
+        if ($referenceFull -eq $differenceFull) {
+            throw "ReferencePath and DifferencePath are the same folder ('$ReferencePath'), there is nothing to compare."
+        }
+    }
     if ($PSCmdlet.ParameterSetName -eq 'Latest') {
         $runs = @(Get-ChildItem -LiteralPath $DomainPath -Directory -ErrorAction Stop |
                 Where-Object { $_.Name -match '^\d{8}-\d{6}$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'Inventory.csv')) } |
@@ -2610,11 +2762,17 @@ function Get-EmptyGPO {
     [OutputType([pscustomobject])]
     param(
         [switch]$LinkedOnly,
+
+        [ValidateScript({ Assert-DnsHostName $_ 'domain name' })]
         [string]$Domain,
+
+        [ValidateScript({ Assert-DnsHostName $_ 'server name' })]
         [string]$Server,
+
         [pscredential]$Credential
     )
 
+    Assert-ValidCredential -Credential $Credential
     foreach ($required in 'GroupPolicy', 'ActiveDirectory') {
         if (-not (Get-Module -ListAvailable -Name $required)) {
             throw "Module '$required' not found. Install the RSAT tools (Group Policy Management + AD PowerShell)."
@@ -2742,14 +2900,23 @@ function New-GPODocumentation {
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param(
+        [ValidateScript({ Assert-FolderPath $_ })]
         [string]$OutputPath = (Join-Path (Get-Location).Path 'GPODocumentation'),
+
+        [ValidateScript({ Assert-DnsHostName $_ 'domain name' })]
         [string]$Domain,
+
+        [ValidateScript({ Assert-DnsHostName $_ 'server name' })]
         [string]$Server,
+
         [pscredential]$Credential,
+
         [switch]$SkipBackup,
         [switch]$SkipSites
     )
 
+    Assert-ValidCredential -Credential $Credential
+    $OutputPath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($OutputPath)
     foreach ($required in 'GroupPolicy', 'ActiveDirectory') {
         if (-not (Get-Module -ListAvailable -Name $required)) {
             throw "Module '$required' not found. Install the RSAT tools (Group Policy Management + AD PowerShell)."

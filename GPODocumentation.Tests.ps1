@@ -545,8 +545,11 @@ Describe 'Compare-GPODocumentation' {
 
     It 'compares explicit run folders, writes html and csv, and returns nothing for identical runs' {
         $out = Join-Path $TestDrive 'out'
+        $copy = Join-Path $TestDrive 'copy\20261207-153000'
+        $null = New-Item -ItemType Directory -Path (Split-Path $copy -Parent) -Force
+        Copy-Item -LiteralPath (Join-Path $script:Root '20261207-153000') -Destination $copy -Recurse
         $same = @(Compare-GPODocumentation -ReferencePath (Join-Path $script:Root '20261207-153000') `
-                -DifferencePath (Join-Path $script:Root '20261207-153000') -OutputPath $out)
+                -DifferencePath $copy -OutputPath $out)
         $same.Count | Should -Be 0
         $null = Compare-GPODocumentation -ReferencePath (Join-Path $script:Root '20261001-090000') `
             -DifferencePath (Join-Path $script:Root '20261207-153000') -OutputPath $out
