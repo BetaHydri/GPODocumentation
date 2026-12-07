@@ -566,3 +566,114 @@ Describe 'Compare-GPODocumentation' {
         { Import-GPORun -Path $TestDrive } | Should -Throw '*not a GPODocumentation run folder*'
     }
 }
+
+Describe 'Console output (plain ASCII, no pipeline output)' {
+    BeforeAll {
+        function Get-HostText {
+            param([scriptblock]$Script)
+            (@(& $Script 6>&1) | ForEach-Object { "$($_.MessageData)" }) -join "`n"
+        }
+        $script:Changes = @(
+            [pscustomobject]@{ Area = 'GPO'; Change = 'Added'; GpoName = 'New Policy'; Target = ''; Scope = ''; Category = ''; Item = 'GPO'; OldValue = ''; NewValue = 'AllSettingsEnabled, 12 settings' }
+            [pscustomobject]@{ Area = 'GPO'; Change = 'Removed'; GpoName = 'Old Policy'; Target = ''; Scope = ''; Category = ''; Item = 'GPO'; OldValue = 'AllSettingsEnabled'; NewValue = '' }
+            [pscustomobject]@{ Area = 'Link'; Change = 'Changed'; GpoName = 'Edge'; Target = 'OU=Clients,DC=f,DC=local'; Scope = ''; Category = ''; Item = 'Link-Order'; OldValue = '2'; NewValue = '1' }
+            [pscustomobject]@{ Area = 'Setting'; Change = 'Changed'; GpoName = 'Baseline'; Target = ''; Scope = 'Computer'; Category = 'Admin'; Item = 'Turn off X'; OldValue = 'A'; NewValue = 'B' }
+        )
+        $script:OneSetting = @([pscustomobject]@{ Status = 'Different'; Scope = 'Computer'; Category = 'Admin'; Setting = 'Only one row'; Source = ''; ReferenceValue = '1'; DifferenceValue = '2' })
+
+        $script:Run = Join-Path $TestDrive 'console\customer.local\20261207-153000'
+        $null = New-Item -ItemType Directory -Path $script:Run -Force
+        $csv = @{ Delimiter = ';'; Encoding = 'UTF8' }
+        if ($PSVersionTable.PSVersion.Major -lt 6) { $csv.NoTypeInformation = $true }
+        $ids = 1..3 | ForEach-Object { '{0:d8}-0000-0000-0000-000000000000' -f $_ }
+        @(
+            [pscustomobject]@{ Id = $ids[0]; DisplayName = 'Linked'; Status = 'AllSettingsEnabled' }
+            [pscustomobject]@{ Id = $ids[1]; DisplayName = 'Empty linked'; Status = 'AllSettingsEnabled' }
+            [pscustomobject]@{ Id = $ids[2]; DisplayName = 'Unlinked'; Status = 'AllSettingsDisabled' }
+        ) | Export-Csv -LiteralPath (Join-Path $script:Run 'Inventory.csv') @csv
+        @(
+            [pscustomobject]@{ Scope = 'OU'; TargetName = 'C'; Target = 'OU=C,DC=f,DC=local'; InheritanceBlocked = 'False'; Order = 1; GpoId = $ids[0]; GpoName = 'Linked'; Enabled = 'True'; Enforced = 'False' }
+            [pscustomobject]@{ Scope = 'OU'; TargetName = 'C'; Target = 'OU=C,DC=f,DC=local'; InheritanceBlocked = 'False'; Order = 2; GpoId = $ids[1]; GpoName = 'Empty linked'; Enabled = 'True'; Enforced = 'False' }
+        ) | Export-Csv -LiteralPath (Join-Path $script:Run 'Links.csv') @csv
+        @([pscustomobject]@{ GpoId = $ids[0]; GpoName = 'Linked'; Scope = 'Computer'; Category = 'c'; Extension = 'e'; Setting = 's'; Value = 'v' }) |
+            Export-Csv -LiteralPath (Join-Path $script:Run 'Settings.csv') @csv
+        @([pscustomobject]@{ GpoId = $ids[1]; GpoName = 'Empty linked'; Code = 'EmptyLinked'; Finding = 'Linked but empty.' }) |
+            Export-Csv -LiteralPath (Join-Path $script:Run 'Findings.csv') @csv
+    }
+
+    It 'prints only ASCII characters, fixed-width markers and stays within the console width' {
+        $text = Get-HostText { Show-GPORunComparison -Result $script:Changes -ReferenceLabel 'old' -DifferenceLabel 'new' }
+        @($text.ToCharArray() | Where-Object { [int]$_ -gt 126 }).Count | Should -Be 0
+        $text | Should -Match '\[ADD \] New Policy'
+        $text | Should -Match '\[DEL \] Old Policy'
+        $text | Should -Match '\[CHG \] Edge'
+        $text | Should -Match '2 -> 1'
+        (($text -split "`n") | ForEach-Object { $_.Length } | Measure-Object -Maximum).Maximum | Should -BeLessOrEqual 140
+    }
+
+    It 'never writes objects to the pipeline' {
+        $output = @(Show-GPORunComparison -Result $script:Changes 6>$null)
+        $output.Count | Should -Be 0
+        @(Show-GPODocumentationSummary -RunPath $script:Run 6>$null).Count | Should -Be 0
+        @(Show-GPOSettingComparison -Result $script:OneSetting 6>$null).Count | Should -Be 0
+    }
+
+    It 'renders a table with a single row (no array unrolling)' {
+        $text = Get-HostText { Show-GPOSettingComparison -Result $script:OneSetting -ReferenceLabel 'A' -DifferenceLabel 'B' }
+        $text | Should -Match 'Only one row'
+        $text | Should -Match 'differs'
+    }
+
+    It 'says so when there is nothing to report' {
+        (Get-HostText { Show-GPORunComparison -Result @() }) | Should -Match 'No changes'
+        (Get-HostText { Show-GPOSettingComparison -Result @() }) | Should -Match 'No differences'
+    }
+
+    It 'summarizes a run from its CSV files, linked-but-empty first' {
+        $text = Get-HostText { Show-GPODocumentationSummary -RunPath $script:Run -Heading 'Run as: x' }
+        $text | Should -Match '3 GPOs'
+        $text | Should -Match '1 linked GPO\(s\) without any setting'
+        $text | Should -Match '1 GPO\(s\) not linked anywhere'
+        $text | Should -Match 'EmptyLinked'
+        $text | Should -Match 'Run as: x'
+    }
+
+    It 'also works for runs without Findings.csv' {
+        $copy = Join-Path $TestDrive 'console\other.local\20261207-160000'
+        $null = New-Item -ItemType Directory -Path $copy -Force
+        Get-ChildItem -LiteralPath $script:Run -Filter *.csv | Where-Object Name -ne 'Findings.csv' | Copy-Item -Destination $copy
+        $text = Get-HostText { Show-GPODocumentationSummary -RunPath $copy }
+        $text | Should -Match '3 GPOs'
+        $text | Should -Not -Match 'Findings \('
+    }
+
+    It 'truncates long cells and keeps wide tables inside the console width' {
+        $long = 'x' * 300
+        $text = Get-HostText {
+            InModuleScope GPODocumentation -Parameters @{ Long = $long } {
+                Write-ConsoleTable -Column 'A', 'B', 'C' -Row @(, @('short', $Long, $Long)) -RowColor 'Red'
+            }
+        }
+        $text | Should -Match '\.\.\.'
+        (($text -split "`n") | ForEach-Object { $_.Length } | Measure-Object -Maximum).Maximum | Should -BeLessOrEqual 140
+    }
+
+    It 'does not fail when NO_COLOR is set' {
+        $old = $env:NO_COLOR
+        $env:NO_COLOR = '1'
+        try {
+            { Show-GPORunComparison -Result $script:Changes 6>$null } | Should -Not -Throw
+        } finally {
+            if ($null -eq $old) { Remove-Item Env:\NO_COLOR -ErrorAction SilentlyContinue } else { $env:NO_COLOR = $old }
+        }
+    }
+
+    It 'shortens text with an ellipsis' {
+        InModuleScope GPODocumentation {
+            Limit-Text -Text ('a' * 20) -Length 10 | Should -Be 'aaaaaaa...'
+            Limit-Text -Text 'short' -Length 10 | Should -Be 'short'
+            Limit-Text -Text $null -Length 10 | Should -Be ''
+            Limit-Text -Text "a`r`nb`tc" -Length 10 | Should -Be 'a b c'
+        }
+    }
+}

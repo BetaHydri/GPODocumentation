@@ -1190,6 +1190,8 @@ function Compare-GPO {
         Account for the target domain (UPN or DOMAIN\user). Default: the current account.
     .PARAMETER IncludeEqual
         Also return settings that are identical.
+    .PARAMETER Quiet
+        Suppress the console summary of the differences. The result objects are still returned.
     .EXAMPLE
         Compare-GPO -ReferenceName 'Baseline Win11' -DifferenceName 'Baseline Win11 (Test)' -OutputPath C:\Reports
     .EXAMPLE
@@ -1219,7 +1221,8 @@ function Compare-GPO {
 
         [pscredential]$Credential,
 
-        [switch]$IncludeEqual
+        [switch]$IncludeEqual,
+        [switch]$Quiet
     )
 
     Assert-ValidCredential -Credential $Credential
@@ -1238,10 +1241,15 @@ function Compare-GPO {
         Server         = $target.Server
         IncludeEqual   = $IncludeEqual
     }
-    Invoke-AsCredential -Credential $Credential -ArgumentList (, $parameters) -ScriptBlock {
-        param($p)
-        Invoke-GPOCompareCore @p
+    $result = @(Invoke-AsCredential -Credential $Credential -ArgumentList (, $parameters) -ScriptBlock {
+            param($p)
+            Invoke-GPOCompareCore @p
+        })
+    if (-not $Quiet) {
+        Show-GPOSettingComparison -Result $result -ReferenceLabel ('{0} ({1})' -f $ReferenceName, $target.Domain) `
+            -DifferenceLabel ('{0} ({1})' -f $DifferenceName, $target.Domain)
     }
+    $result
 }
 
 function Invoke-GPOCompareCore {
@@ -1390,6 +1398,8 @@ function Compare-GroupPolicySettings {
         Account for the target domain (UPN or DOMAIN\user). Default: the current account.
     .PARAMETER OutputFilePath
         CSV file for the differences. A .html file with the same name is written next to it.
+    .PARAMETER Quiet
+        Suppress the console summary of the differences. The result objects are still returned.
     .EXAMPLE
         Compare-GroupPolicySettings -ServerName1 Server01 -ServerName2 Server02 -DomainName example.com `
             -Credential (Get-Credential) -OutputFilePath C:\Reports\GPOComparison.csv
@@ -1416,7 +1426,9 @@ function Compare-GroupPolicySettings {
         [pscredential]$Credential,
 
         [ValidateScript({ Assert-NewFilePath $_ })]
-        [string]$OutputFilePath
+        [string]$OutputFilePath,
+
+        [switch]$Quiet
     )
 
     Assert-ValidCredential -Credential $Credential
@@ -1449,6 +1461,10 @@ function Compare-GroupPolicySettings {
         Write-Utf8File -Path $htmlPath -Content (New-GPOComparePage -ReferenceLabel $ServerName1 `
                 -DifferenceLabel $ServerName2 -Result $result -Title "GPO-Vergleich Server in $DomainName")
         Write-Verbose "Comparison written to $OutputFilePath and $htmlPath"
+    }
+    if (-not $Quiet) {
+        Show-GPOSettingComparison -Result $result -ReferenceLabel $ServerName1 -DifferenceLabel $ServerName2
+        if ($OutputFilePath) { Write-ConsoleLine ('  Report: {0}' -f $htmlPath) 'Cyan'; Write-ConsoleLine '' }
     }
     $result
 }
@@ -2665,6 +2681,8 @@ function Compare-GPODocumentation {
         Domain folder <OutputPath>\<domain>. The two most recent runs in it are compared.
     .PARAMETER OutputPath
         Folder for GPORunCompare_<ref>_vs_<new>.html and .csv. Nothing is written when omitted.
+    .PARAMETER Quiet
+        Suppress the console summary of the changes. The result objects are still returned.
     .EXAMPLE
         Compare-GPODocumentation -DomainPath D:\Docs\customer.local -OutputPath D:\Docs\customer.local\Comparisons
     .EXAMPLE
@@ -2689,7 +2707,9 @@ function Compare-GPODocumentation {
         [string]$DomainPath,
 
         [ValidateScript({ Assert-FolderPath $_ })]
-        [string]$OutputPath
+        [string]$OutputPath,
+
+        [switch]$Quiet
     )
 
     if ($OutputPath) { $OutputPath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($OutputPath) }
@@ -2725,7 +2745,416 @@ function Compare-GPODocumentation {
         Write-CsvFile -Path "$stem.csv" -InputObject $result
         Write-Verbose "Report written to $stem.html"
     }
+    if (-not $Quiet) {
+        Show-GPORunComparison -Result $result -ReferenceLabel ('{0} ({1})' -f $reference.Label, $reference.Time.ToString('yyyy-MM-dd HH:mm')) `
+            -DifferenceLabel ('{0} ({1})' -f $difference.Label, $difference.Time.ToString('yyyy-MM-dd HH:mm'))
+        if ($OutputPath) { Write-ConsoleLine ('  Report: {0}.html' -f $stem) 'Cyan'; Write-ConsoleLine '' }
+    }
     $result
+}
+
+#endregion
+
+#region Console output (plain ASCII, identical on Windows PowerShell 5.1 and PowerShell 7)
+
+# Only ASCII characters are used for structure and symbols, so the output renders the same in every console,
+# code page and font. Colors are skipped when the NO_COLOR environment variable is set. All output goes to the
+# host (Write-Host); it never pollutes the object pipeline.
+
+function Get-ConsoleWidth {
+    [CmdletBinding()]
+    [OutputType([int])]
+    param()
+
+    $width = 0
+    try { $width = [int]$Host.UI.RawUI.WindowSize.Width } catch { $width = 0 }
+    if ($width -lt 60) { $width = 100 }
+    [math]::Min($width - 1, 140)
+}
+
+function Limit-Text {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [AllowNull()][AllowEmptyString()]
+        [string]$Text,
+
+        [int]$Length
+    )
+
+    if ($null -eq $Text) { return '' }
+    $flat = $Text -replace '[\r\n\t]+', ' '
+    if ($flat.Length -le $Length) { return $flat }
+    if ($Length -le 3) { return $flat.Substring(0, [math]::Max($Length, 0)) }
+    $flat.Substring(0, $Length - 3) + '...'
+}
+
+function Write-ConsoleLine {
+    [CmdletBinding()]
+    param(
+        [AllowEmptyString()]
+        [string]$Text = '',
+
+        [ValidateSet('', 'Black', 'DarkBlue', 'DarkGreen', 'DarkCyan', 'DarkRed', 'DarkMagenta', 'DarkYellow', 'Gray',
+            'DarkGray', 'Blue', 'Green', 'Cyan', 'Red', 'Magenta', 'Yellow', 'White')]
+        [string]$Color = '',
+
+        [switch]$NoNewline
+    )
+
+    $parameters = @{ Object = $Text }
+    if ($Color -and -not $env:NO_COLOR) { $parameters.ForegroundColor = $Color }
+    if ($NoNewline) { $parameters.NoNewline = $true }
+    Write-Host @parameters
+}
+
+function Write-ConsoleBox {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Title,
+
+        [string[]]$Line = @(),
+
+        [string]$Color = 'Cyan'
+    )
+
+    $width = Get-ConsoleWidth
+    $inner = $width - 4
+    $border = '+' + ('-' * ($width - 2)) + '+'
+    $row = { param($text) '| ' + (Limit-Text -Text $text -Length $inner).PadRight($inner) + ' |' }
+    Write-ConsoleLine ''
+    Write-ConsoleLine $border $Color
+    Write-ConsoleLine (& $row $Title) $Color
+    if ($Line.Count -gt 0) {
+        Write-ConsoleLine $border $Color
+        foreach ($text in $Line) { Write-ConsoleLine (& $row $text) $Color }
+    }
+    Write-ConsoleLine $border $Color
+}
+
+function Write-ConsoleSection {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Title,
+
+        [string]$Color = 'Yellow'
+    )
+
+    $head = '-- {0} ' -f $Title
+    Write-ConsoleLine ''
+    Write-ConsoleLine ($head + ('-' * [math]::Max(3, (Get-ConsoleWidth) - $head.Length))) $Color
+}
+
+function Write-ConsoleStatus {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateSet('OK', 'WARN', 'FAIL', 'INFO', 'ADD', 'DEL', 'CHG')]
+        [string]$Status,
+
+        [Parameter(Mandatory)]
+        [string]$Message,
+
+        [string]$Detail = ''
+    )
+
+    $style = @{
+        OK   = @('[ OK ]', 'Green')
+        WARN = @('[WARN]', 'Yellow')
+        FAIL = @('[FAIL]', 'Red')
+        INFO = @('[INFO]', 'Cyan')
+        ADD  = @('[ADD ]', 'Green')
+        DEL  = @('[DEL ]', 'Red')
+        CHG  = @('[CHG ]', 'Yellow')
+    }
+    $room = (Get-ConsoleWidth) - 8
+    Write-ConsoleLine ('{0} {1}' -f $style[$Status][0], (Limit-Text -Text $Message -Length $room)) $style[$Status][1]
+    if ($Detail) { Write-ConsoleLine ('       ' + (Limit-Text -Text $Detail -Length $room)) 'DarkGray' }
+}
+
+function Write-ConsoleStep {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][int]$Index,
+        [Parameter(Mandatory)][int]$Total,
+        [Parameter(Mandatory)][string]$Text,
+        [string]$Result = ''
+    )
+
+    $label = '  [{0}/{1}] {2} ' -f $Index, $Total, $Text
+    $dots = '.' * [math]::Max(2, 50 - $label.Length)
+    Write-ConsoleLine ($label + $dots + ' ') 'Gray' -NoNewline
+    Write-ConsoleLine $Result 'Green'
+}
+
+function Write-ConsoleTable {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string[]]$Column,
+
+        [AllowEmptyCollection()]
+        [object[]]$Row = @(),
+
+        # One color per row (same order as Row); missing entries use the default color.
+        [string[]]$RowColor = @(),
+
+        [string]$Indent = '  '
+    )
+
+    if ($Row.Count -eq 0) { return }
+    $count = $Column.Count
+    $widths = New-Object 'int[]' $count
+    for ($c = 0; $c -lt $count; $c++) {
+        $widths[$c] = $Column[$c].Length
+        foreach ($r in $Row) { $widths[$c] = [math]::Max($widths[$c], ([string]$r[$c] -replace '[\r\n\t]+', ' ').Length) }
+    }
+    # Shrink the widest column until the table fits into the console.
+    $limit = (Get-ConsoleWidth) - $Indent.Length - (3 * $count + 1)
+    while (($widths | Measure-Object -Sum).Sum -gt $limit) {
+        $widest = 0
+        for ($c = 1; $c -lt $count; $c++) { if ($widths[$c] -gt $widths[$widest]) { $widest = $c } }
+        if ($widths[$widest] -le 6) { break }
+        $widths[$widest]--
+    }
+
+    $separator = $Indent + '+' + ((0..($count - 1) | ForEach-Object { '-' * ($widths[$_] + 2) }) -join '+') + '+'
+    $format = {
+        param($cells)
+        $parts = for ($c = 0; $c -lt $count; $c++) { (Limit-Text -Text ([string]$cells[$c]) -Length $widths[$c]).PadRight($widths[$c]) }
+        $Indent + '| ' + ($parts -join ' | ') + ' |'
+    }
+    Write-ConsoleLine $separator 'DarkGray'
+    Write-ConsoleLine (& $format $Column) 'Cyan'
+    Write-ConsoleLine $separator 'DarkGray'
+    for ($i = 0; $i -lt $Row.Count; $i++) {
+        $color = if ($i -lt $RowColor.Count) { $RowColor[$i] } else { '' }
+        Write-ConsoleLine (& $format $Row[$i]) $color
+    }
+    Write-ConsoleLine $separator 'DarkGray'
+}
+
+function Show-GPODocumentationSummary {
+    <#
+    .SYNOPSIS
+        Prints a summary of a documentation run to the console (plain ASCII, colored).
+    .DESCRIPTION
+        Reads the CSV files of a New-GPODocumentation run folder, so it also works offline for archived runs.
+        New-GPODocumentation calls it at the end of a run unless -Quiet is used. Colors are skipped when the
+        NO_COLOR environment variable is set.
+    .PARAMETER RunPath
+        Run folder, e.g. D:\Docs\customer.local\20261207-153000.
+    .PARAMETER Heading
+        Additional lines shown in the title box (forest, domain controller, account, ...).
+    .PARAMETER MaxFinding
+        Maximum number of findings listed in the table.
+    .EXAMPLE
+        Show-GPODocumentationSummary -RunPath D:\Docs\customer.local\20261207-153000
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateScript({ Assert-ExistingFolder $_ })]
+        [string]$RunPath,
+
+        [string[]]$Heading = @(),
+
+        [ValidateRange(1, 500)]
+        [int]$MaxFinding = 20
+    )
+
+    $run = Import-GPORun -Path $RunPath
+    $findingFile = Join-Path $run.Path 'Findings.csv'
+    $finding = @(if (Test-Path -LiteralPath $findingFile) { Import-Csv -LiteralPath $findingFile -Delimiter ';' -Encoding UTF8 })
+    # English console texts per finding code (the CSV/HTML texts are German).
+    $findingText = @{
+        Unlinked            = 'Not linked to any container'
+        AllLinksDisabled    = 'All links are disabled'
+        AllSettingsDisabled = 'Completely disabled'
+        EmptyLinked         = 'Linked but contains no configured settings (no effect)'
+        Empty               = 'Contains no configured settings'
+        ReportFailed        = 'Report could not be read, content unknown'
+        VersionMismatch     = 'AD and SYSVOL version differ (replication issue possible)'
+        NoApplyPermission   = 'No account has the Apply Group Policy permission'
+    }
+
+    $version = $ExecutionContext.SessionState.Module.Version
+    $titleLines = @(('Domain: {0}' -f $run.Domain), ('Run:    {0} ({1})' -f $run.Label, $run.Time.ToString('yyyy-MM-dd HH:mm'))) + $Heading
+    Write-ConsoleBox -Title ('GPODocumentation {0} - Summary' -f $version) -Line $titleLines
+
+    $linkedIds = @{}
+    foreach ($link in $run.Links) { $linkedIds[$link.GpoId] = $true }
+    $unlinked = @($run.Inventory | Where-Object { -not $linkedIds.ContainsKey($_.Id.ToLowerInvariant()) }).Count
+    $disabled = @($run.Inventory | Where-Object { $_.Status -eq 'AllSettingsDisabled' }).Count
+    $emptyLinked = @($finding | Where-Object { $_.Code -eq 'EmptyLinked' }).Count
+    $failed = @($finding | Where-Object { $_.Code -eq 'ReportFailed' }).Count
+    $containers = @($run.Links | Select-Object -ExpandProperty Target -Unique).Count
+
+    Write-ConsoleSection 'Overview'
+    Write-ConsoleStatus -Status INFO -Message ('{0} GPOs, {1} containers with links, {2} links' -f $run.Inventory.Count, $containers, $run.Links.Count)
+    if ($failed) { Write-ConsoleStatus -Status FAIL -Message ('{0} GPO report(s) could not be read, their content is unknown' -f $failed) }
+    if ($emptyLinked) { Write-ConsoleStatus -Status WARN -Message ('{0} linked GPO(s) without any setting (no effect)' -f $emptyLinked) }
+    else { Write-ConsoleStatus -Status OK -Message 'No linked GPO without settings' }
+    if ($unlinked) { Write-ConsoleStatus -Status WARN -Message ('{0} GPO(s) not linked anywhere' -f $unlinked) }
+    else { Write-ConsoleStatus -Status OK -Message 'Every GPO is linked' }
+    if ($disabled) { Write-ConsoleStatus -Status WARN -Message ('{0} GPO(s) completely disabled' -f $disabled) }
+
+    if ($finding.Count -gt 0) {
+        Write-ConsoleSection ('Findings ({0})' -f $finding.Count)
+        $priority = @{ ReportFailed = 0; EmptyLinked = 1; AllSettingsDisabled = 2; NoApplyPermission = 3; VersionMismatch = 4 }
+        $sorted = @($finding | Sort-Object { if ($priority.ContainsKey($_.Code)) { $priority[$_.Code] } else { 9 } }, GpoName)
+        $shown = @($sorted | Select-Object -First $MaxFinding)
+        $rows = [System.Collections.Generic.List[object]]::new()
+        $colors = [System.Collections.Generic.List[string]]::new()
+        foreach ($f in $shown) {
+            $rows.Add(@($f.Code, $f.GpoName, $(if ($findingText.ContainsKey($f.Code)) { $findingText[$f.Code] } else { $f.Finding })))
+            $colors.Add($(switch ($f.Code) { 'ReportFailed' { 'Red' } 'EmptyLinked' { 'Red' } 'Unlinked' { 'Gray' } 'Empty' { 'Gray' } default { 'Yellow' } }))
+        }
+        Write-ConsoleTable -Column 'Code', 'GPO', 'Finding' -Row $rows.ToArray() -RowColor $colors.ToArray()
+        if ($sorted.Count -gt $shown.Count) {
+            Write-ConsoleLine ('  ... and {0} more in Findings.csv' -f ($sorted.Count - $shown.Count)) 'DarkGray'
+        }
+    }
+
+    $index = Join-Path $run.Path 'index.html'
+    if (Test-Path -LiteralPath $index) {
+        Write-ConsoleLine ''
+        Write-ConsoleLine ('  Report: {0}' -f $index) 'Cyan'
+    }
+    Write-ConsoleLine ''
+}
+
+function Show-GPORunComparison {
+    <#
+    .SYNOPSIS
+        Prints the changes between two documentation runs to the console (plain ASCII, colored).
+    .DESCRIPTION
+        Takes the result of Compare-GPODocumentation. Compare-GPODocumentation calls it unless -Quiet is used.
+        Markers: [ADD ] added, [DEL ] removed, [CHG ] changed.
+    .PARAMETER Result
+        Output of Compare-GPODocumentation.
+    .EXAMPLE
+        $changes = Compare-GPODocumentation -DomainPath D:\Docs\customer.local -Quiet
+        Show-GPORunComparison -Result $changes
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]]$Result,
+
+        [string]$ReferenceLabel = 'earlier run',
+        [string]$DifferenceLabel = 'newer run',
+
+        [ValidateRange(1, 1000)]
+        [int]$MaxItem = 25
+    )
+
+    $version = $ExecutionContext.SessionState.Module.Version
+    Write-ConsoleBox -Title ('GPODocumentation {0} - Changes between two assessments' -f $version) `
+        -Line @(('Reference:  {0}' -f $ReferenceLabel), ('Comparison: {0}' -f $DifferenceLabel))
+    if ($Result.Count -eq 0) {
+        Write-ConsoleLine ''
+        Write-ConsoleStatus -Status OK -Message 'No changes between the two assessments'
+        Write-ConsoleLine ''
+        return
+    }
+
+    $areas = [ordered]@{ GPO = 'GPOs'; Link = 'Links'; Container = 'Containers (OUs)'; Inheritance = 'Block Inheritance'; Setting = 'Settings' }
+    $rows = [System.Collections.Generic.List[object]]::new()
+    foreach ($area in $areas.Keys) {
+        $items = @($Result | Where-Object { $_.Area -eq $area })
+        if ($items.Count -eq 0) { continue }
+        $rows.Add(@($areas[$area], @($items | Where-Object { $_.Change -eq 'Added' }).Count, @($items | Where-Object { $_.Change -eq 'Removed' }).Count,
+                @($items | Where-Object { $_.Change -eq 'Changed' }).Count))
+    }
+    Write-ConsoleSection 'Overview'
+    Write-ConsoleTable -Column 'Area', 'Added', 'Removed', 'Changed' -Row $rows.ToArray()
+
+    $marker = @{ Added = 'ADD'; Removed = 'DEL'; Changed = 'CHG' }
+    foreach ($area in $areas.Keys) {
+        $items = @($Result | Where-Object { $_.Area -eq $area })
+        if ($items.Count -eq 0) { continue }
+        Write-ConsoleSection ('{0} ({1})' -f $areas[$area], $items.Count)
+        foreach ($item in ($items | Select-Object -First $MaxItem)) {
+            $message = switch ($area) {
+                'GPO' { '{0} - {1}' -f $item.GpoName, $item.Item }
+                'Link' { '{0} @ {1} - {2}' -f $item.GpoName, $item.Target, $item.Item }
+                'Setting' { '{0} / {1}: {2}' -f $item.GpoName, $item.Scope, $item.Item }
+                default { '{0} - {1}' -f $item.Target, $item.Item }
+            }
+            $detail = switch ($item.Change) {
+                'Added' { [string]$item.NewValue }
+                'Removed' { [string]$item.OldValue }
+                default { if ($item.OldValue -or $item.NewValue) { '{0} -> {1}' -f $item.OldValue, $item.NewValue } else { '' } }
+            }
+            Write-ConsoleStatus -Status $marker[$item.Change] -Message $message -Detail $detail
+        }
+        if ($items.Count -gt $MaxItem) {
+            Write-ConsoleLine ('       ... and {0} more (see the CSV/HTML report)' -f ($items.Count - $MaxItem)) 'DarkGray'
+        }
+    }
+    Write-ConsoleLine ''
+}
+
+function Show-GPOSettingComparison {
+    <#
+    .SYNOPSIS
+        Prints the result of Compare-GPO or Compare-GroupPolicySettings to the console (plain ASCII, colored).
+    .PARAMETER Result
+        Output of Compare-GPO, Compare-GroupPolicySettings or Compare-GPOSettingRow.
+    .EXAMPLE
+        Show-GPOSettingComparison -Result (Compare-GPO -ReferenceName A -DifferenceName B -Quiet) -ReferenceLabel A -DifferenceLabel B
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]]$Result,
+
+        [string]$ReferenceLabel = 'reference',
+        [string]$DifferenceLabel = 'comparison',
+
+        [ValidateRange(1, 1000)]
+        [int]$MaxItem = 30
+    )
+
+    $version = $ExecutionContext.SessionState.Module.Version
+    Write-ConsoleBox -Title ('GPODocumentation {0} - Comparison' -f $version) `
+        -Line @(('Reference:  {0}' -f $ReferenceLabel), ('Comparison: {0}' -f $DifferenceLabel))
+    if ($Result.Count -eq 0) {
+        Write-ConsoleLine ''
+        Write-ConsoleStatus -Status OK -Message 'No differences found'
+        Write-ConsoleLine ''
+        return
+    }
+
+    $onlyReference = @($Result | Where-Object { $_.Status -eq 'OnlyInReference' }).Count
+    $onlyDifference = @($Result | Where-Object { $_.Status -eq 'OnlyInDifference' }).Count
+    $different = @($Result | Where-Object { $_.Status -eq 'Different' }).Count
+    Write-ConsoleSection 'Overview'
+    Write-ConsoleStatus -Status DEL -Message ('{0} setting(s) only in the reference' -f $onlyReference)
+    Write-ConsoleStatus -Status ADD -Message ('{0} setting(s) only in the comparison' -f $onlyDifference)
+    Write-ConsoleStatus -Status CHG -Message ('{0} setting(s) with different values' -f $different)
+
+    $shown = @($Result | Select-Object -First $MaxItem)
+    $label = @{ OnlyInReference = 'only ref'; OnlyInDifference = 'only cmp'; Different = 'differs' }
+    $color = @{ OnlyInReference = 'Red'; OnlyInDifference = 'Green'; Different = 'Yellow'; Equal = 'Gray' }
+    $rows = [System.Collections.Generic.List[object]]::new()
+    $colors = [System.Collections.Generic.List[string]]::new()
+    foreach ($r in $shown) {
+        $statusText = if ($label.ContainsKey($r.Status)) { $label[$r.Status] } else { 'equal' }
+        $rows.Add(@($statusText, ('{0} / {1}' -f $r.Scope, $r.Category), $r.Setting, $r.ReferenceValue, $r.DifferenceValue))
+        $colors.Add($color[$r.Status])
+    }
+    Write-ConsoleSection 'Details'
+    Write-ConsoleTable -Column 'Status', 'Scope / Category', 'Setting', 'Reference', 'Comparison' -Row $rows.ToArray() -RowColor $colors.ToArray()
+    if ($Result.Count -gt $shown.Count) {
+        Write-ConsoleLine ('  ... and {0} more (see the CSV/HTML report)' -f ($Result.Count - $shown.Count)) 'DarkGray'
+    }
+    Write-ConsoleLine ''
 }
 
 #endregion
@@ -2886,6 +3315,11 @@ function New-GPODocumentation {
         Do not run Backup-GPO.
     .PARAMETER SkipSites
         Do not document GPO links on AD sites.
+    .PARAMETER Quiet
+        Suppress the console output (banner, progress steps and summary). The result object is still returned.
+        Without it a plain ASCII, colored summary is printed (NO_COLOR disables the colors).
+    .EXAMPLE
+        New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Verbose
     .EXAMPLE
         New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Verbose
     .EXAMPLE
@@ -2912,7 +3346,8 @@ function New-GPODocumentation {
         [pscredential]$Credential,
 
         [switch]$SkipBackup,
-        [switch]$SkipSites
+        [switch]$SkipSites,
+        [switch]$Quiet
     )
 
     Assert-ValidCredential -Credential $Credential
@@ -2927,6 +3362,15 @@ function New-GPODocumentation {
     $target = Resolve-GPOTarget -Domain $Domain -Server $Server -Credential $Credential
     $runAs = if ($Credential) { $Credential.UserName } else { '{0}\{1}' -f $env:USERDOMAIN, $env:USERNAME }
     Write-Verbose "Documenting $($target.Domain) (forest $($target.Forest)) via $($target.Server) as $runAs"
+    $heading = @(
+        ('Forest: {0}   Domain controller: {1}' -f $target.Forest, $target.Server)
+        ('Run as: {0}   on: {1}' -f $runAs, $env:COMPUTERNAME)
+    )
+    if (-not $Quiet) {
+        Write-ConsoleBox -Title ('GPODocumentation {0} - documenting {1} ({2})' -f
+            $ExecutionContext.SessionState.Module.Version, $target.Domain, $target.NetBiosName) -Line (@(
+                ('Domain determined from: {0}' -f $target.Source)) + $heading + ('Output: {0}' -f (Join-Path $OutputPath $target.Domain)))
+    }
 
     $runInfo = [ordered]@{
         'Dokumentierte Dom&auml;ne' = ConvertTo-HtmlText ('{0} ({1})' -f $target.Domain, $target.NetBiosName)
@@ -2944,17 +3388,20 @@ function New-GPODocumentation {
         SkipBackup = $SkipBackup
         SkipSites  = $SkipSites
         RunInfo    = $runInfo
+        Quiet      = $Quiet
     }
 
     $script:RecordedBy = $runAs
     try {
-        Invoke-AsCredential -Credential $Credential -ArgumentList (, $parameters) -ScriptBlock {
-            param($p)
-            Invoke-GPODocumentationCore @p
-        }
+        $result = @(Invoke-AsCredential -Credential $Credential -ArgumentList (, $parameters) -ScriptBlock {
+                param($p)
+                Invoke-GPODocumentationCore @p
+            }) | Where-Object { $_.PSObject.Properties['RunPath'] } | Select-Object -Last 1
     } finally {
         $script:RecordedBy = $null
     }
+    if (-not $Quiet -and $result) { Show-GPODocumentationSummary -RunPath $result.RunPath -Heading $heading }
+    $result
 }
 
 function Invoke-GPODocumentationCore {
@@ -2967,6 +3414,7 @@ function Invoke-GPODocumentationCore {
         [pscredential]$Credential,
         [switch]$SkipBackup,
         [switch]$SkipSites,
+        [switch]$Quiet,
         [System.Collections.Specialized.OrderedDictionary]$RunInfo
     )
 
@@ -2983,11 +3431,13 @@ function Invoke-GPODocumentationCore {
     $metadataPath = Join-Path $DomainRoot 'GPOMetadata.csv'
     $changeLogPath = Join-Path $DomainRoot 'ChangeLog.csv'
 
+    $step = { param($index, $text, $detail) if (-not $Quiet) { Write-ConsoleStep -Index $index -Total 6 -Text $text -Result $detail } }
     Write-Verbose 'Reading GPO inventory'
     $inventory = @(Get-GPOInventory @common)
     if ($inventory.Count -eq 0) { throw "No GPOs found in '$domainName'." }
     $nameById = @{}
     foreach ($gpo in $inventory) { $nameById[$gpo.Id] = $gpo.DisplayName }
+    & $step 1 'Reading GPO inventory' ('{0} GPOs' -f $inventory.Count)
 
     Write-Verbose 'Reading links of domain and OUs'
     $containers = @(Get-GPOContainerInventory @common @adCredential)
@@ -2998,6 +3448,7 @@ function Invoke-GPODocumentationCore {
             Write-Warning "Site links could not be read: $($_.Exception.Message)"
         }
     }
+    & $step 2 'Reading links of domain, OUs and sites' ('{0} containers, {1} links' -f $containers.Count, @($containers | ForEach-Object { $_.Links }).Count)
 
     Write-Verbose 'Exporting native GPO reports'
     Get-GPOReport -All -ReportType Html -Path (Join-Path $runPath 'AllGPOs.html') @common
@@ -3005,6 +3456,8 @@ function Invoke-GPODocumentationCore {
     foreach ($info in (Export-GPOReportSet -Inventory $inventory -ReportPath $reportPath @common)) {
         $reportInfoById[$info.GpoId] = $info
     }
+    $reportFailures = @($reportInfoById.Values | Where-Object { $_.Error }).Count
+    & $step 3 'Exporting native GPO reports' ('{0} reports, {1} failed' -f $reportInfoById.Count, $reportFailures)
 
     $backupById = @{}
     if (-not $SkipBackup) {
@@ -3012,6 +3465,7 @@ function Invoke-GPODocumentationCore {
         $backupParams = @{ Path = (Join-Path $runPath 'Backup'); Comment = "GPO documentation $domainName" }
         foreach ($backup in (Backup-GPOSet @backupParams @common)) { $backupById[$backup.GpoId] = $backup }
     }
+    & $step 4 'Backing up GPOs' $(if ($SkipBackup) { 'skipped' } else { '{0} backups' -f $backupById.Count })
 
     Write-Verbose 'Detecting changes since the last run'
     $previous = Get-LatestGPOSnapshot -StatePath $statePath
@@ -3019,6 +3473,7 @@ function Invoke-GPODocumentationCore {
     $changes = @(Compare-GPOSnapshot -Previous $previous -Current $current)
     $changeLog = @(Add-GPOChangeLog -Path $changeLogPath -Change $changes)
     $snapshotFile = Save-GPOSnapshot -Snapshot $current -StatePath $statePath
+    & $step 5 'Detecting changes since the last run' $(if ($previous) { '{0} change(s)' -f @($changes).Count } else { 'first run, baseline saved' })
 
     $null = Update-GPOMetadataFile -Path $metadataPath -Inventory $inventory
     $metadata = Import-GPOMetadata -Path $metadataPath
@@ -3082,6 +3537,7 @@ function Invoke-GPODocumentationCore {
         }
     }
     Write-CsvFile -Path (Join-Path $runPath 'Settings.csv') -InputObject @($settingRows)
+    & $step 6 'Writing pages and CSV files' ('{0} GPO pages' -f $pageById.Count)
 
     [pscustomobject]@{
         Domain        = $domainName
@@ -3099,6 +3555,7 @@ function Invoke-GPODocumentationCore {
 
 Export-ModuleMember -Function @(
     'New-GPODocumentation', 'Get-EmptyGPO', 'Compare-GPODocumentation', 'Compare-GPO', 'Compare-GroupPolicySettings',
+    'Show-GPODocumentationSummary', 'Show-GPORunComparison', 'Show-GPOSettingComparison',
     'Import-GPORun', 'Compare-GPORunData', 'New-GPORunComparePage',
     'Resolve-GPOTarget', 'Invoke-AsCredential',
     'Get-AppliedGroupPolicies', 'Get-GroupPolicySettings',

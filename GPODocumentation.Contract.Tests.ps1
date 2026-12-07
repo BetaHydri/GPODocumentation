@@ -336,11 +336,24 @@ Describe 'End to end with contract-enforcing mocks' {
 
         $script:Out = Join-Path $TestDrive 'docs'
         $script:Warnings = $null
-        $script:Run1 = New-GPODocumentation -OutputPath $script:Out -Domain 'f.local' -WarningVariable script:Warnings
+        $script:Console = @(New-GPODocumentation -OutputPath $script:Out -Domain 'f.local' -WarningVariable script:Warnings 6>&1)
+        $script:Run1 = $script:Console | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] } | Select-Object -Last 1
+        $script:ConsoleText = (@($script:Console | Where-Object { $_ -is [System.Management.Automation.InformationRecord] }) |
+                ForEach-Object { "$($_.MessageData)" }) -join "`n"
     }
 
     It 'documents without any warning (warnings would hide failing cmdlet calls)' {
         $script:Warnings | Should -BeNullOrEmpty -Because (($script:Warnings | ForEach-Object { "$_" }) -join '; ')
+    }
+
+    It 'shows banner, six progress steps and the summary on the console, and returns only the result object' {
+        $script:ConsoleText | Should -Match 'documenting f\.local \(F\)'
+        foreach ($step in 1..6) { $script:ConsoleText | Should -Match "\[$step/6\]" }
+        $script:ConsoleText | Should -Match 'Summary'
+        $script:ConsoleText | Should -Match 'linked GPO\(s\) without any setting'
+        $script:ConsoleText | Should -Match 'EmptyLinked'
+        @($script:Console | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] }).Count | Should -Be 1
+        @($script:ConsoleText.ToCharArray() | Where-Object { [int]$_ -gt 126 }).Count | Should -Be 0
     }
 
     It 'passes the right domain parameter to every external cmdlet' {
@@ -381,14 +394,21 @@ Describe 'End to end with contract-enforcing mocks' {
         Start-Sleep -Milliseconds 1200
         $global:GpoDocFake.Gpos[0].Xml = & $script:NewFilledXml 'Disabled'
         $global:GpoDocFake.Gpos = @($global:GpoDocFake.Gpos | Where-Object { $_.Name -ne 'Unlinked' })
-        $second = New-GPODocumentation -OutputPath $script:Out -Domain 'f.local' -WarningVariable w2
+        $all2 = @(New-GPODocumentation -OutputPath $script:Out -Domain 'f.local' -Quiet -WarningVariable w2 6>&1)
+        @($all2 | Where-Object { $_ -is [System.Management.Automation.InformationRecord] }).Count | Should -Be 0 -Because '-Quiet must suppress the console output'
+        $second = $all2 | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] } | Select-Object -Last 1
         $w2 | Should -BeNullOrEmpty
         $second.ChangeCount | Should -BeGreaterThan 0
         $log = Get-Content -LiteralPath (Join-Path $script:Out 'f.local\ChangeLog.csv') -Raw
         $log | Should -Match 'GpoRemoved'
         $log | Should -Match 'SettingsChanged'
 
-        $diff = @(Compare-GPODocumentation -DomainPath (Join-Path $script:Out 'f.local'))
+        $diffAll = @(Compare-GPODocumentation -DomainPath (Join-Path $script:Out 'f.local') 6>&1)
+        $diffText = (@($diffAll | Where-Object { $_ -is [System.Management.Automation.InformationRecord] }) | ForEach-Object { "$($_.MessageData)" }) -join "`n"
+        $diffText | Should -Match 'Changes between two assessments'
+        $diff = @($diffAll | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] })
+        @(Compare-GPODocumentation -DomainPath (Join-Path $script:Out 'f.local') -Quiet 6>&1 |
+                Where-Object { $_ -is [System.Management.Automation.InformationRecord] }).Count | Should -Be 0
         ($diff | Where-Object { $_.Area -eq 'GPO' -and $_.Change -eq 'Removed' }).GpoName | Should -Be 'Unlinked'
         $setting = $diff | Where-Object { $_.Area -eq 'Setting' -and $_.Change -eq 'Changed' }
         $setting.OldValue | Should -Match 'Enabled'
@@ -404,7 +424,7 @@ Describe 'End to end with contract-enforcing mocks' {
 
     It 'compares two GPOs with Compare-GPO and writes the report' {
         $out = Join-Path $TestDrive 'cmp'
-        $result = @(Compare-GPO -ReferenceName 'Baseline' -DifferenceName 'Empty but linked' -Domain 'f.local' -OutputPath $out)
+        $result = @(Compare-GPO -ReferenceName 'Baseline' -DifferenceName 'Empty but linked' -Domain 'f.local' -OutputPath $out 6>$null)
         $result.Status | Should -Contain 'OnlyInReference'
         @(Get-ChildItem -Path $out -Filter 'GPOComparison_*.html').Count | Should -Be 1
         Should -Invoke -ModuleName GPODocumentation Get-GPOReport -ParameterFilter { $Name -eq 'Baseline' -and $Domain -eq 'f.local' -and $ReportType -eq 'Xml' }
@@ -412,7 +432,7 @@ Describe 'End to end with contract-enforcing mocks' {
 
     It 'compares the applied GPOs of two servers with Compare-GroupPolicySettings' {
         $out = Join-Path $TestDrive 'servers\srv.csv'
-        $result = @(Compare-GroupPolicySettings -ServerName1 'SRV1' -ServerName2 'SRV2' -DomainName 'f.local' -OutputFilePath $out)
+        $result = @(Compare-GroupPolicySettings -ServerName1 'SRV1' -ServerName2 'SRV2' -DomainName 'f.local' -OutputFilePath $out 6>$null)
         # Only SRV2 gets "Empty but linked", which has no settings, so both servers show the same settings
         $result.Count | Should -Be 0
         Test-Path $out | Should -BeTrue

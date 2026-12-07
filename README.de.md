@@ -177,6 +177,24 @@ Voraussetzungen:
 - Einstellungswerte werden generisch abgeflacht (`Pfad=Wert`), damit jeder Erweiterungstyp abgedeckt ist. Für die
   formatierte Ansicht den nativen Report verwenden.
 
+## Konsolenausgabe
+
+Jeder Befehl, der ein Ergebnis erzeugt, gibt zusätzlich eine kompakte, farbige Zusammenfassung in der Konsole aus und
+liefert weiterhin seine Objekte: `New-GPODocumentation` (Banner mit Forest, Domäne, DC und Konto, sechs
+Fortschrittsschritte, Zusammenfassung der Hinweise), `Compare-GPODocumentation` (Änderungen je Bereich mit den
+Markern `[ADD ]` / `[DEL ]` / `[CHG ]`), `Compare-GPO` und `Compare-GroupPolicySettings` (Einstellungstabelle). Die
+Ausgabe ist reines ASCII (Rahmen, Tabellen und Marker) und sieht daher in Windows PowerShell 5.1 und PowerShell 7 in
+jeder Konsolenschrift und Codepage gleich aus. Die Texte der Konsole sind englisch, die HTML-Berichte deutsch.
+
+- `-Quiet` unterdrückt die Konsolenausgabe (die Objekte werden trotzdem zurückgegeben), nützlich in Skripten und
+  geplanten Aufgaben.
+- Die Umgebungsvariable `NO_COLOR` schaltet die Farben ab.
+- Die Ausgabe geht nur an den Host und nie in die Objekt-Pipeline; `$r = New-GPODocumentation` oder `| Export-Csv`
+  bleiben unberührt.
+- `Show-GPODocumentationSummary -RunPath <Lauf-Ordner>` zeigt die Zusammenfassung eines vorhandenen Laufs offline an
+  (liest die CSV-Dateien des Laufs); `Show-GPORunComparison` und `Show-GPOSettingComparison` stellen gespeicherte
+  Vergleichsergebnisse dar.
+
 ## Eingabeprüfung
 
 Parameter werden geprüft, bevor etwas ausgeführt wird, mit klarer Meldung:

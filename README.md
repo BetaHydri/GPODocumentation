@@ -173,6 +173,35 @@ Prerequisites:
 - Setting values are flattened generically (`path=value`), so every extension type is covered. Use the native
   report for the formatted view.
 
+## Console output
+
+Every command that produces a result prints a compact, colored summary to the console, and still returns its
+objects: `New-GPODocumentation` (banner with forest, domain, DC and account, six progress steps, summary of
+findings), `Compare-GPODocumentation` (changes per area with `[ADD ]` / `[DEL ]` / `[CHG ]` markers),
+`Compare-GPO` and `Compare-GroupPolicySettings` (settings table). The output is plain ASCII (boxes, tables and
+markers), so it looks the same in Windows PowerShell 5.1 and PowerShell 7 in any console font or code page.
+
+```text
++------------------------------------------------------------------+
+| GPODocumentation 1.3.0 - Summary                                 |
++------------------------------------------------------------------+
+| Domain: customer.local                                           |
+| Run:    20261207-153000 (2026-12-07 15:30)                       |
++------------------------------------------------------------------+
+
+-- Overview ---------------------------------------------------------
+[INFO] 6 GPOs, 2 containers with links, 4 links
+[WARN] 1 linked GPO(s) without any setting (no effect)
+[WARN] 2 GPO(s) not linked anywhere
+```
+
+- `-Quiet` suppresses the console output (the objects are still returned), useful in scripts and scheduled tasks.
+- The `NO_COLOR` environment variable disables colors.
+- The output goes to the host only and never into the object pipeline, so `$r = New-GPODocumentation` or
+  `| Export-Csv` are not affected.
+- `Show-GPODocumentationSummary -RunPath <run folder>` shows the summary of an existing run offline (it reads the
+  run's CSV files); `Show-GPORunComparison` and `Show-GPOSettingComparison` render stored comparison results.
+
 ## Input validation
 
 Parameters are checked before anything is executed, with a clear message:
