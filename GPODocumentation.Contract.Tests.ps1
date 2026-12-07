@@ -402,6 +402,13 @@ Describe 'End to end with contract-enforcing mocks' {
         $run = $script:Run1.RunPath
         $findings = @(Import-Csv -LiteralPath (Join-Path $run 'Findings.csv') -Delimiter ';')
         ($findings | Where-Object { $_.GpoName -eq 'Unlinked' }).Code | Should -Contain 'CpasswordFound'
+        $returned = @($script:Run1.Findings)
+        $returned.Count | Should -Be $findings.Count
+        ($returned | Out-String) | Should -Not -Match '&[a-z]+;'
+        ($returned | Where-Object Code -eq 'EmptyLinked').Finding | Should -Match 'verkn.pft, enth.lt aber keine'
+        $listing = $script:Run1 | Format-List | Out-String
+        $listing | Should -Match 'FindingCount'
+        $listing | Should -Not -Match 'Findings\s*:'
         ($findings | Where-Object { $_.GpoName -eq 'Unlinked' }).Code | Should -Contain 'NonAdminEdit'
         ($findings | Where-Object { $_.GpoName -eq 'Baseline' }).Code | Should -Not -Contain 'NonAdminEdit'
         $inventory = @(Import-Csv -LiteralPath (Join-Path $run 'Inventory.csv') -Delimiter ';')

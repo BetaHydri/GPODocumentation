@@ -310,6 +310,10 @@ findings), `Compare-GPODocumentation` (changes per area with `[ADD ]` / `[DEL ]`
 `Compare-GPO` and `Compare-GroupPolicySettings` (settings table). The output is plain ASCII (boxes, tables and
 markers), so it looks the same in Windows PowerShell 5.1 and PowerShell 7 in any console font or code page.
 
+The object returned by `New-GPODocumentation` shows only the key properties (domain, paths, counts, duration). The
+findings are in `$result.Findings` (`GpoName`, `Code`, `Finding` as plain text), for example
+`$result.Findings | Format-Table GpoName, Code, Finding -Wrap`; `$result | Format-List *` shows everything.
+
 ```text
 +------------------------------------------------------------------+
 | GPODocumentation 1.3.0 - Summary                                 |

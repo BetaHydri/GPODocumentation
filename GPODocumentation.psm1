@@ -4633,14 +4633,16 @@ function Invoke-GPODocumentationCore {
     $manifestPath = Write-GPORunManifest -RunPath $runPath
     if ($KeepRuns -ge 2) { $null = Remove-GPOOldRun -DomainPath $DomainRoot -Keep $KeepRuns -Confirm:$false }
 
-    [pscustomobject]@{
+    $resultObject = [pscustomobject]@{
         Domain        = $domainName
         RunPath       = $runPath
         IndexPath     = $indexPath
         GpoCount      = $inventory.Count
         ChangeCount   = @($changes).Count
         FindingCount  = $allFindings.Count
-        Findings      = $allFindings.ToArray()
+        Findings      = @($allFindings | ForEach-Object {
+                [pscustomobject]@{ GpoName = $_.GpoName; Code = $_.Code; Finding = [System.Net.WebUtility]::HtmlDecode($_.Text); GpoId = $_.GpoId }
+            })
         ConflictCount = $conflicts.Count
         ChangeLogPath = $changeLogPath
         MetadataPath  = $metadataPath
@@ -4648,6 +4650,11 @@ function Invoke-GPODocumentationCore {
         ManifestPath  = $manifestPath
         DurationSeconds = [math]::Round($clock.Elapsed.TotalSeconds, 1)
     }
+    # Compact default display; the full object (including Findings) is available with Format-List * or Select-Object *.
+    $displaySet = [System.Management.Automation.PSPropertySet]::new('DefaultDisplayPropertySet',
+        [string[]]('Domain', 'RunPath', 'IndexPath', 'GpoCount', 'FindingCount', 'ConflictCount', 'ChangeCount', 'DurationSeconds'))
+    $resultObject | Add-Member -MemberType MemberSet -Name PSStandardMembers -Value ([System.Management.Automation.PSMemberInfo[]]@($displaySet))
+    $resultObject
 }
 
 #endregion

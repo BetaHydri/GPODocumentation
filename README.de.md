@@ -321,6 +321,10 @@ Markern `[ADD ]` / `[DEL ]` / `[CHG ]`), `Compare-GPO` und `Compare-GroupPolicyS
 Ausgabe ist reines ASCII (Rahmen, Tabellen und Marker) und sieht daher in Windows PowerShell 5.1 und PowerShell 7 in
 jeder Konsolenschrift und Codepage gleich aus. Die Texte der Konsole sind englisch, die HTML-Berichte deutsch.
 
+Das von `New-GPODocumentation` zurückgegebene Objekt zeigt nur die wichtigsten Eigenschaften (Domäne, Pfade, Anzahlen,
+Dauer). Die Findings stehen in `$result.Findings` (`GpoName`, `Code`, `Finding` als Klartext), z. B.
+`$result.Findings | Format-Table GpoName, Code, Finding -Wrap`; `$result | Format-List *` zeigt alles.
+
 - `-Quiet` unterdrückt die Konsolenausgabe (die Objekte werden trotzdem zurückgegeben), nützlich in Skripten und
   geplanten Aufgaben.
 - Die Umgebungsvariable `NO_COLOR` schaltet die Farben ab.
