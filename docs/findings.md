@@ -45,10 +45,17 @@ editors; Enterprise Admins are always treated as standard.
 different values in several GPOs that apply to the same link target (domain, OU or site). The GPO with the lowest precedence number wins;
 the others are shown as overridden. Identical conflicts of several OUs are merged. The conflicts are **grouped by
 GPO pair** (`GpoPair`, `PairConflictCount`), the pair with the most conflicts first, and `index.html` starts with a
-table "Which GPOs are in conflict?" before the details. Only categories with a single
+table "Which GPOs are in conflict?" before the details. Each pair is a collapsed block with a narrow table. Only categories with a single
 value per setting are checked (administrative templates, security settings, Windows settings), list-like
 categories (scripts, software installation, preferences) are skipped. Security filtering and WMI filters are not
 considered.
+
+A setting that is **"Not configured"** (`State=NotConfigured`) is never a conflict: it has no effect and does not
+override a value of another GPO. Items without a name of their own are named after the leaf that identifies them
+(for example `SecurityOptions: LSAAnonymousNameLookup`, `AuditSetting: System/Logon`), so entries of two GPOs are only
+compared when they are the same setting. An item that has no such leaf keeps a running number (`Name #2`); it is not
+checked, because entry 2 of one GPO is not entry 2 of another. Group Policy Preferences collections are recognised by
+their `clsid` and treated as preferences, whatever the extension is called in the report.
 
 ## See also
 

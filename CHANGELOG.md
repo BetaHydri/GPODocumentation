@@ -5,6 +5,28 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.12.4] - 2026-12-08
+
+### Fixed
+
+Found with a real customer report (621 reported conflicts, about half of them false):
+
+- **"Not configured" is no conflict.** ADMX policies with `State=NotConfigured` are listed in the report; they were
+  reported as conflict against an enabled or disabled value of another GPO. They are now ignored by the conflict check
+  and by `Compare-GPO` / `Compare-GroupPolicySettings` (treated like a setting that is not there).
+- **Entries were paired by position.** Items without a name of their own (`SecurityOptions`, advanced `AuditSetting`)
+  were named `SecurityOptions #2`, `AuditSetting #3`, so entry 2 of one GPO was compared with a different entry 2 of
+  another one. They are now named after the leaf that identifies them (`SecurityOptions: LSAAnonymousNameLookup`,
+  `AuditSetting: System/Logon`). An item without such a leaf keeps a running number and is left out of the conflict
+  check. Setting names of these items change, so the first run comparison after the update lists them as removed and
+  added.
+- **Group Policy Preferences collections** (for example Registry) were read as one `Windows-Einstellungen` row when the
+  extension had an unexpected name and then reported as conflict (255 of 621 rows). Items with a `clsid` attribute are
+  now preferences: one row per item and not part of the conflict check.
+- **The conflict table in `index.html` was far too wide** (eight columns, long values and target lists). Each GPO pair is
+  now a collapsed block with a narrow four-column table (setting, winner, overridden, link targets); long values are
+  shortened (full text in the tooltip and in `Conflicts.csv`) and long words wrap.
+
 ## [1.12.3] - 2026-12-08
 
 ### Fixed

@@ -199,6 +199,116 @@ Describe 'Get-GPOSettingRow' {
     }
 }
 
+Describe 'Settings without a name of their own' {
+    BeforeAll {
+        function New-AuditXml($Items) {
+            $body = ($Items | ForEach-Object {
+                    '<q3:AuditSetting><q3:PolicyTarget>System</q3:PolicyTarget><q3:SubcategoryName>{0}</q3:SubcategoryName><q3:SettingValue>{1}</q3:SettingValue></q3:AuditSetting>' -f $_.N, $_.V
+                }) -join ''
+            @"
+<?xml version="1.0" encoding="utf-16"?>
+<GPO xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://www.microsoft.com/GroupPolicy/Settings">
+  <Name>Audit</Name>
+  <Computer>
+    <Enabled>true</Enabled>
+    <ExtensionData>
+      <Extension xmlns:q3="http://www.microsoft.com/GroupPolicy/Settings/Auditing" xsi:type="q3:AuditSettings">$body</Extension>
+      <Name>Advanced Audit Configuration</Name>
+    </ExtensionData>
+  </Computer>
+</GPO>
+"@
+        }
+        # GPO A configures Logon and Logoff, GPO B only Process Creation: no setting is configured in both.
+        $script:RowsA = @(Get-GPOSettingRow -XmlText (New-AuditXml @(@{ N = 'Logon'; V = 3 }, @{ N = 'Logoff'; V = 1 })) -Source 'A')
+        $script:RowsB = @(Get-GPOSettingRow -XmlText (New-AuditXml @(@{ N = 'Process Creation'; V = 2 })) -Source 'B')
+    }
+
+    It 'names an item after the leaf that identifies it, not after its position' {
+        $script:RowsA.Setting | Should -Contain 'AuditSetting: System/Logon'
+        $script:RowsA.Setting | Should -Contain 'AuditSetting: System/Logoff'
+        $script:RowsB.Setting | Should -Be 'AuditSetting: System/Process Creation'
+        ($script:RowsA.Setting -join '|') | Should -Not -Match '#\d'
+    }
+
+    It 'does not report a conflict when two GPOs configure different items of the same kind' {
+        $effective = @(
+            [pscustomobject]@{ Target = 'OU=A'; Precedence = 1; GpoId = 'a'; GpoName = 'A' }
+            [pscustomobject]@{ Target = 'OU=A'; Precedence = 2; GpoId = 'b'; GpoName = 'B' }
+        )
+        $category = @($script:RowsA.Category + $script:RowsB.Category | Select-Object -Unique)
+        @(Get-GPOSettingConflict -EffectiveOrder $effective -SettingsByGpoId @{ a = $script:RowsA; b = $script:RowsB } -Category $category).Count | Should -Be 0
+    }
+
+    It 'still reports a real conflict for the same item with different values' {
+        $same = @(Get-GPOSettingRow -XmlText (New-AuditXml @(@{ N = 'Logon'; V = 0 })) -Source 'B')
+        $effective = @(
+            [pscustomobject]@{ Target = 'OU=A'; Precedence = 1; GpoId = 'a'; GpoName = 'A' }
+            [pscustomobject]@{ Target = 'OU=A'; Precedence = 2; GpoId = 'b'; GpoName = 'B' }
+        )
+        $category = @($script:RowsA.Category | Select-Object -Unique)
+        $conflict = @(Get-GPOSettingConflict -EffectiveOrder $effective -SettingsByGpoId @{ a = $script:RowsA; b = $same } -Category $category)
+        $conflict.Count | Should -Be 1
+        $conflict[0].Setting | Should -Be 'AuditSetting: System/Logon'
+    }
+
+    It 'does not report "Not configured" as a conflict or as a difference' {
+        $effective = @(
+            [pscustomobject]@{ Target = 'OU=A'; Precedence = 1; GpoId = 'a'; GpoName = 'A' }
+            [pscustomobject]@{ Target = 'OU=A'; Precedence = 2; GpoId = 'b'; GpoName = 'B' }
+        )
+        $row = { param($value) [pscustomobject]@{ Scope = 'Computer'; Category = 'Administrative Vorlagen'; Setting = 'Cat\Policy'; Value = $value; Source = '' } }
+        $notConfigured = @(& $row 'State=NotConfigured')
+        $enabled = @(& $row 'State=Enabled')
+        @(Get-GPOSettingConflict -EffectiveOrder $effective -SettingsByGpoId @{ a = $notConfigured; b = $enabled }).Count | Should -Be 0
+        @(Get-GPOSettingConflict -EffectiveOrder $effective -SettingsByGpoId @{ a = $enabled; b = $notConfigured }).Count | Should -Be 0
+        @(Compare-GPOSettingRow -ReferenceRow $notConfigured -DifferenceRow @()).Count | Should -Be 0
+        @(Compare-GPOSettingRow -ReferenceRow $notConfigured -DifferenceRow $enabled)[0].Status | Should -Be 'OnlyInDifference'
+        $disabled = @(& $row 'State=Disabled')
+        @(Get-GPOSettingConflict -EffectiveOrder $effective -SettingsByGpoId @{ a = $enabled; b = $disabled }).Count | Should -Be 1
+    }
+
+    It 'reads a Group Policy Preferences collection (clsid) as one row per item, not as a settings conflict' {
+        $xml = @"
+<?xml version="1.0" encoding="utf-16"?>
+<GPO xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://www.microsoft.com/GroupPolicy/Settings">
+  <Name>Pref</Name>
+  <Computer>
+    <Enabled>true</Enabled>
+    <ExtensionData>
+      <Extension xmlns:q4="http://www.microsoft.com/GroupPolicy/Settings/Registry" xsi:type="q4:RegistrySettings">
+        <q4:RegistrySettings clsid="{A3CCFC41-DFDB-43a5-8D26-0FE8B954DA51}">
+          <q4:Registry clsid="{9CD4B2F4-923D-47f5-A062-E897DD1DAD50}" name="AppOwner"><q4:Properties action="U" /></q4:Registry>
+          <q4:Registry clsid="{9CD4B2F4-923D-47f5-A062-E897DD1DAD50}" name="Environment"><q4:Properties action="U" /></q4:Registry>
+        </q4:RegistrySettings>
+      </Extension>
+      <Name>Unrecognised extension name</Name>
+    </ExtensionData>
+  </Computer>
+</GPO>
+"@
+        $rows = @(Get-GPOSettingRow -XmlText $xml -Source 'Pref')
+        $rows.Count | Should -Be 2
+        ($rows.Category | Select-Object -Unique) | Should -Be 'Einstellungen (Preferences)'
+        $rows[0].Setting | Should -Match 'AppOwner'
+        $effective = @(
+            [pscustomobject]@{ Target = 'OU=A'; Precedence = 1; GpoId = 'a'; GpoName = 'A' }
+            [pscustomobject]@{ Target = 'OU=A'; Precedence = 2; GpoId = 'b'; GpoName = 'B' }
+        )
+        @(Get-GPOSettingConflict -EffectiveOrder $effective -SettingsByGpoId @{ a = $rows; b = @($rows | Select-Object -First 1) }).Count | Should -Be 0
+    }
+
+    It 'leaves running-number names (no identifying leaf) out of the conflict check' {
+        $effective = @(
+            [pscustomobject]@{ Target = 'OU=A'; Precedence = 1; GpoId = 'a'; GpoName = 'A' }
+            [pscustomobject]@{ Target = 'OU=A'; Precedence = 2; GpoId = 'b'; GpoName = 'B' }
+        )
+        $a = @([pscustomobject]@{ Scope = 'Computer'; Category = 'Windows-Einstellungen'; Setting = 'Thing #2'; Value = '1' })
+        $b = @([pscustomobject]@{ Scope = 'Computer'; Category = 'Windows-Einstellungen'; Setting = 'Thing #2'; Value = '2' })
+        @(Get-GPOSettingConflict -EffectiveOrder $effective -SettingsByGpoId @{ a = $a; b = $b }).Count | Should -Be 0
+    }
+}
+
 Describe 'Compare-GPOSettingRow' {
     It 'reports only-in, different and equal rows' {
         $a = @(
@@ -379,7 +489,9 @@ Describe 'HTML rendering' {
         $html = New-GPOIndexPage -DomainName 'f.local' -Inventory @($gpo) -Container @() -PageById @{} -FindingCountById @{ g1 = 0 } `
             -Conflict $conflict -Delegation $delegation
         $html | Should -Match 'Welche GPOs stehen im Konflikt'
-        ([regex]::Matches($html, '<b>A &lt;&gt; B</b>')).Count | Should -Be 1
+        ([regex]::Matches($html, '<details><summary>A &lt;&gt; B \(2\)</summary>')).Count | Should -Be 1
+        $html | Should -Match 'class="compact"'
+        $html | Should -Not -Match '<th>Wert</th>'
         $html | Should -Match 'ADMIN\\Ops'
         $html | Should -Match 'andere Dom&auml;ne'
         $html | Should -Match 'badge warn">3 von 4'

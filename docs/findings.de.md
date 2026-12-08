@@ -47,9 +47,16 @@ desselben Verknüpfungsziels (Domäne, OU oder Site) mit unterschiedlichen Werte
 Prioritätsnummer, die anderen werden als überschrieben angezeigt. Gleiche Konflikte mehrerer OUs werden
 zusammengefasst. Die Konflikte sind **nach GPO-Paar gruppiert** (`GpoPair`, `PairConflictCount`), das Paar mit den
 meisten Konflikten zuerst, und `index.html` beginnt mit der Tabelle „Welche GPOs stehen im Konflikt?“ vor den
-Details. Geprüft werden nur Kategorien mit genau einem Wert je Einstellung (Administrative Vorlagen,
+Details. Jedes Paar ist ein eingeklappter Block mit schmaler Tabelle. Geprüft werden nur Kategorien mit genau einem Wert je Einstellung (Administrative Vorlagen,
 Sicherheitseinstellungen, Windows-Einstellungen); listenartige Kategorien (Skripts, Softwareinstallation,
 Preferences) werden übersprungen. Sicherheitsfilterung und WMI-Filter fließen nicht ein.
+
+Eine Einstellung auf **„Nicht konfiguriert“** (`State=NotConfigured`) ist nie ein Konflikt: sie hat keine Wirkung und
+überschreibt keinen Wert einer anderen GPO. Elemente ohne eigenen Namen heißen nach dem Feld, das sie identifiziert (zum
+Beispiel `SecurityOptions: LSAAnonymousNameLookup`, `AuditSetting: System/Logon`), sodass nur dieselben Einstellungen
+zweier GPOs verglichen werden. Ein Element ohne ein solches Feld behält eine laufende Nummer (`Name #2`); es wird nicht
+geprüft, weil Eintrag 2 einer GPO nicht Eintrag 2 einer anderen ist. Group-Policy-Preferences-Sammlungen erkennt das Tool
+an ihrem `clsid` und behandelt sie als Preferences, egal wie die Erweiterung im Report heißt.
 
 ## Siehe auch
 

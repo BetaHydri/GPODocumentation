@@ -12,7 +12,9 @@ h1 { border-bottom: 3px solid #0078d4; padding-bottom: .2em; }
 h2 { margin-top: 1.6em; border-bottom: 1px solid #c8c8c8; padding-bottom: .15em; }
 h3 { margin-bottom: .3em; }
 table { border-collapse: collapse; margin: .5em 0 1em 0; }
-th, td { border: 1px solid #c8c8c8; padding: 4px 10px; text-align: left; vertical-align: top; font-size: 90%; }
+th, td { border: 1px solid #c8c8c8; padding: 4px 10px; text-align: left; vertical-align: top; font-size: 90%; overflow-wrap: anywhere; }
+table.compact { table-layout: fixed; width: 100%; }
+.val { display: block; color: #444; font-family: Consolas, monospace; font-size: 90%; }
 th { background: #eef3f8; }
 td.k { background: #f6f6f6; font-weight: 600; white-space: nowrap; }
 .muted { color: #707070; }
@@ -152,7 +154,11 @@ function ConvertTo-HtmlTable {
         [AllowEmptyCollection()]
         [object[]]$Row = @(),
 
-        [string]$EmptyText = 'Keine Eintr&auml;ge.'
+        [string]$EmptyText = 'Keine Eintr&auml;ge.',
+
+        # CSS class of the table and optional column widths (for example '22%') for a fixed, narrow layout.
+        [string]$Class,
+        [string[]]$ColumnWidth = @()
     )
 
     if ($Row.Count -eq 0) {
@@ -160,7 +166,13 @@ function ConvertTo-HtmlTable {
     }
 
     $sb = [System.Text.StringBuilder]::new()
-    [void]$sb.Append('<table><tr>')
+    [void]$sb.Append($(if ($Class) { "<table class=""$Class"">" } else { '<table>' }))
+    if ($ColumnWidth.Count -gt 0) {
+        [void]$sb.Append('<colgroup>')
+        foreach ($width in $ColumnWidth) { [void]$sb.Append("<col style=""width:$width"">") }
+        [void]$sb.Append('</colgroup>')
+    }
+    [void]$sb.Append('<tr>')
     foreach ($h in $Header) { [void]$sb.Append("<th>$h</th>") }
     [void]$sb.AppendLine('</tr>')
     foreach ($r in $Row) {
@@ -1131,6 +1143,8 @@ function Get-GPOSettingRow {
 
             foreach ($item in @($extension.ChildNodes | Where-Object { $_.NodeType -eq 'Element' })) {
                 $category = Get-GPOSettingCategory -ExtensionName $extensionName -ItemName $item.LocalName
+                # Group Policy Preferences collections carry a clsid attribute, whatever the extension is called in the report.
+                if ($item.Attributes -and $item.GetAttribute('clsid')) { $category = 'Einstellungen (Preferences)' }
 
                 # Preference collections (Folders, Drive Maps, Registry, ...) hold several named items: one row per item.
                 if ($category -eq 'Einstellungen (Preferences)') {
@@ -1156,6 +1170,20 @@ function Get-GPOSettingRow {
                         $name = $node.InnerText.Trim()
                         $skip.Add($candidate)
                         break
+                    }
+                }
+                # Items without a name of their own (for example SecurityOptions, advanced AuditSetting) get a stable name from
+                # the leaf that identifies them. A running number would pair unrelated entries of two GPOs ("#3" with "#3").
+                if (-not $name) {
+                    foreach ($candidate in 'SystemAccessPolicyName', 'SubcategoryName', 'PolicyName', 'SubcategoryGuid') {
+                        $node = $item.SelectSingleNode("*[local-name()='$candidate']")
+                        if ($node -and $node.InnerText.Trim()) {
+                            $target = $item.SelectSingleNode("*[local-name()='PolicyTarget']")
+                            $qualifier = if ($target -and $target.InnerText.Trim() -and $candidate -like 'Subcategory*') { '{0}/' -f $target.InnerText.Trim() } else { '' }
+                            $name = '{0}: {1}{2}' -f $item.LocalName, $qualifier, $node.InnerText.Trim()
+                            $skip.Add($candidate)
+                            break
+                        }
                     }
                 }
                 if (-not $name -and $item.Attributes -and $item.GetAttribute('name')) { $name = $item.GetAttribute('name') }
@@ -1202,9 +1230,11 @@ function Compare-GPOSettingRow {
         $key
     }
     $reference = @{}
-    foreach ($row in $ReferenceRow) { $reference[(& $keyOf $row)] = $row }
+    # "Not configured" (State=NotConfigured) has no effect, so it counts like a setting that is not there.
+    $isNotConfigured = { param($row) [string]$row.Value -match '^State=NotConfigured(;|$)' }
+    foreach ($row in $ReferenceRow) { if (-not (& $isNotConfigured $row)) { $reference[(& $keyOf $row)] = $row } }
     $difference = @{}
-    foreach ($row in $DifferenceRow) { $difference[(& $keyOf $row)] = $row }
+    foreach ($row in $DifferenceRow) { if (-not (& $isNotConfigured $row)) { $difference[(& $keyOf $row)] = $row } }
     # The per-setting comment is part of the compared text, so a changed comment shows up as a difference.
     $textOf = {
         param($row)
@@ -2979,20 +3009,37 @@ function New-GPOIndexPage {
             [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'GPO-Paar', 'Konflikte' -Row $pairRows))
             [void]$sb.AppendLine('<h3>Details je GPO-Paar</h3>')
         }
-        $conflictRows = [System.Collections.Generic.List[object]]::new()
-        $lastPair = $null
-        foreach ($c in ($Conflict | Select-Object -First 300)) {
-            $scopeLabel = if ($c.Scope -eq 'Computer') { 'Computer' } else { 'Benutzer' }
-            $pair = & $pairOf $c
-            $pairCell = if ($pair -ne $lastPair) { '<b>{0}</b>' -f (& $e $pair) } else { '' }
-            $lastPair = $pair
-            $conflictRows.Add(@($pairCell, (& $e "$scopeLabel / $($c.Category)"), (& $e $c.Setting), (& $e $c.WinnerGpo), (& $e $c.WinnerValue),
-                    (& $e $c.OverriddenGpo), (& $e $c.OverriddenValue), (& $e "$($c.TargetCount): $($c.Targets)")))
+        # One collapsed block per GPO pair with a narrow table, so the page stays readable: the GPO names are in the
+        # heading, long values are shortened (the full text is in the tooltip and in Conflicts.csv).
+        $valueCell = {
+            param($gpo, $value)
+            '<b>{0}</b><span class="val" title="{2}">{1}</span>' -f (& $e $gpo), (& $e (Limit-Text -Text $value -Length 160)),
+            ((& $e $value) -replace '"', '&quot;')
         }
         [void]$sb.AppendLine('<div id="conflicts">')
-        [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'GPO-Paar', 'Bereich', 'Einstellung', 'Gewinnt', 'Wert', '&Uuml;berschrieben', 'Wert', 'Verkn&uuml;pfungsziel' -Row $conflictRows))
+        $shown = 0
+        $maxConflictRows = 1500
+        foreach ($group in ($pairGroups | Sort-Object @{ Expression = 'Count'; Descending = $true }, Name)) {
+            if ($shown -ge $maxConflictRows) { break }
+            $conflictRows = [System.Collections.Generic.List[object]]::new()
+            foreach ($c in $group.Group) {
+                if ($shown -ge $maxConflictRows) { break }
+                $shown++
+                $scopeLabel = if ($c.Scope -eq 'Computer') { 'Computer' } else { 'Benutzer' }
+                $targetList = @([string]$c.Targets -split '; ')
+                $targetText = '{0}: {1}{2}' -f $c.TargetCount, (& $e ((@($targetList | Select-Object -First 2)) -join '; ')), $(if ([int]$c.TargetCount -gt 2) { ' &hellip;' } else { '' })
+                $targetCell = '<span title="{0}">{1}</span>' -f ((& $e $c.Targets) -replace '"', '&quot;'), $targetText
+                $conflictRows.Add(@(
+                        ('{0}<span class="val">{1}</span>' -f (& $e $c.Setting), (& $e "$scopeLabel / $($c.Category)")),
+                        (& $valueCell $c.WinnerGpo $c.WinnerValue), (& $valueCell $c.OverriddenGpo $c.OverriddenValue), $targetCell))
+            }
+            [void]$sb.AppendLine(('<details><summary>{0} ({1})</summary>' -f (& $e $group.Name), $group.Count))
+            [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Einstellung', 'Gewinnt', '&Uuml;berschrieben', 'Verkn&uuml;pfungsziele' `
+                        -Row $conflictRows -Class 'compact' -ColumnWidth '31%', '24%', '24%', '21%'))
+            [void]$sb.AppendLine('</details>')
+        }
         [void]$sb.AppendLine('</div>')
-        if ($Conflict.Count -gt 300) { [void]$sb.AppendLine('<p class="muted">Weitere Konflikte siehe Conflicts.csv.</p>') }
+        if ($Conflict.Count -gt $shown) { [void]$sb.AppendLine('<p class="muted">Weitere Konflikte siehe Conflicts.csv.</p>') }
     }
 
     if ($Delegation.Count) {
@@ -3880,6 +3927,10 @@ function Get-GPOSettingConflict {
             if (-not $SettingsByGpoId.ContainsKey($entry.GpoId)) { continue }
             foreach ($setting in $SettingsByGpoId[$entry.GpoId]) {
                 if ($setting.Category -notin $Category) { continue }
+                # A running number ("AuditSetting #3") has no stable identity: entry n of one GPO is not entry n of another.
+                if ($setting.Setting -match ' #\d+$') { continue }
+                # "Not configured" has no effect: it neither conflicts with a value nor overrides one.
+                if ($setting.Value -match '^State=NotConfigured(;|$)') { continue }
                 $key = '{0}|{1}|{2}' -f $setting.Scope, $setting.Category, $setting.Setting
                 if (-not $byKey.ContainsKey($key)) { $byKey[$key] = [System.Collections.Generic.List[object]]::new() }
                 $byKey[$key].Add([pscustomobject]@{ Entry = $entry; Setting = $setting })
