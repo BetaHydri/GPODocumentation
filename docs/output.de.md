@@ -22,7 +22,7 @@ Was `New-GPODocumentation` schreibt und wohin. Weiterführende Themen: [Vergleic
         |-- Reports\           nativer Get-GPOReport als HTML und XML je GPO
         |-- Backup\            Backup-GPO -All
         |-- Inventory.csv, Links.csv, Containers.csv, EffectivePolicy.csv
-        |-- Settings.csv, RegistryValues.csv, Findings.csv, Conflicts.csv
+        |-- Settings.csv, RegistryValues.csv, Findings.csv, Conflicts.csv, Delegations.csv
         |-- Summary.json
         `-- Manifest.sha256
 ```

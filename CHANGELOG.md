@@ -5,6 +5,23 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.1] - 2026-12-08
+
+### Changed
+
+- Editors from **other domains** (for example an admin domain with delegated edit rights) are no longer reported as
+  `NonAdminEdit`. They get the new finding `ForeignDomainEdit`, shown with the domain (`DOMAIN\name`) and worded as
+  information that may well be intended; it is not critical and sends no notification. `NonAdminEdit` now means
+  non-administrative accounts of the own domain and also shows the domain.
+- Setting conflicts are grouped by GPO pair (`GpoPair`, `PairConflictCount` in `Conflicts.csv`), the pair with the
+  most conflicts first; `index.html` starts with a table "Which GPOs are in conflict?" and shows each pair once.
+
+### Added
+
+- `Delegations.csv` and the index table "Delegierte Bearbeiten-Rechte": which identity may edit how many GPOs, with
+  origin (own or other domain). An identity on many GPOs (at least 3 and at least half) is highlighted.
+- `ForeignDomainEdit` for `-FailOnFinding`; `Counts.DelegatedIdentities` in `Summary.json`.
+
 ## [1.11.0] - 2026-12-07
 
 ### Changed

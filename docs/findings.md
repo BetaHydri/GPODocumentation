@@ -15,7 +15,8 @@ other.
 | --- | --- |
 | `CpasswordFound` | A GPP file in SYSVOL (Groups.xml, Services.xml, ScheduledTasks.xml, DataSources.xml, Drives.xml, Printers.xml) contains a `cpassword` (MS14-025). The password value is never read out or logged, only the file name. Skip with `-SkipSysvolScan` |
 | `NoAuthenticatedUsersRead` | Neither Authenticated Users nor Domain Computers can read the GPO, so user policy is not applied since MS16-072 |
-| `NonAdminEdit` | A non-administrative account may edit the GPO (Domain/Enterprise Admins, Group Policy Creator Owners, SYSTEM, Administrators are allowed) |
+| `NonAdminEdit` | A non-administrative account **of the own domain** may edit the GPO (Domain/Enterprise Admins, Group Policy Creator Owners, SYSTEM, Administrators are allowed). Critical for notifications |
+| `ForeignDomainEdit` | Accounts or groups **of another domain** may edit the GPO, shown as `DOMAIN\name`. Often an intended delegation from an admin domain, so this is **information, not a warning** (not critical, no notification). Please check that it is intended, see [Delegations](#delegated-edit-rights) |
 | `UnknownTrustee` | The ACL contains unresolved SIDs (deleted accounts or groups) |
 | `DanglingLink` | A link points to a GPO that no longer exists |
 | `Stale` | Not modified for `-StaleAfterDays` days (off by default) |
@@ -28,11 +29,22 @@ reported as a warning and never treated as clean.
 The codes `EmptyLinked`, `Empty` and `AllSettingsDisabled` are explained in [Comparing](compare.md) (find GPOs without
 settings).
 
+## Delegated edit rights
+
+`Delegations.csv` and the table **Delegierte Bearbeiten-Rechte** in `index.html` list every identity (apart from the
+standard administrators) that may edit GPOs: identity as `DOMAIN\name`, origin (`OwnDomain` or `OtherDomain`), the number
+of GPOs and their names. An identity from another domain, for example an admin domain, is often delegated on purpose.
+It becomes **conspicuous** (`Widespread`, highlighted) when the same identity may edit at least 3 GPOs and at least
+half of all GPOs: that is worth a review even if it is intended. Domain Admins of *another* domain count as foreign
+editors; Enterprise Admins are always treated as standard.
+
 ## Setting conflicts
 
 `Conflicts.csv` and the **Einstellungskonflikte** table in `index.html` list settings that are configured with
 different values in several GPOs that apply to the same container. The GPO with the lowest precedence number wins;
-the others are shown as overridden. Identical conflicts of several OUs are merged. Only categories with a single
+the others are shown as overridden. Identical conflicts of several OUs are merged. The conflicts are **grouped by
+GPO pair** (`GpoPair`, `PairConflictCount`), the pair with the most conflicts first, and `index.html` starts with a
+table "Which GPOs are in conflict?" before the details. Only categories with a single
 value per setting are checked (administrative templates, security settings, Windows settings), list-like
 categories (scripts, software installation, preferences) are skipped. Security filtering and WMI filters are not
 considered.

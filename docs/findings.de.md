@@ -15,7 +15,8 @@ widersprechen.
 | --- | --- |
 | `CpasswordFound` | Eine GPP-Datei in SYSVOL (Groups.xml, Services.xml, ScheduledTasks.xml, DataSources.xml, Drives.xml, Printers.xml) enthält ein `cpassword` (MS14-025). Der Kennwortwert wird nie ausgelesen oder protokolliert, nur der Dateiname. Abschaltbar mit `-SkipSysvolScan` |
 | `NoAuthenticatedUsersRead` | Weder Authenticated Users noch Domain Computers können die GPO lesen, Benutzerrichtlinien werden seit MS16-072 dann nicht angewendet |
-| `NonAdminEdit` | Ein nicht-administratives Konto darf die GPO bearbeiten (erlaubt: Domain-/Enterprise-Admins, Group Policy Creator Owners, SYSTEM, Administratoren) |
+| `NonAdminEdit` | Ein nicht-administratives Konto **der eigenen Domäne** darf die GPO bearbeiten (erlaubt: Domain-/Enterprise-Admins, Group Policy Creator Owners, SYSTEM, Administratoren). Gilt für Benachrichtigungen als kritisch |
+| `ForeignDomainEdit` | Konten oder Gruppen **einer anderen Domäne** dürfen die GPO bearbeiten, angezeigt als `DOMÄNE\Name`. Oft eine gewollte Delegierung aus einer Admin-Domäne, daher **Information und keine Warnung** (nicht kritisch, keine Benachrichtigung). Bitte prüfen, ob sie beabsichtigt ist, siehe [Delegierungen](#delegierte-bearbeiten-rechte) |
 | `UnknownTrustee` | Die ACL enthält nicht auflösbare SIDs (gelöschte Konten oder Gruppen) |
 | `DanglingLink` | Eine Verknüpfung zeigt auf eine GPO, die es nicht mehr gibt |
 | `Stale` | Seit `-StaleAfterDays` Tagen nicht geändert (standardmäßig aus) |
@@ -28,12 +29,24 @@ SYSVOL-Ordner, der nicht gelesen werden kann, wird als Warnung gemeldet und nie 
 Die Codes `EmptyLinked`, `Empty` und `AllSettingsDisabled` werden unter [Vergleichen](compare.de.md) erklärt (GPOs ohne
 Einstellungen finden).
 
+## Delegierte Bearbeiten-Rechte
+
+`Delegations.csv` und die Tabelle **Delegierte Bearbeiten-Rechte** in `index.html` listen jede Identität (außer den
+Standard-Administratoren), die GPOs bearbeiten darf: Identität als `DOMÄNE\Name`, Herkunft (`OwnDomain` oder
+`OtherDomain`), Anzahl der GPOs und deren Namen. Eine Identität aus einer anderen Domäne, zum Beispiel einer
+Admin-Domäne, ist oft absichtlich delegiert. **Auffällig** (`Widespread`, hervorgehoben) wird es, wenn dieselbe
+Identität mindestens 3 GPOs und mindestens die Hälfte aller GPOs bearbeiten darf: das lohnt eine Prüfung, auch wenn es
+gewollt ist. Domain Admins einer *anderen* Domäne zählen als fremde Editoren; Enterprise Admins gelten immer als
+Standard.
+
 ## Einstellungskonflikte
 
 `Conflicts.csv` und die Tabelle **Einstellungskonflikte** in `index.html` listen Einstellungen, die in mehreren GPOs
 desselben Containers mit unterschiedlichen Werten konfiguriert sind. Es gewinnt die GPO mit der niedrigsten
 Prioritätsnummer, die anderen werden als überschrieben angezeigt. Gleiche Konflikte mehrerer OUs werden
-zusammengefasst. Geprüft werden nur Kategorien mit genau einem Wert je Einstellung (Administrative Vorlagen,
+zusammengefasst. Die Konflikte sind **nach GPO-Paar gruppiert** (`GpoPair`, `PairConflictCount`), das Paar mit den
+meisten Konflikten zuerst, und `index.html` beginnt mit der Tabelle „Welche GPOs stehen im Konflikt?“ vor den
+Details. Geprüft werden nur Kategorien mit genau einem Wert je Einstellung (Administrative Vorlagen,
 Sicherheitseinstellungen, Windows-Einstellungen); listenartige Kategorien (Skripts, Softwareinstallation,
 Preferences) werden übersprungen. Sicherheitsfilterung und WMI-Filter fließen nicht ein.
 

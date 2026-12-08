@@ -369,6 +369,21 @@ Describe 'HTML rendering' {
         $html.IndexOf('Domain: f.local') | Should -BeGreaterOrEqual 0
         $html.IndexOf('OU: Clients') | Should -BeGreaterThan $html.IndexOf('Domain: f.local')
     }
+    It 'renders conflicts grouped by GPO pair and the delegation table' {
+        $gpo = [pscustomobject]@{ Id = 'g1'; DisplayName = 'Edge'; Status = 'AllSettingsEnabled'; WmiFilterName = $null; Owner = 'F\Admins'; ModificationTime = Get-Date }
+        $conflict = @(
+            [pscustomobject]@{ GpoPair = 'A <> B'; Scope = 'Computer'; Category = 'X'; Setting = 's1'; WinnerGpo = 'A'; WinnerValue = '1'; OverriddenGpo = 'B'; OverriddenValue = '2'; TargetCount = 1; Targets = 'OU=1' }
+            [pscustomobject]@{ GpoPair = 'A <> B'; Scope = 'Computer'; Category = 'X'; Setting = 's2'; WinnerGpo = 'A'; WinnerValue = '1'; OverriddenGpo = 'B'; OverriddenValue = '2'; TargetCount = 1; Targets = 'OU=1' }
+        )
+        $delegation = @([pscustomobject]@{ Identity = 'ADMIN\Ops'; Origin = 'OtherDomain'; Sid = 'S-1-5-21-1-2-3-4'; GpoCount = 3; GpoTotal = 4; Widespread = $true; Gpos = 'A; B; C' })
+        $html = New-GPOIndexPage -DomainName 'f.local' -Inventory @($gpo) -Container @() -PageById @{} -FindingCountById @{ g1 = 0 } `
+            -Conflict $conflict -Delegation $delegation
+        $html | Should -Match 'Welche GPOs stehen im Konflikt'
+        ([regex]::Matches($html, '<b>A &lt;&gt; B</b>')).Count | Should -Be 1
+        $html | Should -Match 'ADMIN\\Ops'
+        $html | Should -Match 'andere Dom&auml;ne'
+        $html | Should -Match 'badge warn">3 von 4'
+    }
 }
 
 Describe 'Get-GPOFinding (empty GPOs)' {
@@ -778,6 +793,50 @@ Describe 'Security findings, comments and stale GPOs' {
         $text | Should -Not -Match 'Domain Admins'
     }
 
+    It 'reports editors from another domain as ForeignDomainEdit (information), not as NonAdminEdit' {
+        $foreignSid = 'S-1-5-21-999-111-222'
+        $ace = (New-TestAce 'GPO-Editors' "$foreignSid-1500" 'GpoEdit')
+        $ace | Add-Member -NotePropertyName Domain -NotePropertyValue 'ADMIN'
+        $acl = $script:StandardAcl + @($ace, (New-TestAce 'Domain Admins' "$foreignSid-512" 'GpoEditDeleteModifySecurity'))
+        $findings = @(Get-GPOFinding -Gpo (New-TestGpo $acl) -LinkRow $script:Linked -ReportInfo $null -DomainSid $script:Domain)
+        $findings.Code | Should -Contain 'ForeignDomainEdit'
+        $findings.Code | Should -Not -Contain 'NonAdminEdit'
+        $text = ($findings | Where-Object Code -eq 'ForeignDomainEdit').Text
+        $text | Should -Match 'ADMIN\\GPO-Editors'
+        $text | Should -Match 'Domain Admins'
+        $text | Should -Match 'beabsichtigt'
+    }
+
+    It 'names the domain of own non-admin editors and keeps both findings apart' {
+        $local = (New-TestAce 'Helpdesk' "$script:Domain-1105" 'GpoEdit')
+        $local | Add-Member -NotePropertyName Domain -NotePropertyValue 'CORP'
+        $foreign = (New-TestAce 'Ops' 'S-1-5-21-999-111-222-1500' 'GpoEdit')
+        $findings = @(Get-GPOFinding -Gpo (New-TestGpo ($script:StandardAcl + @($local, $foreign))) -LinkRow $script:Linked -ReportInfo $null -DomainSid $script:Domain)
+        ($findings | Where-Object Code -eq 'NonAdminEdit').Text | Should -Match 'CORP\\Helpdesk'
+        ($findings | Where-Object Code -eq 'NonAdminEdit').Text | Should -Not -Match 'Ops'
+        ($findings | Where-Object Code -eq 'ForeignDomainEdit').Text | Should -Match 'Ops'
+    }
+
+    It 'marks an identity that may edit many GPOs as widespread in the delegation list' {
+        $foreign = 'S-1-5-21-999-111-222-1500'
+        $inventory = 1..4 | ForEach-Object {
+            $name = "GPO$_"
+            $acl = $script:StandardAcl + @((New-TestAce 'Ops' $foreign 'GpoEdit'))
+            if ($_ -eq 4) { $acl = $script:StandardAcl + @((New-TestAce 'Helpdesk' "$script:Domain-1105" 'GpoEdit')) }
+            $gpo = New-TestGpo $acl
+            $gpo.DisplayName = $name
+            $gpo
+        }
+        $rows = @(Get-GPODelegationRow -Inventory $inventory -DomainSid $script:Domain)
+        $rows.Count | Should -Be 2
+        $rows[0].Identity | Should -Be 'Ops'
+        $rows[0].Origin | Should -Be 'OtherDomain'
+        $rows[0].GpoCount | Should -Be 3
+        $rows[0].Widespread | Should -BeTrue
+        $rows[1].Origin | Should -Be 'OwnDomain'
+        $rows[1].Widespread | Should -BeFalse
+    }
+
     It 'flags unresolved SIDs in the ACL' {
         $acl = $script:StandardAcl + @((New-TestAce 'S-1-5-21-111-222-333-4001' 'S-1-5-21-111-222-333-4001' 'GpoRead'))
         (& $script:Codes (New-TestGpo $acl) @{}) | Should -Contain 'UnknownTrustee'
@@ -882,6 +941,22 @@ Describe 'Get-GPOSettingConflict' {
 
     It 'returns nothing without effective GPOs' {
         @(Get-GPOSettingConflict -EffectiveOrder @() -SettingsByGpoId @{}).Count | Should -Be 0
+    }
+
+    It 'sorts by GPO pair: the pair with most conflicts first and every pair in one block' {
+        $effective = @(
+            (New-Eff 'OU=A' 1 'g1' 'Zulu'), (New-Eff 'OU=A' 2 'g2' 'Beta'), (New-Eff 'OU=A' 3 'g3' 'Alpha')
+        )
+        $settings = @{
+            g1 = @((New-Set 'S1' '1'), (New-Set 'S2' '1'), (New-Set 'S3' '1'))
+            g2 = @((New-Set 'S1' '2'), (New-Set 'S2' '2'))
+            g3 = @((New-Set 'S3' '2'))
+        }
+        $rows = @(Get-GPOSettingConflict -EffectiveOrder $effective -SettingsByGpoId $settings)
+        $rows.Count | Should -Be 3
+        ($rows.GpoPair -join '|') | Should -Be 'Beta <> Zulu|Beta <> Zulu|Alpha <> Zulu'
+        $rows[0].PairConflictCount | Should -Be 2
+        $rows[2].PairConflictCount | Should -Be 1
     }
 }
 

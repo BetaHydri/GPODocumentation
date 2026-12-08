@@ -555,8 +555,10 @@ function Get-GPOInventory {
                 foreach ($entry in (Get-GPPermission -Guid $gpo.Id -All @permissionParams -ErrorAction Stop)) {
                     $sid = $null
                     if ($entry.Trustee.PSObject.Properties['Sid'] -and $entry.Trustee.Sid) { $sid = $entry.Trustee.Sid.ToString() }
+                    $trusteeDomain = if ($entry.Trustee.PSObject.Properties['Domain'] -and $entry.Trustee.Domain) { [string]$entry.Trustee.Domain } else { $null }
                     [pscustomobject]@{
                         Name        = [string]$entry.Trustee.Name
+                        Domain      = $trusteeDomain
                         Sid         = $sid
                         TrusteeType = [string]$entry.Trustee.SidType
                         Permission  = [string]$entry.Permission
@@ -1819,6 +1821,88 @@ function Get-GPOEffectiveOrder {
     }
 }
 
+function Get-GPOEditorTrustee {
+    <#
+    .SYNOPSIS
+        Returns the accounts and groups that may edit a GPO and are not part of the standard delegation.
+    .DESCRIPTION
+        Standard editors (SYSTEM, Administrators, Creator Owner, Enterprise Domain Controllers, Enterprise Admins and,
+        for the own domain, Domain Admins and Group Policy Creator Owners) are left out. With -DomainSid every
+        trustee is classified: Foreign is $true when its SID belongs to another domain, for example an
+        admin domain that was delegated edit rights on purpose. Without -DomainSid nothing is marked as foreign.
+        Domain Admins of another domain count as foreign editors, not as standard.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [AllowEmptyCollection()]
+        [object[]]$Permission = @(),
+
+        [string]$DomainSid
+    )
+
+    $domainPrefix = if ($DomainSid) { $DomainSid.Trim() + '-' } else { $null }
+    foreach ($ace in @($Permission | Where-Object { $_.Sid -and -not $_.Denied -and $_.Permission -in 'GpoEdit', 'GpoEditDeleteModifySecurity' })) {
+        $sid = [string]$ace.Sid
+        if ($sid -in 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-5-9' -or $sid -match '-519$') { continue }
+        $foreign = [bool]($domainPrefix -and $sid -match '^S-1-5-21-\d+-\d+-\d+-\d+$' -and -not $sid.StartsWith($domainPrefix, [System.StringComparison]::OrdinalIgnoreCase))
+        if (-not $foreign -and $sid -match '-(512|520)$') { continue }
+        $name = [string]$ace.Name
+        $trusteeDomain = if ($ace.PSObject.Properties['Domain']) { [string]$ace.Domain } else { '' }
+        $identity = if ($trusteeDomain -and $name -notmatch '[\\@]' -and $name -notmatch '^S-1-\d') { '{0}\{1}' -f $trusteeDomain, $name } else { $name }
+        [pscustomobject]@{ Identity = $identity; Sid = $sid; Foreign = $foreign; Permission = [string]$ace.Permission }
+    }
+}
+
+function Get-GPODelegationRow {
+    <#
+    .SYNOPSIS
+        Lists which non-standard accounts and groups may edit how many GPOs.
+    .DESCRIPTION
+        One row per identity (SID), with the number and names of the GPOs it can edit. An identity that may edit many
+        GPOs is marked Widespread (at least 3 GPOs and at least half of all GPOs with known permissions), because
+        a delegation to the same identity on many GPOs deserves a review even if it is intended. Origin is
+        OtherDomain for identities of another domain (for example an admin domain), OwnDomain otherwise.
+    .PARAMETER Inventory
+        Output of Get-GPOInventory (with Permissions).
+    .PARAMETER DomainSid
+        SID of the documented domain; needed to tell identities of other domains apart.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]]$Inventory,
+
+        [string]$DomainSid
+    )
+
+    $known = @($Inventory | Where-Object { $_.PSObject.Properties['Permissions'] -and $null -ne $_.Permissions -and @($_.Permissions).Count -gt 0 })
+    $byIdentity = @{}
+    foreach ($gpo in $known) {
+        foreach ($editor in @(Get-GPOEditorTrustee -Permission @($gpo.Permissions) -DomainSid $DomainSid)) {
+            if (-not $byIdentity.ContainsKey($editor.Sid)) {
+                $byIdentity[$editor.Sid] = [pscustomobject]@{ Editor = $editor; Gpo = [System.Collections.Generic.List[string]]::new() }
+            }
+            if (-not $byIdentity[$editor.Sid].Gpo.Contains([string]$gpo.DisplayName)) { $byIdentity[$editor.Sid].Gpo.Add([string]$gpo.DisplayName) }
+        }
+    }
+    $rows = foreach ($entry in $byIdentity.Values) {
+        $count = $entry.Gpo.Count
+        [pscustomobject]@{
+            Identity   = $entry.Editor.Identity
+            Origin     = if ($entry.Editor.Foreign) { 'OtherDomain' } else { 'OwnDomain' }
+            Sid        = $entry.Editor.Sid
+            GpoCount   = $count
+            GpoTotal   = $known.Count
+            Widespread = [bool]($count -ge 3 -and $count * 2 -ge $known.Count)
+            Gpos       = (@($entry.Gpo | Sort-Object) -join '; ')
+        }
+    }
+    $rows | Sort-Object @{ Expression = 'GpoCount'; Descending = $true }, Origin, Identity
+}
+
 function Get-GPOFinding {
     <#
     .SYNOPSIS
@@ -1829,9 +1913,13 @@ function Get-GPOFinding {
         (content unknown, never treated as "empty"), VersionMismatch, NoApplyPermission,
         NoAuthenticatedUsersRead (neither Authenticated Users nor Domain Computers can read the GPO, which breaks
         user policy processing since MS16-072), UnknownTrustee (unresolved SID in the ACL), NonAdminEdit (a
-        non-administrative account may edit the GPO), CpasswordFound (GPP password in SYSVOL, MS14-025),
+        non-administrative account of the own domain may edit the GPO), ForeignDomainEdit (accounts or groups of
+        another domain may edit the GPO: often an intended delegation from an admin domain, so it is shown as
+        information, not as a warning, and needs -DomainSid), CpasswordFound (GPP password in SYSVOL, MS14-025),
         Stale (not modified for -StaleAfterDays days), NoComment (only with -RequireComment: no GPO comment).
         Delegation checks use SIDs, so they work on localized systems.
+    .PARAMETER DomainSid
+        SID of the documented domain. Needed to recognize editors from other domains (ForeignDomainEdit).
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -1850,6 +1938,8 @@ function Get-GPOFinding {
 
         [ValidateRange(0, 36500)]
         [int]$StaleAfterDays = 0,
+
+        [string]$DomainSid,
 
         [switch]$RequireComment
     )
@@ -1900,13 +1990,17 @@ function Get-GPOFinding {
         if ($readSids.Count -eq 0) {
             & $finding 'NoAuthenticatedUsersRead' 'Weder &quot;Authenticated Users&quot; noch &quot;Domain Computers&quot; haben Leserecht; Benutzerrichtlinien werden seit MS16-072 nicht mehr angewendet.'
         }
-        $editors = @($withSid | Where-Object {
-                -not $_.Denied -and $_.Permission -in 'GpoEdit', 'GpoEditDeleteModifySecurity' -and
-                $_.Sid -notin 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-5-9' -and $_.Sid -notmatch '-(512|519|520)$'
-            })
-        if ($editors.Count -gt 0) {
-            & $finding 'NonAdminEdit' ('Nicht-administrative Konten d&uuml;rfen die GPO bearbeiten: {0}' -f
-                ((@($editors | ForEach-Object { ConvertTo-HtmlText $_.Name } | Select-Object -Unique)) -join ', '))
+        $editors = @(Get-GPOEditorTrustee -Permission $withSid -DomainSid $DomainSid)
+        $ownEditors = @($editors | Where-Object { -not $_.Foreign })
+        $foreignEditors = @($editors | Where-Object { $_.Foreign })
+        if ($ownEditors.Count -gt 0) {
+            $scopeText = if ($DomainSid) { ' der eigenen Dom&auml;ne' } else { '' }
+            & $finding 'NonAdminEdit' ('Nicht-administrative Konten{0} d&uuml;rfen die GPO bearbeiten: {1}' -f $scopeText,
+                ((@($ownEditors | ForEach-Object { ConvertTo-HtmlText $_.Identity } | Select-Object -Unique)) -join ', '))
+        }
+        if ($foreignEditors.Count -gt 0) {
+            & $finding 'ForeignDomainEdit' ('Konten oder Gruppen aus anderen Dom&auml;nen d&uuml;rfen die GPO bearbeiten (delegiert, z.&nbsp;B. aus einer Admin-Dom&auml;ne; das kann beabsichtigt sein, bitte die Delegierung pr&uuml;fen): {0}' -f
+                ((@($foreignEditors | ForEach-Object { ConvertTo-HtmlText $_.Identity } | Select-Object -Unique)) -join ', '))
         }
     }
     $unknown = @($permissionList | Where-Object { -not $_.Name -or $_.Name -match '^S-1-\d' })
@@ -2749,6 +2843,9 @@ function New-GPOIndexPage {
         [AllowEmptyCollection()]
         [object[]]$Conflict = @(),
 
+        [AllowEmptyCollection()]
+        [object[]]$Delegation = @(),
+
         [string]$CustomerName,
         [switch]$NoNativeReport,
         [int]$MaxChangeRows = 200
@@ -2778,11 +2875,11 @@ function New-GPOIndexPage {
     [void]$sb.AppendLine('<p>' + $(if ($NoNativeReport) { '' } else { '<a href="AllGPOs.html">Nativer Gesamtreport (alle GPOs)</a> | ' }) +
         '<a href="Inventory.csv">Inventory.csv</a> | <a href="Links.csv">Links.csv</a> | ' +
         '<a href="Settings.csv">Settings.csv</a> | <a href="Findings.csv">Findings.csv</a> | ' +
-        '<a href="Conflicts.csv">Conflicts.csv</a> | <a href="Summary.json">Summary.json</a> | ' +
+        '<a href="Conflicts.csv">Conflicts.csv</a> | <a href="Delegations.csv">Delegations.csv</a> | <a href="Summary.json">Summary.json</a> | ' +
         '<a href="EffectivePolicy.csv">EffectivePolicy.csv</a>' +
         $(if ($BackupRelativePath) { " | Backup: $(& $e $BackupRelativePath)" } else { '' }) + '</p>')
     [void]$sb.AppendLine('<p>Filter: <input type="search" id="gpofilter" placeholder="GPO, Code, Text ..." oninput="gpoFilter(this.value)"></p>')
-    [void]$sb.AppendLine('<script>function gpoFilter(q){q=q.toLowerCase();var rows=document.querySelectorAll("#inventory tr,#findings tr,#conflicts tr");' +
+    [void]$sb.AppendLine('<script>function gpoFilter(q){q=q.toLowerCase();var rows=document.querySelectorAll("#inventory tr,#findings tr,#conflicts tr,#delegations tr");' +
         'for(var i=0;i<rows.length;i++){if(rows[i].querySelector("th")){continue;}' +
         'rows[i].style.display=rows[i].textContent.toLowerCase().indexOf(q)<0?"none":"";}}</script>')
 
@@ -2811,7 +2908,7 @@ function New-GPOIndexPage {
         $findingRows = [System.Collections.Generic.List[object]]::new()
         $codeOrder = @{
             CpasswordFound = 0; NoAuthenticatedUsersRead = 1; EmptyLinked = 2; ReportFailed = 3; NonAdminEdit = 4
-            AllSettingsDisabled = 5; UnknownTrustee = 6; NoApplyPermission = 7; VersionMismatch = 8
+            AllSettingsDisabled = 5; UnknownTrustee = 6; NoApplyPermission = 7; VersionMismatch = 8; ForeignDomainEdit = 9
         }
         $sortedFindings = $Finding | Sort-Object { if ($codeOrder.ContainsKey($_.Code)) { $codeOrder[$_.Code] } else { 20 } }, GpoName
         foreach ($f in $sortedFindings) {
@@ -2830,16 +2927,49 @@ function New-GPOIndexPage {
         [void]$sb.AppendLine('<p class="muted">Dieselbe Einstellung ist in mehreren wirksamen GPOs desselben Containers mit unterschiedlichen ' +
             'Werten konfiguriert. Es gewinnt die GPO mit der niedrigsten Priorit&auml;tsnummer. Sicherheitsfilterung und WMI-Filter ' +
             'sind nicht ber&uuml;cksichtigt; Skripte, Softwareinstallation und Preferences werden nicht gepr&uuml;ft.</p>')
+        $pairOf = { param($c) if ($c.PSObject.Properties['GpoPair']) { [string]$c.GpoPair } else { '{0} <> {1}' -f $c.WinnerGpo, $c.OverriddenGpo } }
+        $pairGroups = @($Conflict | Group-Object { & $pairOf $_ })
+        if ($Conflict.Count -gt 1) {
+            $pairRows = [System.Collections.Generic.List[object]]::new()
+            foreach ($g in ($pairGroups | Sort-Object @{ Expression = 'Count'; Descending = $true }, Name | Select-Object -First 50)) {
+                $pairRows.Add(@((& $e $g.Name), $g.Count))
+            }
+            [void]$sb.AppendLine('<h3>Welche GPOs stehen im Konflikt?</h3>')
+            [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'GPO-Paar', 'Konflikte' -Row $pairRows))
+            [void]$sb.AppendLine('<h3>Details je GPO-Paar</h3>')
+        }
         $conflictRows = [System.Collections.Generic.List[object]]::new()
+        $lastPair = $null
         foreach ($c in ($Conflict | Select-Object -First 300)) {
             $scopeLabel = if ($c.Scope -eq 'Computer') { 'Computer' } else { 'Benutzer' }
-            $conflictRows.Add(@((& $e "$scopeLabel / $($c.Category)"), (& $e $c.Setting), (& $e $c.WinnerGpo), (& $e $c.WinnerValue),
+            $pair = & $pairOf $c
+            $pairCell = if ($pair -ne $lastPair) { '<b>{0}</b>' -f (& $e $pair) } else { '' }
+            $lastPair = $pair
+            $conflictRows.Add(@($pairCell, (& $e "$scopeLabel / $($c.Category)"), (& $e $c.Setting), (& $e $c.WinnerGpo), (& $e $c.WinnerValue),
                     (& $e $c.OverriddenGpo), (& $e $c.OverriddenValue), (& $e "$($c.TargetCount): $($c.Targets)")))
         }
         [void]$sb.AppendLine('<div id="conflicts">')
-        [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Bereich', 'Einstellung', 'Gewinnt', 'Wert', '&Uuml;berschrieben', 'Wert', 'Container' -Row $conflictRows))
+        [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'GPO-Paar', 'Bereich', 'Einstellung', 'Gewinnt', 'Wert', '&Uuml;berschrieben', 'Wert', 'Container' -Row $conflictRows))
         [void]$sb.AppendLine('</div>')
         if ($Conflict.Count -gt 300) { [void]$sb.AppendLine('<p class="muted">Weitere Konflikte siehe Conflicts.csv.</p>') }
+    }
+
+    if ($Delegation.Count) {
+        [void]$sb.AppendLine("<h2>Delegierte Bearbeiten-Rechte ($($Delegation.Count))</h2>")
+        [void]$sb.AppendLine('<p class="muted">Konten und Gruppen, die au&szlig;er den Standard-Administratoren GPOs bearbeiten d&uuml;rfen. ' +
+            'Identit&auml;ten aus einer anderen Dom&auml;ne (z.&nbsp;B. Admin-Dom&auml;ne) sind oft beabsichtigt. ' +
+            'Auff&auml;llig ist es, wenn dieselbe Identit&auml;t viele GPOs bearbeiten darf (mindestens 3 und mindestens die H&auml;lfte aller GPOs).</p>')
+        $delegationRows = [System.Collections.Generic.List[object]]::new()
+        foreach ($d in $Delegation) {
+            $origin = if ($d.Origin -eq 'OtherDomain') { 'andere Dom&auml;ne' } else { 'eigene Dom&auml;ne' }
+            $names = @($d.Gpos -split '; ')
+            $nameText = (@($names | Select-Object -First 5 | ForEach-Object { & $e $_ }) -join ', ') + $(if ($names.Count -gt 5) { ' &hellip;' } else { '' })
+            $share = if ($d.Widespread) { '<span class="badge warn">{0} von {1}</span>' -f $d.GpoCount, $d.GpoTotal } else { '{0} von {1}' -f $d.GpoCount, $d.GpoTotal }
+            $delegationRows.Add(@((& $e $d.Identity), $origin, $share, $nameText))
+        }
+        [void]$sb.AppendLine('<div id="delegations">')
+        [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Identit&auml;t', 'Herkunft', 'GPOs', 'GPO-Namen' -Row $delegationRows))
+        [void]$sb.AppendLine('</div>')
     }
 
     [void]$sb.AppendLine('<h2>Verkn&uuml;pfungen und Reihenfolge je Container</h2>')
@@ -3733,8 +3863,11 @@ function Get-GPOSettingConflict {
             }
         }
     }
-    foreach ($conflict in ($conflicts.Values | Sort-Object Scope, Category, Setting, WinnerGpo, OverriddenGpo)) {
+    # Group the conflicts by the pair of GPOs involved (largest pair first), so it is obvious which GPOs clash.
+    $rows = foreach ($conflict in $conflicts.Values) {
+        $pair = @($conflict.WinnerGpo, $conflict.OverriddenGpo | Sort-Object { $_.ToLowerInvariant() })
         [pscustomobject]@{
+            GpoPair         = '{0} <> {1}' -f $pair[0], $pair[1]
             Scope           = $conflict.Scope
             Category        = $conflict.Category
             Setting         = $conflict.Setting
@@ -3746,6 +3879,11 @@ function Get-GPOSettingConflict {
             Targets         = (@($conflict.Target | Select-Object -First $MaxTarget) -join '; ')
         }
     }
+    $pairCount = @{}
+    foreach ($row in $rows) { $pairCount[$row.GpoPair] = 1 + [int]$pairCount[$row.GpoPair] }
+    $rows | Select-Object GpoPair, @{ Name = 'PairConflictCount'; Expression = { $pairCount[$_.GpoPair] } }, Scope, Category, Setting,
+    WinnerGpo, WinnerValue, OverriddenGpo, OverriddenValue, TargetCount, Targets |
+        Sort-Object @{ Expression = 'PairConflictCount'; Descending = $true }, GpoPair, Scope, Category, Setting, WinnerGpo
 }
 
 function Write-GPORunManifest {
@@ -4103,7 +4241,8 @@ function Show-GPODocumentationSummary {
         NoApplyPermission   = 'No account has the Apply Group Policy permission'
         NoAuthenticatedUsersRead = 'Neither Authenticated Users nor Domain Computers can read it (MS16-072)'
         UnknownTrustee      = 'ACL contains unresolved SID(s) (deleted accounts)'
-        NonAdminEdit        = 'Non-administrative accounts may edit it'
+        NonAdminEdit        = 'Non-administrative accounts of the own domain may edit it'
+        ForeignDomainEdit   = 'Accounts or groups of other domains may edit it (delegation, check if intended)'
         CpasswordFound      = 'GPP cpassword in SYSVOL (MS14-025), treat as clear text password'
         DanglingLink        = 'Link to a GPO that does not exist or is not readable by this account'
         Stale               = 'Not modified for a long time'
@@ -4124,6 +4263,7 @@ function Show-GPODocumentationSummary {
     $cpassword = & $count 'CpasswordFound'
     $noRead = & $count 'NoAuthenticatedUsersRead'
     $nonAdmin = & $count 'NonAdminEdit'
+    $foreignEdit = & $count 'ForeignDomainEdit'
     $unknownTrustee = & $count 'UnknownTrustee'
     $dangling = @($finding | Where-Object { $_.Code -eq 'DanglingLink' }).Count
     $conflictFile = Join-Path $run.Path 'Conflicts.csv'
@@ -4135,7 +4275,8 @@ function Show-GPODocumentationSummary {
     if ($cpassword) { Write-ConsoleStatus -Status FAIL -Message ('{0} GPO(s) contain a GPP cpassword in SYSVOL (MS14-025), treat it as a clear text password' -f $cpassword) }
     if ($failed) { Write-ConsoleStatus -Status FAIL -Message ('{0} GPO report(s) could not be read, their content is unknown' -f $failed) }
     if ($noRead) { Write-ConsoleStatus -Status WARN -Message ('{0} GPO(s) without read permission for Authenticated Users / Domain Computers (MS16-072)' -f $noRead) }
-    if ($nonAdmin) { Write-ConsoleStatus -Status WARN -Message ('{0} GPO(s) can be edited by non-administrative accounts' -f $nonAdmin) }
+    if ($nonAdmin) { Write-ConsoleStatus -Status WARN -Message ('{0} GPO(s) can be edited by non-administrative accounts of the own domain' -f $nonAdmin) }
+    if ($foreignEdit) { Write-ConsoleStatus -Status INFO -Message ('{0} GPO(s) can be edited by accounts or groups of other domains (delegation, see Delegations.csv)' -f $foreignEdit) }
     if ($unknownTrustee) { Write-ConsoleStatus -Status WARN -Message ('{0} GPO(s) with unresolved SIDs in the ACL' -f $unknownTrustee) }
     if ($dangling) { Write-ConsoleStatus -Status WARN -Message ('{0} link(s) point to a GPO that no longer exists' -f $dangling) }
     if ($emptyLinked) { Write-ConsoleStatus -Status WARN -Message ('{0} linked GPO(s) without any setting (no effect)' -f $emptyLinked) }
@@ -4150,7 +4291,7 @@ function Show-GPODocumentationSummary {
         Write-ConsoleSection ('Findings ({0})' -f $finding.Count)
         $priority = @{
             CpasswordFound = 0; NoAuthenticatedUsersRead = 1; ReportFailed = 2; EmptyLinked = 3; NonAdminEdit = 4
-            AllSettingsDisabled = 5; UnknownTrustee = 6; DanglingLink = 7; NoApplyPermission = 8; VersionMismatch = 9
+            AllSettingsDisabled = 5; UnknownTrustee = 6; DanglingLink = 7; NoApplyPermission = 8; VersionMismatch = 9; ForeignDomainEdit = 10
         }
         $sorted = @($finding | Sort-Object { if ($priority.ContainsKey($_.Code)) { $priority[$_.Code] } else { 20 } }, GpoName)
         $shown = @($sorted | Select-Object -First $MaxFinding)
@@ -4160,7 +4301,7 @@ function Show-GPODocumentationSummary {
             $rows.Add(@($f.Code, $f.GpoName, $(if ($findingText.ContainsKey($f.Code)) { $findingText[$f.Code] } else { $f.Finding })))
             $colors.Add($(switch ($f.Code) {
                         'CpasswordFound' { 'Red' } 'ReportFailed' { 'Red' } 'EmptyLinked' { 'Red' } 'NoAuthenticatedUsersRead' { 'Red' }
-                        'Unlinked' { 'Gray' } 'Empty' { 'Gray' } 'NoComment' { 'Gray' } 'Stale' { 'Gray' } default { 'Yellow' }
+                        'Unlinked' { 'Gray' } 'Empty' { 'Gray' } 'NoComment' { 'Gray' } 'Stale' { 'Gray' } 'ForeignDomainEdit' { 'Cyan' } default { 'Yellow' }
                     }))
         }
         Write-ConsoleTable -Column 'Code', 'GPO', 'Finding' -Row $rows.ToArray() -RowColor $colors.ToArray()
@@ -5537,7 +5678,7 @@ function New-GPODocumentation {
         [int]$KeepRuns = 0,
 
         [ValidateSet('CpasswordFound', 'NoAuthenticatedUsersRead', 'EmptyLinked', 'ReportFailed', 'NonAdminEdit', 'AllSettingsDisabled',
-            'UnknownTrustee', 'NoApplyPermission', 'VersionMismatch', 'DanglingLink', 'Unlinked', 'AllLinksDisabled', 'Empty', 'Stale', 'NoComment')]
+            'UnknownTrustee', 'ForeignDomainEdit', 'NoApplyPermission', 'VersionMismatch', 'DanglingLink', 'Unlinked', 'AllLinksDisabled', 'Empty', 'Stale', 'NoComment')]
         [string[]]$FailOnFinding = @()
     )
 
@@ -5578,6 +5719,7 @@ function New-GPODocumentation {
     $parameters = @{
         DomainRoot = Join-Path $OutputPath $target.Domain
         Domain     = $target.Domain
+        DomainSid  = $target.DomainSid
         Server     = $target.Server
         Credential = $Credential
         SkipBackup = $SkipBackup
@@ -5624,6 +5766,7 @@ function Invoke-GPODocumentationCore {
     param(
         [Parameter(Mandatory)][string]$DomainRoot,
         [Parameter(Mandatory)][string]$Domain,
+        [string]$DomainSid,
         [Parameter(Mandatory)][string]$Server,
         [pscredential]$Credential,
         [switch]$SkipBackup,
@@ -5772,7 +5915,7 @@ function Invoke-GPODocumentationCore {
 
         $cpasswordFiles = @(if ($cpasswordByGpo.ContainsKey($gpo.Id)) { $cpasswordByGpo[$gpo.Id].ToArray() })
         $gpoFindings = @(Get-GPOFinding -Gpo $gpo -LinkRow $gpoLinks -ReportInfo $info -CpasswordFile $cpasswordFiles `
-                -StaleAfterDays $StaleAfterDays -RequireComment:$RequireComment)
+                -StaleAfterDays $StaleAfterDays -RequireComment:$RequireComment -DomainSid $DomainSid)
         $findingCountById[$gpo.Id] = $gpoFindings.Count
         foreach ($f in $gpoFindings) {
             $allFindings.Add([pscustomobject]@{ GpoId = $gpo.Id; GpoName = $gpo.DisplayName; Code = $f.Code; Text = $f.Text })
@@ -5798,11 +5941,13 @@ function Invoke-GPODocumentationCore {
     }
 
     $indexPath = Join-Path $runPath 'index.html'
+    $delegations = @(Get-GPODelegationRow -Inventory $inventory -DomainSid $DomainSid)
     $backupRelative = if ($backupById.Count) { 'Backup\' } else { $null }
     Write-Utf8File -Path $indexPath -Content (New-GPOIndexPage -DomainName $domainName -Inventory $inventory `
             -Container $containers -EffectiveOrder $effective -ChangeLog $changeLog -PageById $pageById `
             -FindingCountById $findingCountById -Finding $allFindings.ToArray() -BackupRelativePath $backupRelative -RunInfo $RunInfo `
-            -Conflict $conflicts -CustomerName $CustomerName -NoNativeReport:$SkipHtmlReports)
+            -Conflict $conflicts -Delegation $delegations -CustomerName $CustomerName -NoNativeReport:$SkipHtmlReports)
+    Write-CsvFile -Path (Join-Path $runPath 'Delegations.csv') -InputObject $delegations
     Write-CsvFile -Path (Join-Path $runPath 'Findings.csv') -InputObject @(
         $allFindings | Select-Object GpoId, GpoName, Code,
         @{ Name = 'Finding'; Expression = { [System.Net.WebUtility]::HtmlDecode($_.Text) } }
@@ -5868,6 +6013,7 @@ function Invoke-GPODocumentationCore {
             Unlinked    = $unlinkedCount
             Findings    = $allFindings.Count
             Conflicts   = $conflicts.Count
+            DelegatedIdentities = $delegations.Count
             Changes     = @($changes).Count
         }
         FindingsByCode = [ordered]@{}
