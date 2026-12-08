@@ -18,7 +18,7 @@ widersprechen.
 | `NonAdminEdit` | Ein nicht-administratives Konto **der eigenen Domäne** darf die GPO bearbeiten (erlaubt: Domain-/Enterprise-Admins, Group Policy Creator Owners, SYSTEM, Administratoren). Gilt für Benachrichtigungen als kritisch |
 | `ForeignDomainEdit` | Konten oder Gruppen **einer anderen Domäne** dürfen die GPO bearbeiten, angezeigt als `DOMÄNE\Name`. Oft eine gewollte Delegierung aus einer Admin-Domäne, daher **Information und keine Warnung** (nicht kritisch, keine Benachrichtigung). Bitte prüfen, ob sie beabsichtigt ist, siehe [Delegierungen](#delegierte-bearbeiten-rechte) |
 | `SettingsNotShown` | Der Report zeigt keine Einstellung, die GPO hat aber clientseitige Erweiterungen eines Drittanbieters (zum Beispiel **Citrix**). Der Inhalt ist aus dem GPO-Report nicht lesbar, daher wird sie **erwähnt, nicht dokumentiert oder verglichen und nicht als leer gewertet** (kein `Empty`/`EmptyLinked`). Nur Information, nicht kritisch. Diese GPOs mit dem Herstellerwerkzeug prüfen (Citrix-Richtlinien aus Citrix Studio liegen in der Citrix-Site-Datenbank und sind gar keine GPOs) |
-| `UnknownTrustee` | Die ACL enthält nicht auflösbare SIDs (gelöschte Konten oder Gruppen) |
+| `UnknownTrustee` | Die ACL enthält nicht auflösbare SIDs (gelöschte Konten oder Gruppen, oder eine nicht erreichbare Vertrauensstellung). Die SIDs stehen als SID-Zeichenfolge im Hinweis, und ein nicht auflösbarer Editor erscheint mit seiner SID in `NonAdminEdit` und `Delegations.csv` |
 | `DanglingLink` | Eine Verknüpfung zeigt auf eine GPO, die es nicht mehr gibt |
 | `Stale` | Seit `-StaleAfterDays` Tagen nicht geändert (standardmäßig aus) |
 | `NoComment` | Kein GPO-Kommentar gepflegt (nur mit `-RequireComment`) |

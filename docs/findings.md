@@ -18,7 +18,7 @@ other.
 | `NonAdminEdit` | A non-administrative account **of the own domain** may edit the GPO (Domain/Enterprise Admins, Group Policy Creator Owners, SYSTEM, Administrators are allowed). Critical for notifications |
 | `ForeignDomainEdit` | Accounts or groups **of another domain** may edit the GPO, shown as `DOMAIN\name`. Often an intended delegation from an admin domain, so this is **information, not a warning** (not critical, no notification). Please check that it is intended, see [Delegations](#delegated-edit-rights) |
 | `SettingsNotShown` | The report shows no setting, but the GPO has client-side extensions of a third party (for example **Citrix**). Its content cannot be read from the GPO report, so it is **mentioned, not documented or compared, and not treated as empty** (no `Empty`/`EmptyLinked`). Information only, not critical. Check these GPOs with the vendor tool (Citrix policies created in Citrix Studio are stored in the Citrix site database and are not GPOs at all) |
-| `UnknownTrustee` | The ACL contains unresolved SIDs (deleted accounts or groups) |
+| `UnknownTrustee` | The ACL contains unresolved SIDs (deleted accounts or groups, or a trust that is not reachable). The SIDs are listed as SID strings, and an unresolved editor is shown with its SID in `NonAdminEdit` and `Delegations.csv` |
 | `DanglingLink` | A link points to a GPO that no longer exists |
 | `Stale` | Not modified for `-StaleAfterDays` days (off by default) |
 | `NoComment` | No GPO comment maintained (only with `-RequireComment`) |

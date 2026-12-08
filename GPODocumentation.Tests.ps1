@@ -867,6 +867,23 @@ Describe 'Security findings, comments and stale GPOs' {
         $rows[1].Widespread | Should -BeFalse
     }
 
+    It 'shows the SID instead of an empty name for an editor whose name could not be resolved' {
+        $unresolved = (New-TestAce '' "$script:Domain-4711" 'GpoEdit')
+        $findings = @(Get-GPOFinding -Gpo (New-TestGpo ($script:StandardAcl + @($unresolved))) -LinkRow $script:Linked -ReportInfo $null -DomainSid $script:Domain)
+        $text = ($findings | Where-Object Code -eq 'NonAdminEdit').Text
+        $text | Should -Match ([regex]::Escape("$script:Domain-4711"))
+        $text | Should -Not -Match ':\s*$'
+    }
+
+    It 'flags unresolved SIDs in the ACL and lists them as SID strings' {
+        $acl = $script:StandardAcl + @((New-TestAce 'S-1-5-21-111-222-333-4001' 'S-1-5-21-111-222-333-4001' 'GpoRead'), (New-TestAce '' 'S-1-5-21-555-666-777-2002' 'GpoRead'))
+        $findings = @(Get-GPOFinding -Gpo (New-TestGpo $acl) -LinkRow $script:Linked -ReportInfo $null)
+        $findings.Code | Should -Contain 'UnknownTrustee'
+        $text = ($findings | Where-Object Code -eq 'UnknownTrustee').Text
+        $text | Should -Match 'S-1-5-21-111-222-333-4001'
+        $text | Should -Match 'S-1-5-21-555-666-777-2002'
+    }
+
     It 'flags unresolved SIDs in the ACL' {
         $acl = $script:StandardAcl + @((New-TestAce 'S-1-5-21-111-222-333-4001' 'S-1-5-21-111-222-333-4001' 'GpoRead'))
         (& $script:Codes (New-TestGpo $acl) @{}) | Should -Contain 'UnknownTrustee'

@@ -581,8 +581,11 @@ function Get-GPOInventory {
                     $sid = $null
                     if ($entry.Trustee.PSObject.Properties['Sid'] -and $entry.Trustee.Sid) { $sid = $entry.Trustee.Sid.ToString() }
                     $trusteeDomain = if ($entry.Trustee.PSObject.Properties['Domain'] -and $entry.Trustee.Domain) { [string]$entry.Trustee.Domain } else { $null }
+                    $trusteeName = [string]$entry.Trustee.Name
+                    # An unresolved trustee (deleted account, trust not reachable) has no name: use the SID string.
+                    if ([string]::IsNullOrWhiteSpace($trusteeName) -and $sid) { $trusteeName = $sid }
                     [pscustomobject]@{
-                        Name        = [string]$entry.Trustee.Name
+                        Name        = $trusteeName
                         Domain      = $trusteeDomain
                         Sid         = $sid
                         TrusteeType = [string]$entry.Trustee.SidType
@@ -1877,7 +1880,10 @@ function Get-GPOEditorTrustee {
         if (-not $foreign -and $sid -match '-(512|520)$') { continue }
         $name = [string]$ace.Name
         $trusteeDomain = if ($ace.PSObject.Properties['Domain']) { [string]$ace.Domain } else { '' }
-        $identity = if ($trusteeDomain -and $name -notmatch '[\\@]' -and $name -notmatch '^S-1-\d') { '{0}\{1}' -f $trusteeDomain, $name } else { $name }
+        # A trustee whose name could not be resolved (deleted account, trust not reachable) is shown with its SID.
+        $identity = if ([string]::IsNullOrWhiteSpace($name) -or $name -match '^S-1-\d') { '{0} (nicht aufl{1}sbar)' -f $sid, [char]0x00F6 }
+        elseif ($trusteeDomain -and $name -notmatch '[\\@]') { '{0}\{1}' -f $trusteeDomain, $name }
+        else { $name }
         [pscustomobject]@{ Identity = $identity; Sid = $sid; Foreign = $foreign; Permission = [string]$ace.Permission }
     }
 }
@@ -2038,7 +2044,9 @@ function Get-GPOFinding {
     }
     $unknown = @($permissionList | Where-Object { -not $_.Name -or $_.Name -match '^S-1-\d' })
     if ($unknown.Count -gt 0) {
-        & $finding 'UnknownTrustee' ('Die ACL enth&auml;lt {0} nicht aufl&ouml;sbare SID(s) (gel&ouml;schte Konten oder Gruppen).' -f $unknown.Count)
+        $unknownSid = @($unknown | ForEach-Object { if ($_.Sid) { [string]$_.Sid } else { [string]$_.Name } } | Where-Object { $_ } | Select-Object -Unique)
+        & $finding 'UnknownTrustee' ('Die ACL enth&auml;lt {0} nicht aufl&ouml;sbare SID(s) (gel&ouml;schte Konten oder Gruppen, Vertrauensstellung nicht erreichbar): {1}' -f
+            $unknown.Count, (($unknownSid | ForEach-Object { ConvertTo-HtmlText $_ }) -join ', '))
     }
     $cpasswordList = @($CpasswordFile | Where-Object { $_ })
     if ($cpasswordList.Count -gt 0) {
