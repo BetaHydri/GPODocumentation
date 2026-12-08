@@ -5,6 +5,9 @@ GPO-Dokumentation/
 testResults.xml
 TestResults/
 
+# Staging folder of the publish pipeline (tools/Publish-GPODocumentation.ps1)
+output/
+
 # Previous script, kept locally only
 Legacy/
 

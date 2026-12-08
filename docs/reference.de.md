@@ -94,6 +94,22 @@ Links und das deutsche/englische Gegenstück jedes Dokuments).
   End-to-End-Tests lassen die komplette Dokumentation, beide Vergleiche und `Get-EmptyGPO` gegen Mocks laufen, die die
   echten Parametersätze behalten und bei jeder Warnung fehlschlagen. Weder RSAT noch eine Domäne sind nötig.
 
+## Release-Workflow (PowerShell Gallery)
+
+`.github/workflows/publish.yml` veröffentlicht das Modul aus GitHub Actions im PowerShell Gallery. Der Workflow läuft,
+wenn ein Versions-Tag (`v1.2.3`) gepusht wird, wiederholt als Gate die Tests unter PowerShell 7 und 5.1 sowie die
+Dokumentationsprüfung (er nutzt dafür `ci.yml`), stellt das Modul bereit (`tools/Publish-GPODocumentation.ps1`: nur
+Modul, Manifest, Lizenz, READMEs, Changelog, Doku und Beispiele) und veröffentlicht es nach der Genehmigung der Umgebung
+`PSGallery`. Der Tag muss `ModuleVersion` im Manifest entsprechen, und eine Version, die es im Gallery schon gibt, wird
+übersprungen; ein erneuter Lauf schadet also nicht. Ein manueller Start (Actions > Publish > Run workflow) testet und
+stellt nur bereit, er veröffentlicht nie.
+
+Einmalige Einrichtung im GitHub-Repository (Settings > Environments): die Umgebung `PSGallery` anlegen, sich selbst als
+Genehmiger eintragen und das Umgebungs-Secret `PSGALLERY_API_KEY` (PowerShell-Gallery-API-Key, Scope "push new
+packages and new package versions", Glob-Muster `GPODocumentation`) anlegen. Ablauf eines Releases: `ModuleVersion` und
+Changelog erhöhen, Tests ausführen, committen, pushen, dann taggen (`git tag v1.2.3; git push origin v1.2.3`). Lokaler
+Probelauf ohne Upload: `.\tools\Publish-GPODocumentation.ps1 -Tag v1.2.3`.
+
 ## Siehe auch
 
 - [Dokumentationsübersicht](README.de.md)

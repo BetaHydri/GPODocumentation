@@ -91,6 +91,21 @@ the German/English twin of every document).
   whole documentation, both comparisons and `Get-EmptyGPO` against mocks that keep the real parameter sets and
   fail on any warning. No RSAT and no domain are needed.
 
+## Release workflow (PowerShell Gallery)
+
+`.github/workflows/publish.yml` publishes the module to the PowerShell Gallery from GitHub Actions. It runs when a version
+tag (`v1.2.3`) is pushed, repeats the tests on PowerShell 7 and 5.1 plus the documentation check as a gate (it reuses
+`ci.yml`), stages the module (`tools/Publish-GPODocumentation.ps1`: only module, manifest, licence, READMEs, changelog,
+docs and examples) and publishes it after the approval of the `PSGallery` environment. The tag must equal
+`ModuleVersion` in the manifest, and a version that already exists in the gallery is skipped, so a re-run is harmless.
+A manual run (Actions > Publish > Run workflow) tests and stages only, it never publishes.
+
+One-time setup in the GitHub repository (Settings > Environments): create the environment `PSGallery`, add yourself
+as required reviewer and add the environment secret `PSGALLERY_API_KEY` (PowerShell Gallery API key, scope "push new
+packages and new package versions", glob pattern `GPODocumentation`). Release steps: raise `ModuleVersion` and the
+changelog, run the tests, commit, push, then tag (`git tag v1.2.3; git push origin v1.2.3`). Local dry run without
+upload: `.\tools\Publish-GPODocumentation.ps1 -Tag v1.2.3`.
+
 ## See also
 
 - [Documentation index](README.md)

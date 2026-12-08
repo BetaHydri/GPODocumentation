@@ -5,6 +5,17 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.12.1] - 2026-12-08
+
+### Added
+
+- Release workflow for the PowerShell Gallery (`.github/workflows/publish.yml`, GitHub Actions): triggered by version
+  tags, reuses the CI tests as a gate, stages the module and publishes it after an approval of the `PSGallery`
+  environment. The staging and upload logic is in `tools/Publish-GPODocumentation.ps1` (checks that the tag equals
+  the manifest version, skips a version that already exists, dry run without `-Publish`). `ci.yml` can be called by
+  other workflows.
+- Manifest: `ReleaseNotes` link and the tags `PSEdition_Desktop` and `PSEdition_Core` for the gallery page.
+
 ## [1.12.0] - 2026-12-08
 
 ### Changed

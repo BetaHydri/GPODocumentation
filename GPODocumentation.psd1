@@ -1,6 +1,6 @@
 @{
     RootModule            = 'GPODocumentation.psm1'
-    ModuleVersion         = '1.12.0'
+    ModuleVersion         = '1.12.1'
     GUID                  = '6f0d3c1e-4b52-4a7e-9d0b-2c5a8e7f1a43'
     Author                = 'Jan Tiedemann'
     Copyright             = '(c) 2026 Jan Tiedemann. Licensed under the MIT License.'
@@ -31,9 +31,10 @@
     AliasesToExport       = @()
     PrivateData           = @{
         PSData = @{
-            Tags         = @('GroupPolicy', 'GPO', 'ActiveDirectory', 'Documentation', 'Compare', 'Audit', 'Report', 'Windows')
+            Tags         = @('GroupPolicy', 'GPO', 'ActiveDirectory', 'Documentation', 'Compare', 'Audit', 'Report', 'Windows', 'PSEdition_Desktop', 'PSEdition_Core')
             LicenseUri   = 'https://github.com/BetaHydri/GPODocumentation/blob/main/LICENSE'
             ProjectUri   = 'https://github.com/BetaHydri/GPODocumentation'
+            ReleaseNotes = 'https://github.com/BetaHydri/GPODocumentation/blob/main/CHANGELOG.md'
         }
     }
 }

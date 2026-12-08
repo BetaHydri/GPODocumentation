@@ -1,0 +1,57 @@
+name: Publish
+
+# Publishes the module to the PowerShell Gallery when a version tag (v1.2.3) is pushed.
+# One-time setup (GitHub repository > Settings):
+#   1. Environments > New environment "PSGallery" > Required reviewers: add yourself (the publish job then waits for
+#      your approval) > Environment secrets > "PSGALLERY_API_KEY" = the PowerShell Gallery API key.
+# Manual run (Actions > Publish > Run workflow) tests and stages the module only, it never publishes.
+
+on:
+  push:
+    tags: [ 'v[0-9]+.[0-9]+.[0-9]+' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    name: Stage and validate the module
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Stage the module (a tag must equal the manifest version)
+        shell: pwsh
+        run: |
+          $parameters = @{ StagingPath = Join-Path $env:GITHUB_WORKSPACE 'output' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $parameters.Tag = $env:GITHUB_REF_NAME }
+          ./tools/Publish-GPODocumentation.ps1 @parameters
+
+      - name: Upload the staged module
+        uses: actions/upload-artifact@v4
+        with:
+          name: GPODocumentation
+          path: output/GPODocumentation
+
+  publish:
+    name: Publish to PowerShell Gallery
+    needs: package
+    if: github.ref_type == 'tag'
+    runs-on: windows-latest
+    environment: PSGallery
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Publish the module (skipped when the version already exists)
+        shell: pwsh
+        env:
+          GALLERY_API_KEY: ${{ secrets.PSGALLERY_API_KEY }}
+        run: ./tools/Publish-GPODocumentation.ps1 -StagingPath "$env:GITHUB_WORKSPACE/output" -Tag $env:GITHUB_REF_NAME -Publish
