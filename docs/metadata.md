@@ -24,7 +24,7 @@ AD cannot know why a GPO exists or who approved it. These fields are kept in `<O
 3. The values appear on the GPO pages; fields that are still empty show an orange placeholder with the column name.
 
 Existing entries are never overwritten, only `GpoName` is refreshed. If `Zweck` is empty, the GPMC comment is shown
-as the purpose (marked "aus AD-Beschreibung"). The affected containers (active links) are filled in automatically.
+as the purpose (marked "aus AD-Beschreibung"). The affected link targets (active links) are filled in automatically.
 The fields are not part of the CSV exports, findings or comparisons.
 
 ## See also

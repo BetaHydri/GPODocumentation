@@ -308,6 +308,13 @@ Describe 'End to end with contract-enforcing mocks' {
         }
         Mock -ModuleName GPODocumentation Get-ADRootDSE { [pscustomobject]@{ configurationNamingContext = 'CN=Configuration,DC=f,DC=local' } }
         Mock -ModuleName GPODocumentation Get-ADObject { }
+        Mock -ModuleName GPODocumentation Get-ADObject {
+            [pscustomobject]@{
+                Name = '{AAAAAAAA-0000-0000-0000-000000000001}'
+                gPCMachineExtensionNames = '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F72-3407-48AE-BA88-E8213C6761F1}][{11111111-2222-3333-4444-555555555555}{22222222-2222-3333-4444-555555555555}]'
+                gPCUserExtensionNames = $null
+            }
+        } -ParameterFilter { $LDAPFilter -like '*groupPolicyContainer*' }
         Mock -ModuleName GPODocumentation Get-ADReplicationAttributeMetadata {
             [pscustomobject]@{
                 AttributeName = @($Properties)[0]
@@ -407,6 +414,13 @@ Describe 'End to end with contract-enforcing mocks' {
         @($script:ConsoleText.ToCharArray() | Where-Object { [int]$_ -gt 126 }).Count | Should -Be 0
     }
 
+    It 'reads the extension GUIDs of every GPO and ignores the standard registry extensions' {
+        $inventory = @(Get-GPOInventory -Domain 'f.local' -Server 'dc1.f.local' 3>$null)
+        $baseline = $inventory | Where-Object DisplayName -eq 'Baseline'
+        @($baseline.ExtensionGuid) | Should -Be @('{11111111-2222-3333-4444-555555555555}', '{22222222-2222-3333-4444-555555555555}')
+        @(($inventory | Where-Object DisplayName -eq 'Unlinked').ExtensionGuid).Count | Should -Be 0
+    }
+
     It 'passes the right domain parameter to every external cmdlet' {
         Should -Invoke -Scope Describe -ModuleName GPODocumentation Get-GPPermission -ParameterFilter { $DomainName -eq 'f.local' -and $Server -eq 'dc1.f.local' }
         Should -Invoke -Scope Describe -ModuleName GPODocumentation Get-GPO -ParameterFilter { $Domain -eq 'f.local' -and $Server -eq 'dc1.f.local' }
@@ -417,7 +431,7 @@ Describe 'End to end with contract-enforcing mocks' {
     It 'creates the complete output structure per domain' {
         $run = $script:Run1.RunPath
         $run | Should -BeLike (Join-Path $script:Out 'f.local*')
-        foreach ($file in 'index.html', 'AllGPOs.html', 'Inventory.csv', 'Links.csv', 'Containers.csv', 'EffectivePolicy.csv', 'Settings.csv', 'RegistryValues.csv', 'Findings.csv', 'Conflicts.csv', 'Summary.json', 'Manifest.sha256') {
+        foreach ($file in 'index.html', 'AllGPOs.html', 'Inventory.csv', 'Links.csv', 'LinkTargets.csv', 'EffectivePolicy.csv', 'Settings.csv', 'RegistryValues.csv', 'Findings.csv', 'Conflicts.csv', 'Summary.json', 'Manifest.sha256') {
             Test-Path -LiteralPath (Join-Path $run $file) | Should -BeTrue -Because $file
         }
         @(Get-ChildItem -Path (Join-Path $run 'GPOs') -Filter *.html).Count | Should -Be 3

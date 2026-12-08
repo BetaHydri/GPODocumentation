@@ -42,7 +42,7 @@ and `InModuleScope`. If you really need one, call it with `& (Get-Module GPODocu
 
 | Group | Functions | Purpose |
 | --- | --- | --- |
-| Data collection | `Get-GPOInventory`, `Get-GPOContainerInventory`, `Get-GPOSiteContainerInventory`, `ConvertFrom-GPLink`, `ConvertTo-GPOLinkRow`, `Get-GPOEffectiveOrder` | Read GPOs, links and containers; compute the effective order |
+| Data collection | `Get-GPOInventory`, `Get-GPOContainerInventory`, `Get-GPOSiteContainerInventory`, `ConvertFrom-GPLink`, `ConvertTo-GPOLinkRow`, `Get-GPOEffectiveOrder` | Read GPOs, links and link targets (domain, OUs, sites); compute the effective order |
 | Reports and backup | `Export-GPOReportSet`, `ConvertFrom-GPOReportXml`, `Backup-GPOSet` | Native HTML/XML reports, report parsing, GPO backup |
 | Settings | `Get-GPOSettingRow`, `Compare-GPOSettingRow`, `Get-GPORegistrySettingRow`, `Get-GPOReportRegistryRow`, `Get-GPORegistryRowBatch`, `Get-GroupPolicySettings`, `Get-AppliedGroupPolicies` | Flatten and compare settings, read registry values (also in parallel), remote RSoP: which GPOs apply to a server |
 | Analysis | `Get-GPOFinding`, `Get-GPOSettingConflict` | Security findings and setting conflicts |
@@ -64,6 +64,8 @@ The release history is in [CHANGELOG.md](../CHANGELOG.md). A sample configuratio
 - The change log records *what* changed since the last run. `RecordedBy` is the account that generated the
   documentation; *when*, *where* and (optionally) *by whom* a change was made are in `ChangedAt`, `ChangedOnDc` and
   `ChangedBy` (see "Who changed a GPO?" in [Change origin](change-origin.md)).
+- GPOs can only be linked to the **domain, OUs and sites**, not to other AD containers such as `CN=Users`. The tool
+  therefore calls these three *link targets* (not "containers"); only they are read.
 - "Created by" is the GPO owner.
 - Effective precedence considers Enforced and Block Inheritance. Security filtering, WMI filters and site
   links are not part of that calculation.

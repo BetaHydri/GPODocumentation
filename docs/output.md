@@ -21,7 +21,7 @@ What `New-GPODocumentation` writes and where. Follow-up topics: [Comparing](comp
         |-- GPOs\<name>.html   one page per GPO
         |-- Reports\           native Get-GPOReport HTML and XML per GPO
         |-- Backup\            Backup-GPO -All
-        |-- Inventory.csv, Links.csv, Containers.csv, EffectivePolicy.csv
+        |-- Inventory.csv, Links.csv, LinkTargets.csv, EffectivePolicy.csv
         |-- Settings.csv, RegistryValues.csv, Findings.csv, Conflicts.csv, Delegations.csv
         |-- Summary.json
         `-- Manifest.sha256
@@ -36,7 +36,7 @@ What `New-GPODocumentation` writes and where. Follow-up topics: [Comparing](comp
 | `<run>\Reports\` | Native `Get-GPOReport` HTML and XML per GPO |
 | `<run>\AllGPOs.html` | Native report of all GPOs |
 | `<run>\Backup\` | `Backup-GPO -All` (restore commands are printed on each GPO page) |
-| `<run>\*.csv` | `Inventory`, `Links`, `Containers`, `EffectivePolicy`, `Settings`, `RegistryValues`, `Findings`, `Conflicts` |
+| `<run>\*.csv` | `Inventory`, `Links`, `LinkTargets`, `EffectivePolicy`, `Settings`, `RegistryValues`, `Findings`, `Conflicts` |
 | `<OutputPath>\<domain>\GPOMetadata.csv` | Manually maintained: owner, purpose, affected users/computers, side effects, test, approval |
 | `<OutputPath>\<domain>\ChangeLog.csv` | Changes detected between runs (settings, links, status, WMI filter, inheritance) |
 | `<OutputPath>\<domain>\State\` | Snapshots used for change detection |

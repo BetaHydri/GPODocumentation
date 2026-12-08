@@ -65,7 +65,7 @@ $uri = Get-Secret -Name GpoDocTeamsWebhook -AsPlainText
 $credential = Get-Secret -Name ServiceNowIntegration        # a PSCredential
 ```
 
-The message contains GPO names, containers and account names, never a password value (the `cpassword` scan only
+The message contains GPO names, link targets and account names, never a password value (the `cpassword` scan only
 reports the file name). Decide whether that may leave your network before you use a public service.
 
 ## Supported systems

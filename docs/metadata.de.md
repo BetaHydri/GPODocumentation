@@ -26,7 +26,7 @@ AD weiß nicht, warum eine GPO existiert oder wer sie freigegeben hat. Diese Fel
 3. Die Werte erscheinen auf den GPO-Seiten; noch leere Felder zeigen einen orangen Platzhalter mit dem Spaltennamen.
 
 Vorhandene Einträge werden nie überschrieben, nur `GpoName` wird aktualisiert. Ist `Zweck` leer, wird der
-GPMC-Kommentar als Zweck angezeigt (Hinweis „aus AD-Beschreibung“). Die betroffenen Container (aktive Links) werden
+GPMC-Kommentar als Zweck angezeigt (Hinweis „aus AD-Beschreibung“). Die betroffenen Verknüpfungsziele (aktive Links) werden
 automatisch eingetragen. Die Felder sind nicht Teil der CSV-Exporte, Findings oder Vergleiche.
 
 ## Siehe auch

@@ -17,6 +17,7 @@ other.
 | `NoAuthenticatedUsersRead` | Neither Authenticated Users nor Domain Computers can read the GPO, so user policy is not applied since MS16-072 |
 | `NonAdminEdit` | A non-administrative account **of the own domain** may edit the GPO (Domain/Enterprise Admins, Group Policy Creator Owners, SYSTEM, Administrators are allowed). Critical for notifications |
 | `ForeignDomainEdit` | Accounts or groups **of another domain** may edit the GPO, shown as `DOMAIN\name`. Often an intended delegation from an admin domain, so this is **information, not a warning** (not critical, no notification). Please check that it is intended, see [Delegations](#delegated-edit-rights) |
+| `SettingsNotShown` | The report shows no setting, but the GPO has client-side extensions of a third party (for example **Citrix**). Its content cannot be read from the GPO report, so it is **mentioned, not documented or compared, and not treated as empty** (no `Empty`/`EmptyLinked`). Information only, not critical. Check these GPOs with the vendor tool (Citrix policies created in Citrix Studio are stored in the Citrix site database and are not GPOs at all) |
 | `UnknownTrustee` | The ACL contains unresolved SIDs (deleted accounts or groups) |
 | `DanglingLink` | A link points to a GPO that no longer exists |
 | `Stale` | Not modified for `-StaleAfterDays` days (off by default) |
@@ -41,7 +42,7 @@ editors; Enterprise Admins are always treated as standard.
 ## Setting conflicts
 
 `Conflicts.csv` and the **Einstellungskonflikte** table in `index.html` list settings that are configured with
-different values in several GPOs that apply to the same container. The GPO with the lowest precedence number wins;
+different values in several GPOs that apply to the same link target (domain, OU or site). The GPO with the lowest precedence number wins;
 the others are shown as overridden. Identical conflicts of several OUs are merged. The conflicts are **grouped by
 GPO pair** (`GpoPair`, `PairConflictCount`), the pair with the most conflicts first, and `index.html` starts with a
 table "Which GPOs are in conflict?" before the details. Only categories with a single

@@ -70,12 +70,13 @@ The result (objects, plus `GPORunCompare_<old>_vs_<new>.html` and `.csv` with `-
 | --- | --- |
 | `GPO` | added, removed, renamed (matched by GPO id), status, WMI filter, security filtering, owner, description |
 | `Link` | added, removed, Link Order, enforced, enabled |
-| `Container` | new or removed OUs |
+| `LinkTarget` | new or removed OUs or sites (GPOs can only be linked to the domain, OUs and sites) |
 | `Inheritance` | Block Inheritance switched on or off |
 | `Setting` | added, removed and changed settings (old and new value) of GPOs present in both runs |
 
-Runs created by version 1.0.0 (without `GpoId` in `Settings.csv` and without `Containers.csv`) can be compared as
-well. In that case settings are matched via the GPO name, and container changes are limited to Block Inheritance
+Runs created by version 1.0.0 (without `GpoId` in `Settings.csv` and without `LinkTargets.csv`; before 1.12.0 this file
+was called `Containers.csv` and is still read) can be compared as
+well. In that case settings are matched via the GPO name, and changes of link targets are limited to Block Inheritance
 of OUs that have links.
 
 ## Compare GPOs from files (offline, baselines)
@@ -108,6 +109,8 @@ Get-EmptyGPO -Domain customer.local -Credential $cred | Export-Csv EmptyGpos.csv
 - Links on the domain, OUs and sites are considered; disabled links are marked `(disabled)` and do not count as
   active (`-LinkedOnly` needs at least one enabled link).
 - A GPO whose report cannot be read is returned with `IsEmpty = $null` and `ReadError`, never as empty or fine.
+- A GPO that shows no setting but has client-side extensions of a third party (for example Citrix) is skipped: its
+  content is not visible in the report, so it is not called empty (finding `SettingsNotShown` in the documentation).
 - `New-GPODocumentation` reports the same: finding `EmptyLinked` (linked and empty) or `Empty` (not actively
   linked) on the GPO page, in the new **Hinweise** table of `index.html` and in `Findings.csv`.
 

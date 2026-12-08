@@ -110,6 +110,13 @@ function Get-ParentDistinguishedName {
     }
 }
 
+# Client-side extension GUIDs that every administrative-template GPO carries (registry extension and its tool extensions).
+# A GPO with any other extension GUID and no setting in its report holds content that the report cannot show.
+$script:StandardExtensionGuid = @(
+    '{35378EAC-683F-11D2-A89A-00C04FBBCFA2}', '{0F6B957D-509E-11D1-A7CC-0000F87571E3}', '{0F6B957E-509E-11D1-A7CC-0000F87571E3}'
+    '{D02B1F72-3407-48AE-BA88-E8213C6761F1}', '{D02B1F73-3407-48AE-BA88-E8213C6761F1}', '{00000000-0000-0000-0000-000000000000}'
+)
+
 function Get-ContainerSortKey {
     [CmdletBinding()]
     [OutputType([string])]
@@ -538,6 +545,24 @@ function Get-GPOInventory {
     if ($Server) { $common.Server = $Server }
 
     $gpos = @(Get-GPO -All @common -ErrorAction Stop)
+
+    # Extensions (client-side extension GUIDs) registered on each GPO, read with one query. A GPO whose report shows no
+    # settings but has extensions of a third party (for example Citrix) must not be reported as empty.
+    $extensionById = @{}
+    try {
+        $adc = @{}
+        if ($Server) { $adc.Server = $Server } elseif ($Domain) { $adc.Server = $Domain }
+        $policiesBase = 'CN=Policies,CN=System,{0}' -f (Get-ADDomain @adc -ErrorAction Stop).DistinguishedName
+        foreach ($policy in @(Get-ADObject -SearchBase $policiesBase -SearchScope OneLevel -LDAPFilter '(objectClass=groupPolicyContainer)' `
+                    -Properties gPCMachineExtensionNames, gPCUserExtensionNames @adc -ErrorAction Stop)) {
+            $text = '{0} {1}' -f $policy.gPCMachineExtensionNames, $policy.gPCUserExtensionNames
+            $guids = @([regex]::Matches($text, '\{[0-9A-Fa-f-]{36}\}') | ForEach-Object { $_.Value.ToUpperInvariant() } |
+                    Where-Object { $_ -notin $script:StandardExtensionGuid } | Select-Object -Unique)
+            $extensionById[$policy.Name.Trim('{', '}').ToLowerInvariant()] = $guids
+        }
+    } catch {
+        Write-Verbose "Extensions of the GPOs could not be read: $($_.Exception.Message)"
+    }
     $index = 0
     foreach ($gpo in $gpos) {
         $index++
@@ -588,6 +613,7 @@ function Get-GPOInventory {
             UserVersionSysvol   = $gpo.User.SysvolVersion
             SecurityFiltering   = $securityFiltering
             Permissions         = $permissions
+            ExtensionGuid       = @(if ($extensionById.ContainsKey($gpo.Id.ToString().ToLowerInvariant())) { $extensionById[$gpo.Id.ToString().ToLowerInvariant()] })
         }
     }
     Write-Progress -Activity 'Reading GPO inventory' -Completed
@@ -598,7 +624,9 @@ function Get-GPOContainerInventory {
     .SYNOPSIS
         Returns the domain root and every OU with its ordered GPO links and the Block-Inheritance flag.
     .DESCRIPTION
-        Uses Get-GPInheritance per container. A container that cannot be read is returned with
+        Uses Get-GPInheritance per link target. GPOs can only be linked to the domain, to OUs and to sites, not to
+        other AD containers such as CN=Users, so only these are read (sites by Get-GPOSiteContainerInventory).
+        A target that cannot be read is returned with
         ReadError set instead of being silently treated as "no links".
     .OUTPUTS
         System.Management.Automation.PSCustomObject
@@ -1733,7 +1761,7 @@ function Compare-GroupPolicySettings {
 function ConvertTo-GPOLinkRow {
     <#
     .SYNOPSIS
-        Flattens containers (domain, OUs, sites) into one row per GPO link.
+        Flattens the link targets (domain, OUs, sites) into one row per GPO link.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -1765,8 +1793,8 @@ function Get-GPOEffectiveOrder {
     .SYNOPSIS
         Computes the GPO precedence (1 = wins) for the domain and every OU.
     .DESCRIPTION
-        Enforced links first (higher container wins, then Link Order), followed by non-enforced links
-        (closest container wins, then Link Order). Block Inheritance stops non-enforced links of parents.
+        Enforced links first (higher link target wins, then Link Order), followed by non-enforced links
+        (closest link target wins, then Link Order). Block Inheritance stops non-enforced links of parents.
         Disabled links are ignored. Site links, security filtering and WMI filters are NOT considered.
     #>
     [CmdletBinding()]
@@ -1915,7 +1943,9 @@ function Get-GPOFinding {
         user policy processing since MS16-072), UnknownTrustee (unresolved SID in the ACL), NonAdminEdit (a
         non-administrative account of the own domain may edit the GPO), ForeignDomainEdit (accounts or groups of
         another domain may edit the GPO: often an intended delegation from an admin domain, so it is shown as
-        information, not as a warning, and needs -DomainSid), CpasswordFound (GPP password in SYSVOL, MS14-025),
+        information, not as a warning, and needs -DomainSid), SettingsNotShown (the report shows no setting, but the
+        GPO has client-side extensions of a third party such as Citrix, so its content is unknown and the GPO is
+        not reported as empty), CpasswordFound (GPP password in SYSVOL, MS14-025),
         Stale (not modified for -StaleAfterDays days), NoComment (only with -RequireComment: no GPO comment).
         Delegation checks use SIDs, so they work on localized systems.
     .PARAMETER DomainSid
@@ -1951,7 +1981,7 @@ function Get-GPOFinding {
 
     $activeLink = @($LinkRow | Where-Object { $_.Enabled }).Count -gt 0
     if ($LinkRow.Count -eq 0) {
-        & $finding 'Unlinked' 'Die GPO ist mit keinem Container verkn&uuml;pft.'
+        & $finding 'Unlinked' 'Die GPO ist mit keiner Dom&auml;ne, OU oder Site verkn&uuml;pft.'
     } elseif (-not $activeLink) {
         & $finding 'AllLinksDisabled' 'Alle Verkn&uuml;pfungen der GPO sind deaktiviert.'
     }
@@ -1965,7 +1995,10 @@ function Get-GPOFinding {
         } else {
             $noSettings = [bool]$ReportInfo.IsEmpty -or
             ($ReportInfo.PSObject.Properties['Settings'] -and @($ReportInfo.Settings).Count -eq 0)
-            if ($noSettings -and $activeLink) {
+            $otherExtension = @(if ($Gpo.PSObject.Properties['ExtensionGuid'] -and $Gpo.ExtensionGuid) { $Gpo.ExtensionGuid })
+            if ($noSettings -and $otherExtension.Count -gt 0) {
+                & $finding 'SettingsNotShown' 'Die GPO enth&auml;lt Einstellungen einer Erweiterung, die der GPO-Report nicht darstellt (z.&nbsp;B. Citrix oder eine andere Drittanbieter-Erweiterung). Die Einstellungen werden weder dokumentiert noch verglichen; die GPO gilt nicht als leer. Bitte mit dem Werkzeug des Herstellers pr&uuml;fen.'
+            } elseif ($noSettings -and $activeLink) {
                 & $finding 'EmptyLinked' 'Die GPO ist verkn&uuml;pft, enth&auml;lt aber keine konfigurierten Einstellungen (wirkungslos).'
             } elseif ($noSettings) {
                 & $finding 'Empty' 'Die GPO enth&auml;lt keine konfigurierten Einstellungen.'
@@ -2755,7 +2788,7 @@ function New-GPODocumentPage {
     $targets = @($LinkRow | Where-Object { $_.Enabled } | ForEach-Object { & $e $_.Target }) -join '<br>'
     if (-not $targets) { $targets = '<span class="muted">-</span>' }
     [void]$sb.AppendLine((ConvertTo-HtmlKeyValueTable -Data ([ordered]@{
-                    'Betroffene Container (aktive Links)' = $targets
+                    'Betroffene Verkn&uuml;pfungsziele (aktive Links)' = $targets
                     'Betroffene Benutzergruppen' = & $manual 'BetroffeneBenutzergruppen'
                     'Betroffene Computer' = & $manual 'BetroffeneComputer'
                     'M&ouml;gliche Nebenwirkungen' = & $manual 'Nebenwirkungen'
@@ -2870,7 +2903,7 @@ function New-GPOIndexPage {
     }
     [void]$sb.AppendLine((('<div class="cards"><span><b>{0}</b>GPOs</span><span><b>{1}</b>nicht verkn&uuml;pft</span>' +
             '<span><b>{2}</b>deaktiviert</span><span><b>{3}</b>mit Hinweisen</span>' +
-            '<span><b>{4}</b>Container mit Links</span></div>') -f
+            '<span><b>{4}</b>Verkn&uuml;pfungsziele mit Links</span></div>') -f
         $Inventory.Count, $unlinked, $disabled, $withFindings, @($Container | Where-Object { $_.Links.Count }).Count))
     [void]$sb.AppendLine('<p>' + $(if ($NoNativeReport) { '' } else { '<a href="AllGPOs.html">Nativer Gesamtreport (alle GPOs)</a> | ' }) +
         '<a href="Inventory.csv">Inventory.csv</a> | <a href="Links.csv">Links.csv</a> | ' +
@@ -2924,7 +2957,7 @@ function New-GPOIndexPage {
 
     if ($Conflict.Count) {
         [void]$sb.AppendLine("<h2>Einstellungskonflikte ($($Conflict.Count))</h2>")
-        [void]$sb.AppendLine('<p class="muted">Dieselbe Einstellung ist in mehreren wirksamen GPOs desselben Containers mit unterschiedlichen ' +
+        [void]$sb.AppendLine('<p class="muted">Dieselbe Einstellung ist in mehreren wirksamen GPOs desselben Verkn&uuml;pfungsziels (Dom&auml;ne, OU oder Site) mit unterschiedlichen ' +
             'Werten konfiguriert. Es gewinnt die GPO mit der niedrigsten Priorit&auml;tsnummer. Sicherheitsfilterung und WMI-Filter ' +
             'sind nicht ber&uuml;cksichtigt; Skripte, Softwareinstallation und Preferences werden nicht gepr&uuml;ft.</p>')
         $pairOf = { param($c) if ($c.PSObject.Properties['GpoPair']) { [string]$c.GpoPair } else { '{0} <> {1}' -f $c.WinnerGpo, $c.OverriddenGpo } }
@@ -2949,7 +2982,7 @@ function New-GPOIndexPage {
                     (& $e $c.OverriddenGpo), (& $e $c.OverriddenValue), (& $e "$($c.TargetCount): $($c.Targets)")))
         }
         [void]$sb.AppendLine('<div id="conflicts">')
-        [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'GPO-Paar', 'Bereich', 'Einstellung', 'Gewinnt', 'Wert', '&Uuml;berschrieben', 'Wert', 'Container' -Row $conflictRows))
+        [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'GPO-Paar', 'Bereich', 'Einstellung', 'Gewinnt', 'Wert', '&Uuml;berschrieben', 'Wert', 'Verkn&uuml;pfungsziel' -Row $conflictRows))
         [void]$sb.AppendLine('</div>')
         if ($Conflict.Count -gt 300) { [void]$sb.AppendLine('<p class="muted">Weitere Konflikte siehe Conflicts.csv.</p>') }
     }
@@ -2972,8 +3005,9 @@ function New-GPOIndexPage {
         [void]$sb.AppendLine('</div>')
     }
 
-    [void]$sb.AppendLine('<h2>Verkn&uuml;pfungen und Reihenfolge je Container</h2>')
-    [void]$sb.AppendLine('<p class="muted">Link-Order 1 = h&ouml;chste Priorit&auml;t innerhalb des Containers. ' +
+    [void]$sb.AppendLine('<h2>Verkn&uuml;pfungen und Reihenfolge je Dom&auml;ne, OU und Site</h2>')
+    [void]$sb.AppendLine('<p class="muted">GPOs k&ouml;nnen nur mit der Dom&auml;ne, mit OUs und mit Sites verkn&uuml;pft werden (nicht mit anderen AD-Containern wie CN=Users). ' +
+        'Link-Order 1 = h&ouml;chste Priorit&auml;t innerhalb des Verkn&uuml;pfungsziels. ' +
         'Die effektive Reihenfolge ber&uuml;cksichtigt Enforced und Block Inheritance, ' +
         'jedoch weder Sicherheitsfilterung noch WMI-Filter noch Site-Links.</p>')
     $effectiveByTarget = @{}
@@ -3032,8 +3066,9 @@ function Import-GPORun {
     .SYNOPSIS
         Loads the CSV files of one New-GPODocumentation run folder.
     .DESCRIPTION
-        Reads Inventory.csv, Links.csv, Settings.csv and (if present) Containers.csv. Runs created by older
-        versions without GpoId in Settings.csv or without Containers.csv are supported.
+        Reads Inventory.csv, Links.csv, Settings.csv and (if present) LinkTargets.csv (Containers.csv in runs of
+        versions before 1.12.0). Runs created by older
+        versions without GpoId in Settings.csv or without LinkTargets.csv are supported.
     .PARAMETER Path
         Run folder, e.g. D:\Docs\customer.local\20261207-153000.
     .OUTPUTS
@@ -3103,7 +3138,8 @@ function Import-GPORun {
         Inventory  = $inventory
         Links      = $links
         Settings   = $settings
-        Containers = if (Test-Path -LiteralPath (Join-Path $root 'Containers.csv')) { @(& $readCsv $root 'Containers.csv') } else { $null }
+        LinkTargets = if (Test-Path -LiteralPath (Join-Path $root 'LinkTargets.csv')) { @(& $readCsv $root 'LinkTargets.csv') }
+        elseif (Test-Path -LiteralPath (Join-Path $root 'Containers.csv')) { @(& $readCsv $root 'Containers.csv') } else { $null }
     }
 }
 
@@ -3141,7 +3177,8 @@ function Compare-GPORunData {
         Compares two loaded runs (Import-GPORun) and returns every difference.
     .DESCRIPTION
         Area values: GPO (added, removed, renamed, status, WMI filter, security filtering, owner, description),
-        Link (added, removed, Link Order, enforced, enabled), Container (new/removed OU), Inheritance
+        Link (added, removed, Link Order, enforced, enabled), LinkTarget (new/removed OU or site, the targets a GPO
+        can be linked to), Inheritance
         (Block Inheritance) and Setting (added, removed, changed value, only for GPOs present in both runs).
         GPOs are matched by their id, so a renamed GPO is reported as rename and not as remove plus add.
     .OUTPUTS
@@ -3245,11 +3282,11 @@ function Compare-GPORunData {
         }
     }
 
-    $containerTable = {
+    $linkTargetTable = {
         param($run)
         $table = @{}
-        if ($run.Containers) {
-            foreach ($c in $run.Containers) {
+        if ($run.LinkTargets) {
+            foreach ($c in $run.LinkTargets) {
                 $table[$c.DistinguishedName.ToLowerInvariant()] = [pscustomobject]@{
                     Dn = $c.DistinguishedName; Blocked = $c.BlockInheritance -eq 'True'
                 }
@@ -3261,24 +3298,24 @@ function Compare-GPORunData {
         }
         $table
     }
-    $refContainer = & $containerTable $Reference
-    $difContainer = & $containerTable $Difference
-    $bothHaveContainers = $Reference.Containers -and $Difference.Containers
-    foreach ($key in ($difContainer.Keys | Sort-Object)) {
-        $new = $difContainer[$key]
-        if (-not $refContainer.ContainsKey($key)) {
-            if ($bothHaveContainers) { $changes.Add((New-GPORunChange -Area Container -Change Added -Target $new.Dn -Item 'Container')) }
+    $refTarget = & $linkTargetTable $Reference
+    $difTarget = & $linkTargetTable $Difference
+    $bothHaveTargets = $Reference.LinkTargets -and $Difference.LinkTargets
+    foreach ($key in ($difTarget.Keys | Sort-Object)) {
+        $new = $difTarget[$key]
+        if (-not $refTarget.ContainsKey($key)) {
+            if ($bothHaveTargets) { $changes.Add((New-GPORunChange -Area LinkTarget -Change Added -Target $new.Dn -Item 'Link target')) }
             continue
         }
-        if ($refContainer[$key].Blocked -ne $new.Blocked) {
+        if ($refTarget[$key].Blocked -ne $new.Blocked) {
             $changes.Add((New-GPORunChange -Area Inheritance -Change Changed -Target $new.Dn -Item 'Block Inheritance' `
-                        -OldValue ([string]$refContainer[$key].Blocked) -NewValue ([string]$new.Blocked)))
+                        -OldValue ([string]$refTarget[$key].Blocked) -NewValue ([string]$new.Blocked)))
         }
     }
-    if ($bothHaveContainers) {
-        foreach ($key in ($refContainer.Keys | Sort-Object)) {
-            if (-not $difContainer.ContainsKey($key)) {
-                $changes.Add((New-GPORunChange -Area Container -Change Removed -Target $refContainer[$key].Dn -Item 'Container'))
+    if ($bothHaveTargets) {
+        foreach ($key in ($refTarget.Keys | Sort-Object)) {
+            if (-not $difTarget.ContainsKey($key)) {
+                $changes.Add((New-GPORunChange -Area LinkTarget -Change Removed -Target $refTarget[$key].Dn -Item 'Link target'))
             }
         }
     }
@@ -3341,8 +3378,8 @@ function New-GPORunComparePage {
                     'Vergleich (neuerer Stand)'  = & $e ('{0} ({1})' -f $Difference.Label, $Difference.Time.ToString('dd.MM.yyyy HH:mm'))
                 })))
     [void]$sb.AppendLine((('<div class="cards"><span><b>{0}</b>GPO-&Auml;nderungen</span><span><b>{1}</b>Verkn&uuml;pfungen</span>' +
-            '<span><b>{2}</b>Container / Vererbung</span><span><b>{3}</b>Einstellungen</span></div>') -f
-        (& $count 'GPO'), (& $count 'Link'), ((& $count 'Container') + (& $count 'Inheritance')), (& $count 'Setting')))
+            '<span><b>{2}</b>Verkn&uuml;pfungsziele / Vererbung</span><span><b>{3}</b>Einstellungen</span></div>') -f
+        (& $count 'GPO'), (& $count 'Link'), ((& $count 'LinkTarget') + (& $count 'Inheritance')), (& $count 'Setting')))
 
     if ($Result.Count -eq 0) {
         [void]$sb.AppendLine('<p class="finding ok">Keine &Auml;nderungen zwischen den beiden St&auml;nden.</p>')
@@ -3366,13 +3403,13 @@ function New-GPORunComparePage {
         [void]$sb.AppendLine((ConvertTo-HtmlTable -Header '&Auml;nderung', 'GPO', 'Verkn&uuml;pft mit', 'Element', 'Vorher', 'Nachher' -Row $linkRows))
     }
 
-    $containerRows = [System.Collections.Generic.List[object]]::new()
-    foreach ($r in ($Result | Where-Object { $_.Area -in 'Container', 'Inheritance' })) {
-        $containerRows.Add(@((& $badge $r.Change), (& $e $r.Target), (& $e $r.Item), (& $e $r.OldValue), (& $e $r.NewValue)))
+    $targetRows = [System.Collections.Generic.List[object]]::new()
+    foreach ($r in ($Result | Where-Object { $_.Area -in 'LinkTarget', 'Inheritance' })) {
+        $targetRows.Add(@((& $badge $r.Change), (& $e $r.Target), (& $e $r.Item), (& $e $r.OldValue), (& $e $r.NewValue)))
     }
-    if ($containerRows.Count) {
-        [void]$sb.AppendLine('<h2>Container und Vererbung</h2>')
-        [void]$sb.AppendLine((ConvertTo-HtmlTable -Header '&Auml;nderung', 'Container', 'Element', 'Vorher', 'Nachher' -Row $containerRows))
+    if ($targetRows.Count) {
+        [void]$sb.AppendLine('<h2>Verkn&uuml;pfungsziele und Vererbung</h2>')
+        [void]$sb.AppendLine((ConvertTo-HtmlTable -Header '&Auml;nderung', 'Verkn&uuml;pfungsziel', 'Element', 'Vorher', 'Nachher' -Row $targetRows))
     }
 
     $settingResult = @($Result | Where-Object { $_.Area -eq 'Setting' })
@@ -3796,7 +3833,7 @@ function Get-GPORegistryRowBatch {
 function Get-GPOSettingConflict {
     <#
     .SYNOPSIS
-        Finds settings that are configured with different values in several GPOs that apply to the same container.
+        Finds settings that are configured with different values in several GPOs that apply to the same link target.
     .DESCRIPTION
         For every domain/OU the effective GPO order (Get-GPOEffectiveOrder) is evaluated. When the same setting
         (scope, category, name) is configured in more than one GPO with different values, the GPO with the lowest
@@ -4231,7 +4268,7 @@ function Show-GPODocumentationSummary {
     $finding = @(if (Test-Path -LiteralPath $findingFile) { Import-Csv -LiteralPath $findingFile -Delimiter ';' -Encoding UTF8 })
     # English console texts per finding code (the CSV/HTML texts are German).
     $findingText = @{
-        Unlinked            = 'Not linked to any container'
+        Unlinked            = 'Not linked to any domain, OU or site'
         AllLinksDisabled    = 'All links are disabled'
         AllSettingsDisabled = 'Completely disabled'
         EmptyLinked         = 'Linked but contains no configured settings (no effect)'
@@ -4243,6 +4280,7 @@ function Show-GPODocumentationSummary {
         UnknownTrustee      = 'ACL contains unresolved SID(s) (deleted accounts)'
         NonAdminEdit        = 'Non-administrative accounts of the own domain may edit it'
         ForeignDomainEdit   = 'Accounts or groups of other domains may edit it (delegation, check if intended)'
+        SettingsNotShown    = 'Settings of a third-party extension (e.g. Citrix) are not shown by the report: skipped, not empty'
         CpasswordFound      = 'GPP cpassword in SYSVOL (MS14-025), treat as clear text password'
         DanglingLink        = 'Link to a GPO that does not exist or is not readable by this account'
         Stale               = 'Not modified for a long time'
@@ -4264,20 +4302,22 @@ function Show-GPODocumentationSummary {
     $noRead = & $count 'NoAuthenticatedUsersRead'
     $nonAdmin = & $count 'NonAdminEdit'
     $foreignEdit = & $count 'ForeignDomainEdit'
+    $notShown = & $count 'SettingsNotShown'
     $unknownTrustee = & $count 'UnknownTrustee'
     $dangling = @($finding | Where-Object { $_.Code -eq 'DanglingLink' }).Count
     $conflictFile = Join-Path $run.Path 'Conflicts.csv'
     $conflictCount = if (Test-Path -LiteralPath $conflictFile) { @(Import-Csv -LiteralPath $conflictFile -Delimiter ';' -Encoding UTF8).Count } else { -1 }
-    $containers = @($run.Links | Select-Object -ExpandProperty Target -Unique).Count
+    $linkTargetCount = @($run.Links | Select-Object -ExpandProperty Target -Unique).Count
 
     Write-ConsoleSection 'Overview'
-    Write-ConsoleStatus -Status INFO -Message ('{0} GPOs, {1} containers with links, {2} links' -f $run.Inventory.Count, $containers, $run.Links.Count)
+    Write-ConsoleStatus -Status INFO -Message ('{0} GPOs, {1} domain/OU/site link target(s) with links, {2} links' -f $run.Inventory.Count, $linkTargetCount, $run.Links.Count)
     if ($cpassword) { Write-ConsoleStatus -Status FAIL -Message ('{0} GPO(s) contain a GPP cpassword in SYSVOL (MS14-025), treat it as a clear text password' -f $cpassword) }
     if ($failed) { Write-ConsoleStatus -Status FAIL -Message ('{0} GPO report(s) could not be read, their content is unknown' -f $failed) }
     if ($noRead) { Write-ConsoleStatus -Status WARN -Message ('{0} GPO(s) without read permission for Authenticated Users / Domain Computers (MS16-072)' -f $noRead) }
     if ($nonAdmin) { Write-ConsoleStatus -Status WARN -Message ('{0} GPO(s) can be edited by non-administrative accounts of the own domain' -f $nonAdmin) }
     if ($foreignEdit) { Write-ConsoleStatus -Status INFO -Message ('{0} GPO(s) can be edited by accounts or groups of other domains (delegation, see Delegations.csv)' -f $foreignEdit) }
     if ($unknownTrustee) { Write-ConsoleStatus -Status WARN -Message ('{0} GPO(s) with unresolved SIDs in the ACL' -f $unknownTrustee) }
+    if ($notShown) { Write-ConsoleStatus -Status INFO -Message ('{0} GPO(s) with settings of a third-party extension (e.g. Citrix) that the report cannot show: mentioned, not documented or compared' -f $notShown) }
     if ($dangling) { Write-ConsoleStatus -Status WARN -Message ('{0} link(s) point to a GPO that no longer exists' -f $dangling) }
     if ($emptyLinked) { Write-ConsoleStatus -Status WARN -Message ('{0} linked GPO(s) without any setting (no effect)' -f $emptyLinked) }
     else { Write-ConsoleStatus -Status OK -Message 'No linked GPO without settings' }
@@ -4301,7 +4341,7 @@ function Show-GPODocumentationSummary {
             $rows.Add(@($f.Code, $f.GpoName, $(if ($findingText.ContainsKey($f.Code)) { $findingText[$f.Code] } else { $f.Finding })))
             $colors.Add($(switch ($f.Code) {
                         'CpasswordFound' { 'Red' } 'ReportFailed' { 'Red' } 'EmptyLinked' { 'Red' } 'NoAuthenticatedUsersRead' { 'Red' }
-                        'Unlinked' { 'Gray' } 'Empty' { 'Gray' } 'NoComment' { 'Gray' } 'Stale' { 'Gray' } 'ForeignDomainEdit' { 'Cyan' } default { 'Yellow' }
+                        'Unlinked' { 'Gray' } 'Empty' { 'Gray' } 'NoComment' { 'Gray' } 'Stale' { 'Gray' } 'SettingsNotShown' { 'Cyan' } 'ForeignDomainEdit' { 'Cyan' } default { 'Yellow' }
                     }))
         }
         Write-ConsoleTable -Column 'Code', 'GPO', 'Finding' -Row $rows.ToArray() -RowColor $colors.ToArray()
@@ -4360,7 +4400,7 @@ function Show-GPORunComparison {
         return
     }
 
-    $areas = [ordered]@{ GPO = 'GPOs'; Link = 'Links'; Container = 'Containers (OUs)'; Inheritance = 'Block Inheritance'; Setting = 'Settings' }
+    $areas = [ordered]@{ GPO = 'GPOs'; Link = 'Links'; LinkTarget = 'Link targets (OUs, sites)'; Inheritance = 'Block Inheritance'; Setting = 'Settings' }
     $rows = [System.Collections.Generic.List[object]]::new()
     foreach ($area in $areas.Keys) {
         $items = @($Result | Where-Object { $_.Area -eq $area })
@@ -5447,6 +5487,8 @@ function Get-EmptyGPO {
         IsEmpty = $null and ReadError set, it is never reported as empty or as fine.
         Links on the domain, OUs and sites are considered. GPOs whose sections are merely DISABLED but
         still hold settings are not empty (see the AllSettingsDisabled finding of New-GPODocumentation).
+        A GPO whose report shows no setting but that has client-side extensions of a third party (for example
+        Citrix) is skipped: its content cannot be read from the report, so it is not reported as empty.
     .PARAMETER LinkedOnly
         Return only GPOs with at least one enabled link.
     .PARAMETER Domain
@@ -5542,6 +5584,8 @@ function Invoke-EmptyGPOCore {
             $readError = $_.Exception.Message
             Write-Warning "Report of '$($gpo.DisplayName)' could not be read: $readError"
         }
+        # Content of a third-party extension (for example Citrix) is not shown by the report: not empty, not reported.
+        if ($isEmpty -and $gpo.PSObject.Properties['ExtensionGuid'] -and @($gpo.ExtensionGuid).Count -gt 0) { continue }
         if ($isEmpty -eq $false) { continue }
 
         [pscustomobject]@{
@@ -5678,7 +5722,7 @@ function New-GPODocumentation {
         [int]$KeepRuns = 0,
 
         [ValidateSet('CpasswordFound', 'NoAuthenticatedUsersRead', 'EmptyLinked', 'ReportFailed', 'NonAdminEdit', 'AllSettingsDisabled',
-            'UnknownTrustee', 'ForeignDomainEdit', 'NoApplyPermission', 'VersionMismatch', 'DanglingLink', 'Unlinked', 'AllLinksDisabled', 'Empty', 'Stale', 'NoComment')]
+            'UnknownTrustee', 'ForeignDomainEdit', 'SettingsNotShown', 'NoApplyPermission', 'VersionMismatch', 'DanglingLink', 'Unlinked', 'AllLinksDisabled', 'Empty', 'Stale', 'NoComment')]
         [string[]]$FailOnFinding = @()
     )
 
@@ -5829,7 +5873,7 @@ function Invoke-GPODocumentationCore {
             Write-Warning "Site links could not be read: $($_.Exception.Message)"
         }
     }
-    & $step 2 'Reading links of domain, OUs and sites' ('{0} containers, {1} links' -f $containers.Count, @($containers | ForEach-Object { $_.Links }).Count)
+    & $step 2 'Reading links of domain, OUs and sites' ('{0} link targets (domain, OUs, sites), {1} links' -f $containers.Count, @($containers | ForEach-Object { $_.Links }).Count)
 
     Write-Verbose 'Exporting native GPO reports'
     if (-not $SkipHtmlReports) { Get-GPOReport -All -ReportType Html -Path (Join-Path $runPath 'AllGPOs.html') @common }
@@ -5960,7 +6004,7 @@ function Invoke-GPODocumentationCore {
         @{ Name = 'SecurityFiltering'; Expression = { @($_.SecurityFiltering) -join ', ' } }
     )
     Write-CsvFile -Path (Join-Path $runPath 'Links.csv') -InputObject $linkRows
-    Write-CsvFile -Path (Join-Path $runPath 'Containers.csv') -InputObject @(
+    Write-CsvFile -Path (Join-Path $runPath 'LinkTargets.csv') -InputObject @(
         $containers | Select-Object Scope, Name, DistinguishedName,
         @{ Name = 'BlockInheritance'; Expression = { $_.BlockInheritance } },
         @{ Name = 'LinkCount'; Expression = { @($_.Links).Count } }
@@ -6008,7 +6052,7 @@ function Invoke-GPODocumentationCore {
         Timings        = $summaryTimings
         Counts         = [ordered]@{
             Gpos        = $inventory.Count
-            Containers  = $containers.Count
+            LinkTargets = $containers.Count
             Links       = $linkRows.Count
             Unlinked    = $unlinkedCount
             Findings    = $allFindings.Count

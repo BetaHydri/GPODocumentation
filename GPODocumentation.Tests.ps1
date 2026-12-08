@@ -411,6 +411,21 @@ Describe 'Get-GPOFinding (empty GPOs)' {
         @(Get-GPOFinding -Gpo $script:Gpo -LinkRow @() -ReportInfo $script:EmptyInfo).Code | Should -Contain 'Empty'
     }
 
+    It 'reports a GPO with a third-party extension but no visible setting as SettingsNotShown, not as empty' {
+        $gpo = [pscustomobject]@{
+            Id = 'g1'; DisplayName = 'Citrix Policy'; Status = 'AllSettingsEnabled'
+            ComputerVersionAD = 3; ComputerVersionSysvol = 3; UserVersionAD = 0; UserVersionSysvol = 0
+            SecurityFiltering = @('Authenticated Users'); ExtensionGuid = @('{11111111-2222-3333-4444-555555555555}')
+        }
+        $codes = @(Get-GPOFinding -Gpo $gpo -LinkRow $script:Active -ReportInfo $script:EmptyInfo).Code
+        $codes | Should -Contain 'SettingsNotShown'
+        $codes | Should -Not -Contain 'EmptyLinked'
+        $codes | Should -Not -Contain 'Empty'
+        $plain = $gpo.PSObject.Copy()
+        $plain.ExtensionGuid = @()
+        @(Get-GPOFinding -Gpo $plain -LinkRow $script:Active -ReportInfo $script:EmptyInfo).Code | Should -Contain 'EmptyLinked'
+    }
+
     It 'treats an extension without any parsed setting as empty' {
         $info = [pscustomobject]@{ IsEmpty = $false; Settings = @(); Error = $null }
         @(Get-GPOFinding -Gpo $script:Gpo -LinkRow $script:Active -ReportInfo $info).Code | Should -Contain 'EmptyLinked'
@@ -523,7 +538,7 @@ Describe 'Get-EmptyGPO' {
 Describe 'Compare-GPODocumentation' {
     BeforeAll {
         function Write-TestRun {
-            param($Root, $Name, $Inventory, $Links, $Settings, $Containers)
+            param($Root, $Name, $Inventory, $Links, $Settings, $Containers, $LinkTargets)
             $dir = Join-Path $Root $Name
             $null = New-Item -ItemType Directory -Path $dir -Force
             $csv = @{ Delimiter = ';'; NoTypeInformation = $true; Encoding = 'UTF8' }
@@ -531,7 +546,9 @@ Describe 'Compare-GPODocumentation' {
             # Export-Csv of an empty list writes nothing, which mirrors the module behavior
             $Links | Export-Csv -LiteralPath (Join-Path $dir 'Links.csv') @csv
             $Settings | Export-Csv -LiteralPath (Join-Path $dir 'Settings.csv') @csv
+            # Containers.csv is the file name used before 1.12.0 and must still be read
             if ($Containers) { $Containers | Export-Csv -LiteralPath (Join-Path $dir 'Containers.csv') @csv }
+            if ($LinkTargets) { $LinkTargets | Export-Csv -LiteralPath (Join-Path $dir 'LinkTargets.csv') @csv }
             $dir
         }
         function New-InvRow($Id, $Name, $Status = 'AllSettingsEnabled', $Wmi = '') {
@@ -568,7 +585,7 @@ Describe 'Compare-GPODocumentation' {
             -Links @((New-LinkRow $a 'Baseline v2' $ou 2), (New-LinkRow $b 'Edge' $ou 1 'True' 'True' 'True')) `
             -Settings @((New-SetRow 'Baseline v2' 'Setting1' 'Enabled' $a), (New-SetRow 'Baseline v2' 'Setting2' 'B' $a),
             (New-SetRow 'Baseline v2' 'Added' 'y' $a)) `
-            -Containers @([pscustomobject]@{ Scope = 'OU'; Name = 'Clients'; DistinguishedName = $ou; BlockInheritance = 'True'; LinkCount = 2 })
+            -LinkTargets @([pscustomobject]@{ Scope = 'OU'; Name = 'Clients'; DistinguishedName = $ou; BlockInheritance = 'True'; LinkCount = 2 })
 
         $script:Result = @(Compare-GPODocumentation -DomainPath $script:Root)
         $script:Find = { param($area, $change, $item) @($script:Result | Where-Object { $_.Area -eq $area -and $_.Change -eq $change -and $_.Item -eq $item }) }
@@ -596,10 +613,23 @@ Describe 'Compare-GPODocumentation' {
         @(& $script:Find 'Setting' 'Changed' 'Setting1').Count | Should -Be 0
     }
 
-    It 'reports a Block Inheritance change even if only one run has Containers.csv' {
+    It 'reports a Block Inheritance change even if only one run has LinkTargets.csv' {
         $block = & $script:Find 'Inheritance' 'Changed' 'Block Inheritance'
         $block.Target | Should -Be 'OU=Clients,DC=f,DC=local'
         $block.NewValue | Should -Be 'True'
+    }
+
+    It 'reports new and removed link targets and still reads the pre-1.12.0 file name Containers.csv' {
+        $root = Join-Path $TestDrive 'legacy.local'
+        $inv = @(New-InvRow 'aaaaaaaa-0000-0000-0000-000000000001' 'Baseline')
+        $links = @(New-LinkRow 'aaaaaaaa-0000-0000-0000-000000000001' 'Baseline' 'OU=Old,DC=f,DC=local' 1)
+        $old = @([pscustomobject]@{ Scope = 'OU'; Name = 'Old'; DistinguishedName = 'OU=Old,DC=f,DC=local'; BlockInheritance = 'False'; LinkCount = 1 })
+        $new = @([pscustomobject]@{ Scope = 'OU'; Name = 'New'; DistinguishedName = 'OU=New,DC=f,DC=local'; BlockInheritance = 'False'; LinkCount = 1 })
+        $null = Write-TestRun -Root $root -Name '20261001-090000' -Inventory $inv -Links $links -Settings @() -Containers $old
+        $null = Write-TestRun -Root $root -Name '20261207-153000' -Inventory $inv -Links $links -Settings @() -LinkTargets $new
+        $result = @(Compare-GPODocumentation -DomainPath $root)
+        @($result | Where-Object { $_.Area -eq 'LinkTarget' -and $_.Change -eq 'Added' -and $_.Target -eq 'OU=New,DC=f,DC=local' }).Count | Should -Be 1
+        @($result | Where-Object { $_.Area -eq 'LinkTarget' -and $_.Change -eq 'Removed' -and $_.Target -eq 'OU=Old,DC=f,DC=local' }).Count | Should -Be 1
     }
 
     It 'compares explicit run folders, writes html and csv, and returns nothing for identical runs' {

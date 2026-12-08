@@ -84,7 +84,7 @@ Prerequisites:
 
 - Name resolution (DNS) for the target domain and network access to a domain controller (ADWS 9389, LDAP,
   RPC, SMB to SYSVOL).
-- The account needs read access to the GPOs and containers (Domain Admin or delegated "read GPO"); for
+- The account needs read access to the GPOs and the domain, OUs and sites (Domain Admin or delegated "read GPO"); for
   `Compare-GroupPolicySettings` also local administrator rights on both servers (remote RSoP over WMI/DCOM).
 - With a trust, Kerberos is used when the admin forest's KDC is reachable, otherwise NTLM.
 - Windows only (RSAT). The module cannot authenticate as a different account for a *local* file path;

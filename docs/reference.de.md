@@ -44,7 +44,7 @@ Befehle oben. Sie sind für Entwickler gedacht; die Tests erreichen sie über `G
 
 | Gruppe | Funktionen | Zweck |
 | --- | --- | --- |
-| Datenerfassung | `Get-GPOInventory`, `Get-GPOContainerInventory`, `Get-GPOSiteContainerInventory`, `ConvertFrom-GPLink`, `ConvertTo-GPOLinkRow`, `Get-GPOEffectiveOrder` | GPOs, Verknüpfungen und Container lesen; effektive Reihenfolge berechnen |
+| Datenerfassung | `Get-GPOInventory`, `Get-GPOContainerInventory`, `Get-GPOSiteContainerInventory`, `ConvertFrom-GPLink`, `ConvertTo-GPOLinkRow`, `Get-GPOEffectiveOrder` | GPOs, Verknüpfungen und Verknüpfungsziele (Domäne, OUs, Sites) lesen; effektive Reihenfolge berechnen |
 | Reports und Backup | `Export-GPOReportSet`, `ConvertFrom-GPOReportXml`, `Backup-GPOSet` | Native HTML-/XML-Reports, Report-Parsing, GPO-Backup |
 | Einstellungen | `Get-GPOSettingRow`, `Compare-GPOSettingRow`, `Get-GPORegistrySettingRow`, `Get-GPOReportRegistryRow`, `Get-GPORegistryRowBatch`, `Get-GroupPolicySettings`, `Get-AppliedGroupPolicies` | Einstellungen abflachen und vergleichen, Registry-Werte lesen (auch parallel), Remote-RSoP: welche GPOs auf einen Server wirken |
 | Analyse | `Get-GPOFinding`, `Get-GPOSettingConflict` | Sicherheits-Findings und Einstellungskonflikte |
@@ -67,6 +67,8 @@ Die Versionshistorie steht in [CHANGELOG.md](../CHANGELOG.md). Eine Beispielkonf
 - Der Change Log erfasst, *was* sich seit dem letzten Lauf geändert hat. `RecordedBy` ist das Konto, das die
   Dokumentation erzeugt hat; *wann*, *wo* und (optional) *von wem* eine Änderung gemacht wurde, steht in `ChangedAt`,
   `ChangedOnDc` und `ChangedBy` (siehe „Wer hat eine GPO geändert?“ unter [Änderungsherkunft](change-origin.de.md)).
+- GPOs lassen sich nur mit **Domäne, OUs und Sites** verknüpfen, nicht mit anderen AD-Containern wie `CN=Users`. Das
+  Tool nennt diese drei daher *Verknüpfungsziele* (nicht „Container“); nur sie werden gelesen.
 - „Erstellt von“ ist der Owner der GPO.
 - Die effektive Reihenfolge berücksichtigt Enforced und Block Inheritance. Sicherheitsfilterung, WMI-Filter und
   Site-Links fließen nicht in die Berechnung ein.

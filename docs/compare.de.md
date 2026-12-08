@@ -72,12 +72,13 @@ Das Ergebnis (Objekte, mit `-OutputPath` zusätzlich `GPORunCompare_<alt>_vs_<ne
 | --- | --- |
 | `GPO` | neu, entfernt, umbenannt (Zuordnung über die GPO-ID), Status, WMI-Filter, Sicherheitsfilterung, Owner, Beschreibung |
 | `Link` | neu, entfernt, Link-Order, Durchgesetzt, Aktiv |
-| `Container` | neue oder entfernte OUs |
+| `LinkTarget` | neue oder entfernte OUs oder Sites (GPOs lassen sich nur mit Domäne, OUs und Sites verknüpfen) |
 | `Inheritance` | Block Inheritance ein- oder ausgeschaltet |
 | `Setting` | neue, entfernte und geänderte Einstellungen (alter und neuer Wert) von GPOs, die in beiden Läufen existieren |
 
-Läufe der Version 1.0.0 (ohne `GpoId` in `Settings.csv` und ohne `Containers.csv`) lassen sich ebenfalls
-vergleichen. Dann werden Einstellungen über den GPO-Namen zugeordnet, und Container-Änderungen beschränken sich auf
+Läufe der Version 1.0.0 (ohne `GpoId` in `Settings.csv` und ohne `LinkTargets.csv`; vor 1.12.0 hieß die Datei
+`Containers.csv` und wird weiterhin gelesen) lassen sich ebenfalls
+vergleichen. Dann werden Einstellungen über den GPO-Namen zugeordnet, und Änderungen der Verknüpfungsziele beschränken sich auf
 Block Inheritance von OUs mit Links.
 
 ## GPOs aus Dateien vergleichen (offline, Baselines)
@@ -113,6 +114,9 @@ Get-EmptyGPO -Domain customer.local -Credential $cred | Export-Csv EmptyGpos.csv
   markiert und zählen nicht als aktiv (`-LinkedOnly` verlangt mindestens einen aktiven Link).
 - Eine GPO, deren Report nicht gelesen werden kann, wird mit `IsEmpty = $null` und `ReadError` zurückgegeben, nie
   als leer oder in Ordnung.
+- Eine GPO, die keine Einstellung zeigt, aber clientseitige Erweiterungen eines Drittanbieters hat (zum Beispiel
+  Citrix), wird übersprungen: ihr Inhalt ist im Report nicht sichtbar, also gilt sie nicht als leer (Hinweis
+  `SettingsNotShown` in der Dokumentation).
 - `New-GPODocumentation` meldet dasselbe: Hinweis `EmptyLinked` (verknüpft und leer) oder `Empty` (nicht aktiv
   verknüpft) auf der GPO-Seite, in der neuen Tabelle **Hinweise** der `index.html` und in `Findings.csv`.
 

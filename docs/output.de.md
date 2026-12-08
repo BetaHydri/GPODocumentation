@@ -21,7 +21,7 @@ Was `New-GPODocumentation` schreibt und wohin. Weiterführende Themen: [Vergleic
         |-- GPOs\<Name>.html   eine Seite je GPO
         |-- Reports\           nativer Get-GPOReport als HTML und XML je GPO
         |-- Backup\            Backup-GPO -All
-        |-- Inventory.csv, Links.csv, Containers.csv, EffectivePolicy.csv
+        |-- Inventory.csv, Links.csv, LinkTargets.csv, EffectivePolicy.csv
         |-- Settings.csv, RegistryValues.csv, Findings.csv, Conflicts.csv, Delegations.csv
         |-- Summary.json
         `-- Manifest.sha256
@@ -36,7 +36,7 @@ Was `New-GPODocumentation` schreibt und wohin. Weiterführende Themen: [Vergleic
 | `<Lauf>\Reports\` | Nativer `Get-GPOReport` als HTML und XML je GPO |
 | `<Lauf>\AllGPOs.html` | Nativer Report aller GPOs |
 | `<Lauf>\Backup\` | `Backup-GPO -All` (Wiederherstellungsbefehle stehen auf jeder GPO-Seite) |
-| `<Lauf>\*.csv` | `Inventory`, `Links`, `Containers`, `EffectivePolicy`, `Settings`, `RegistryValues`, `Findings`, `Conflicts` |
+| `<Lauf>\*.csv` | `Inventory`, `Links`, `LinkTargets`, `EffectivePolicy`, `Settings`, `RegistryValues`, `Findings`, `Conflicts` |
 | `<OutputPath>\<Domäne>\GPOMetadata.csv` | Manuell gepflegt: Verantwortlicher, Zweck, betroffene Benutzer/Computer, Nebenwirkungen, Test, Freigabe |
 | `<OutputPath>\<Domäne>\ChangeLog.csv` | Zwischen Läufen erkannte Änderungen (Einstellungen, Links, Status, WMI-Filter, Vererbung) |
 | `<OutputPath>\<Domäne>\State\` | Snapshots für die Änderungserkennung |

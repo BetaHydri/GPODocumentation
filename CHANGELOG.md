@@ -5,6 +5,23 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.12.0] - 2026-12-08
+
+### Changed
+
+- GPOs can only be linked to the domain, OUs and sites, not to other AD containers such as `CN=Users`. The tool now
+  calls these **link targets** (German: Verknüpfungsziele) everywhere instead of "containers": index page, GPO page,
+  console, documentation and help. The file `Containers.csv` is now `LinkTargets.csv` (older runs with
+  `Containers.csv` are still read), the run comparison area `Container` is now `LinkTarget`, and `Summary.json`
+  has `Counts.LinkTargets` instead of `Counts.Containers`.
+
+### Added
+
+- Finding `SettingsNotShown`: a GPO whose report shows no setting but that has client-side extensions of a third
+  party (for example Citrix) is mentioned, not documented or compared, and no longer reported as `Empty` or
+  `EmptyLinked`. `Get-EmptyGPO` skips such GPOs. It is information only (not critical, no notification). The
+  extensions are read with one query for all GPOs (`gPCMachineExtensionNames`, `gPCUserExtensionNames`).
+
 ## [1.11.1] - 2026-12-08
 
 ### Changed

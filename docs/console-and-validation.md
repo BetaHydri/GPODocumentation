@@ -28,7 +28,7 @@ findings are in `$result.Findings` (`GpoName`, `Code`, `Finding` as plain text),
 +------------------------------------------------------------------+
 
 -- Overview ---------------------------------------------------------
-[INFO] 6 GPOs, 2 containers with links, 4 links
+[INFO] 6 GPOs, 2 domain/OU/site link target(s) with links, 4 links
 [WARN] 1 linked GPO(s) without any setting (no effect)
 [WARN] 2 GPO(s) not linked anywhere
 ```
