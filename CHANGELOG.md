@@ -5,6 +5,16 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.12.2] - 2026-12-08
+
+### Fixed
+
+- The publish script `tools/Publish-GPODocumentation.ps1` overwrote its own `-Repository` parameter with a local
+  variable of the same name (PowerShell variable names are case-insensitive), so the upload to the PowerShell Gallery
+  failed in the first release run. Nothing had been published; version 1.12.1 was never released and its tag was removed.
+  New tests run the script against mocked gallery commands and fail when a script assigns a variable named like one of
+  its parameters.
+
 ## [1.12.1] - 2026-12-08
 
 ### Added

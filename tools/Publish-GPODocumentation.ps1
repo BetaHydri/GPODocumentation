@@ -34,9 +34,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$repository = Split-Path -Path $PSScriptRoot -Parent
+$repositoryRoot = Split-Path -Path $PSScriptRoot -Parent
 $moduleName = 'GPODocumentation'
-$manifestPath = Join-Path $repository "$moduleName.psd1"
+$manifestPath = Join-Path $repositoryRoot "$moduleName.psd1"
 
 $manifest = Import-PowerShellDataFile -Path $manifestPath
 $version = [string]$manifest.ModuleVersion
@@ -54,10 +54,10 @@ if (Test-Path -LiteralPath $moduleFolder) { Remove-Item -LiteralPath $moduleFold
 $null = New-Item -ItemType Directory -Path $moduleFolder -Force
 
 foreach ($file in "$moduleName.psm1", "$moduleName.psd1", 'LICENSE', 'README.md', 'README.de.md', 'CHANGELOG.md') {
-    Copy-Item -LiteralPath (Join-Path $repository $file) -Destination $moduleFolder
+    Copy-Item -LiteralPath (Join-Path $repositoryRoot $file) -Destination $moduleFolder
 }
 foreach ($folder in 'docs', 'Examples') {
-    Copy-Item -LiteralPath (Join-Path $repository $folder) -Destination $moduleFolder -Recurse
+    Copy-Item -LiteralPath (Join-Path $repositoryRoot $folder) -Destination $moduleFolder -Recurse
 }
 
 $staged = Test-ModuleManifest -Path (Join-Path $moduleFolder "$moduleName.psd1") -ErrorAction Stop

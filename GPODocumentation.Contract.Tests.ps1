@@ -137,6 +137,54 @@ Describe 'Static contract: calls to GroupPolicy and ActiveDirectory cmdlets' {
     }
 }
 
+Describe 'Publish script' {
+    BeforeAll {
+        $script:PublishScript = Join-Path $script:ModuleRoot 'tools\Publish-GPODocumentation.ps1'
+        $script:ManifestVersion = (Import-PowerShellDataFile -Path (Join-Path $script:ModuleRoot 'GPODocumentation.psd1')).ModuleVersion
+        # Pester can only mock commands that exist
+        foreach ($name in 'Find-Module', 'Publish-Module') {
+            if (-not (Get-Command $name -ErrorAction SilentlyContinue)) { Set-Item -Path "Function:\global:$name" -Value { } }
+        }
+    }
+
+    It 'never assigns a variable that has the name of one of its parameters (variable names are case-insensitive)' {
+        $tokens = $null; $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:PublishScript, [ref]$tokens, [ref]$errors)
+        $parameterNames = @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath.ToLowerInvariant() })
+        $assigned = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true) |
+                ForEach-Object { $_.Left } | Where-Object { $_ -is [System.Management.Automation.Language.VariableExpressionAst] } |
+                ForEach-Object { $_.VariablePath.UserPath.ToLowerInvariant() })
+        @($assigned | Where-Object { $_ -in $parameterNames }) | Should -BeNullOrEmpty
+    }
+
+    It 'stages the module and publishes it to the repository named by the parameter' {
+        Mock Find-Module { $null }
+        Mock Publish-Module { }
+        $env:GALLERY_API_KEY_TEST = 'secret'
+        try {
+            & $script:PublishScript -StagingPath (Join-Path $TestDrive 'stage') -Tag "v$script:ManifestVersion" -Publish -ApiKeyVariable GALLERY_API_KEY_TEST 6>$null
+        } finally {
+            Remove-Item Env:\GALLERY_API_KEY_TEST
+        }
+        Should -Invoke Publish-Module -Times 1 -Exactly -ParameterFilter { $Repository -eq 'PSGallery' -and $Path -like '*GPODocumentation' }
+        Test-Path (Join-Path $TestDrive 'stage\GPODocumentation\GPODocumentation.psd1') | Should -BeTrue
+        Test-Path (Join-Path $TestDrive 'stage\GPODocumentation\GPODocumentation.TestHelper.ps1') | Should -BeFalse
+    }
+
+    It 'skips a version that already exists and refuses a tag that does not match the manifest' {
+        Mock Find-Module { [pscustomobject]@{ Version = $script:ManifestVersion } }
+        Mock Publish-Module { }
+        $env:GALLERY_API_KEY_TEST = 'secret'
+        try {
+            & $script:PublishScript -StagingPath (Join-Path $TestDrive 'stage2') -Publish -ApiKeyVariable GALLERY_API_KEY_TEST 6>$null
+        } finally {
+            Remove-Item Env:\GALLERY_API_KEY_TEST
+        }
+        Should -Invoke Publish-Module -Times 0 -Exactly
+        { & $script:PublishScript -StagingPath (Join-Path $TestDrive 'stage3') -Tag 'v0.0.1' 6>$null } | Should -Throw '*does not match*'
+    }
+}
+
 Describe 'Module hygiene' {
     It 'exports exactly the functions listed in the manifest' {
         $manifest = Import-PowerShellDataFile -Path (Join-Path $script:ModuleRoot 'GPODocumentation.psd1')
