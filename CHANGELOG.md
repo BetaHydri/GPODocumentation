@@ -5,13 +5,15 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.13.0] - 2026-12-09
 
 ### Added
 
 - **Security benchmark.** `Invoke-GPOSecurityBenchmark` and `New-GPODocumentation -Benchmark` rate the hardening of domain controllers
   and member servers against the profiles `MS-Baseline`, `CIS-L1`, `CIS-L2` and `STIG` of a curated starter catalog
-  (`Benchmarks\WindowsServer.catalog.json`, about 120 checks) and/or a Microsoft security baseline imported from its GPO backups
+  (`Benchmarks\WindowsServer.catalog.json`, about 130 checks; the `CIS-L1` and `STIG` tags were cross-checked against the public CIS
+  Windows Server 2022 v5.1.1 L1 DC list and the DISA STIG V2R11, the `MS-Baseline` tags could not be verified publicly: use `-BaselinePath`
+  for an authoritative comparison) and/or a Microsoft security baseline imported from its GPO backups
   (`-BaselinePath`, expects exactly the baseline values). The effective policy decides: precedence, security filtering of the computer,
   disabled sections, optional WMI filters; account policies of a domain controller count only from the domain GPO. Statuses `Pass`, `Fail`,
   `NotConfigured`, `Accepted`; severity weighted score with grade, plus a score of only the configured checks. Documented, justified
