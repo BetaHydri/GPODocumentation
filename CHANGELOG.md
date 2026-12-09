@@ -5,6 +5,24 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.0] - 2026-12-10
+
+### Added
+
+- **`New-GPODocumentation -Forest`** documents every domain of the forest of the target domain (root, child and tree domains), one after the other,
+  with the same parameters, one folder per domain. Without `-Forest` nothing changes: only the domain of the local computer (or `-Domain`) is
+  documented. A domain that fails does not stop the others; at the end the command throws and names the failed domains. The result objects of
+  all successful domains are emitted. See [docs/cross-forest.md](docs/cross-forest.md).
+- **BSI IT-Grundschutz view** for the security benchmark: the profile `BSI` (`Benchmarks\BSI.catalog.json`, 33 checks) maps GPO settings to
+  requirements of the building blocks SYS.1.2.3 Windows Server and APP.2.2 Active Directory Domain Services (requirement ids and levels checked
+  against the IT-Grundschutz-Kompendium). The report has a section "BSI IT-Grundschutz: Anforderungen" per system (status `Erfüllt`, `Technisch erfüllt`,
+  `Abweichung`, `Nicht konfiguriert`, `Manuell nachzuweisen`, level Basis/Standard/Erhöht) and the run writes `BenchmarkBsi.csv`. Requirements that a
+  GPO cannot show (process, concept, AD data) are listed as manual, never as failed. The new operator `MembersExclude` (`Forbidden`) is available in catalogs.
+- **Benchmark settings in the batch configuration**: `benchmark`, `evaluateWmiFilter`, `benchmarkProfile`, `benchmarkComputer`, `benchmarkTargetOu`,
+  `baselinePath`, `baselineName` and `deviationFile` in `defaults` or per target (`"benchmark": false` switches it off for a target; the paths are checked,
+  also by `-ValidateOnly`). The batch result has `BenchmarkPath`; `New-GPODocumentation` returns `BenchmarkPath` and `Benchmark` (scores).
+  See [docs/batch.md](docs/batch.md) and [docs/benchmark.md](docs/benchmark.md).
+
 ## [1.13.1] - 2026-12-09
 
 ### Changed

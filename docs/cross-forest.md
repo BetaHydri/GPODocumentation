@@ -19,6 +19,19 @@ domain with a privileged admin forest account that has rights in the customer fo
 | no `-Domain`, no `-Server` | the domain of **this computer** (the member server), never the domain of the logged-on account |
 | `-Domain customer.local` | that domain |
 | `-Server dc01.customer.local` only | the domain of that domain controller |
+| `-Forest` (plus one of the above for the start domain) | **every domain of the forest** of that domain: root, child and tree domains |
+
+**Whole forest (`-Forest`).** `New-GPODocumentation -Forest` reads the list of domains of the forest and documents them one after the
+other with the same parameters (`-Benchmark`, `-KeepRuns`, ...). Each domain gets its own folder `<OutputPath>\<domain>\<run>` with its own change log
+and metadata. Without `-Forest` the behavior is unchanged: only the domain of the computer (or `-Domain`) is documented. The account needs read access to
+the GPOs of every domain (an admin forest account with rights in the whole forest, or Enterprise Admins / a forest wide delegation); `-Server` only applies to the
+start domain, a domain controller is located for each other domain. A domain that fails does not stop the others: after all domains the command
+throws and lists the failed ones, the results of the successful domains are returned. The console ends with a table per domain. Trusts to other forests are
+not followed; document another forest with its own call or batch target.
+
+```powershell
+New-GPODocumentation -Forest -OutputPath D:\Docs -Credential (Get-Credential 'adm-jt@adminforest.local')
+```
 
 **Which account is used?**
 

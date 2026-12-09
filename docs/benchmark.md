@@ -39,6 +39,7 @@ only writes a warning; the documentation is never stopped.
 | `MS-Baseline` (default) | Settings that the Microsoft security baseline for Windows Server recommends (curated catalog) |
 | `CIS-L1`, `CIS-L2` | CIS Benchmark levels; Level 2 contains Level 1 |
 | `STIG` | DISA STIG values (stricter than CIS in some places, for example lockout after at most 3 attempts) |
+| `BSI` | BSI IT-Grundschutz: GPO checks for requirements of SYS.1.2.3 Windows Server and APP.2.2 Active Directory Domain Services, with a requirement view (see below) |
 | name of an imported baseline | `-BaselinePath`: **every** computer setting of the baseline GPO backups becomes a check that expects exactly the baseline value |
 
 The Microsoft baseline is the recommended reference because it is authoritative and per operating system: download the
@@ -97,6 +98,7 @@ Customers build their own hardening on a baseline and deviate on purpose. Docume
 | `BenchmarkResults.csv` | One row per system, profile and check |
 | `BenchmarkScores.csv` | One row per system, profile and category (and `(All)`) |
 | `BenchmarkRules.csv` | The checks that were evaluated (id, profile, operator, desired value, setting) |
+| `BenchmarkBsi.csv` | Only with profile `BSI`: one row per system and BSI requirement with status (see below) |
 
 The CSV files use a semicolon and UTF-8 with BOM, so Excel opens them directly. `BenchmarkResults.csv` is built for pivot tables:
 `Domain`, `Generated`, `Target`, `TargetType`, `Role`, `Profile`, `RuleId`, `Category`, `Title`, `Severity`, `Weight` (number),
@@ -106,6 +108,34 @@ count of `RuleId`; or rows = `Target`, columns = `Profile`, values = average of 
 use the decimal separator of the machine that wrote the file.
 
 In a documentation run the files are written into the run folder, `index.html` links the report and `Summary.json` has a `Benchmark` section.
+
+## BSI IT-Grundschutz view
+
+`-Profile BSI` (alone or together with other profiles) adds a requirement view. The building blocks **SYS.1.2.3 Windows Server** and
+**APP.2.2 Active Directory Domain Services** consist mostly of process and concept requirements (MUSS, SOLLTE) without setting values.
+The module therefore does not "check IT-Grundschutz": it lists every requirement of the two building blocks (id and level B basis, S standard, H increased
+protection, taken from the IT-Grundschutz-Kompendium) and rates the part that a Group Policy can show.
+
+| Status | Meaning |
+| --- | --- |
+| `Met` | Requirement with fully checkable content (for example telemetry level 0): all checks met |
+| `TechnicallyMet` | All GPO checks of the requirement are met, the rest (concept, process, AD data) has to be shown otherwise |
+| `Deviation` | A check failed (justified deviations count as met) |
+| `NotConfigured` | A checked setting is not configured by a GPO |
+| `Manual` | Cannot be rated from GPOs (for example Server Core installation, trusts, Protected Users, backup, tier model); this is **not** a deviation |
+
+Examples of what is checked: telemetry level 0 and blocking of Microsoft accounts (SYS.1.2.3.A3, A1), Remote Desktop with NLA, encryption, credential
+protection, authorized groups and redirections (A6), PowerShell logging and execution policy (A7), the secure channel (APP.2.2.A8), LM/NTLMv1, SMB signing,
+SMBv1, anonymous access, LDAP signing and channel binding and Kerberos AES (A9), Guest account (A16), logon restrictions of Domain/Enterprise/Schema Admins on member
+servers (A17) and the right to add computers (A18). The report shows the table per system; `BenchmarkBsi.csv` has one row per system and requirement
+(`Requirement`, `Block`, `Level`, `Mode`, `Status`, `Checks`, `Pass`, `Fail`, `NotConfigured`, `Hint`). The requirement list is `Benchmarks\BSI.requirements.json`, the
+checks are `Benchmarks\BSI.catalog.json` (the `Reference` of a check is its requirement id).
+
+## Several domains and batch mode
+
+`New-GPODocumentation -Forest -Benchmark` rates every domain of the forest (the Domain Controllers OU of each domain unless you name targets).
+`Invoke-GPODocumentationBatch` passes the benchmark settings from the JSON file (`benchmark`, `benchmarkProfile`, `benchmarkComputer`, `benchmarkTargetOu`, `baselinePath`,
+`baselineName`, `deviationFile`, `evaluateWmiFilter`), see [Batch operation](batch.md).
 
 ## Own catalogs
 
@@ -129,7 +159,7 @@ In a documentation run the files are written into the run folder, `index.html` l
 `Match.Type`: `Registry` (`Key`, `ValueName`, optional `Hive`), `Account` (`Name`, for example `MinimumPasswordLength`), `SysAccess`
 (`Name`), `Right` (`Name`, for example `SeDebugPrivilege`), `Audit` (`Guid` of the subcategory) or `Service` (`Name`).
 `Operator`: `Equals`, `NotEquals`, `AtLeast` (`AllowZero`), `AtMost` (`NotZero`), `Between` (`Min`, `Max`), `OneOf` (`Values`), `NotEmpty`,
-`Empty`, `Contains` (`Values`), `MembersEmpty`, `MembersOnly` (`Allowed`), `MembersInclude` (`Required`), `MembersExact` (`Allowed`) and
+`Empty`, `Contains` (`Values`), `MembersEmpty`, `MembersOnly` (`Allowed`), `MembersInclude` (`Required`), `MembersExclude` (`Forbidden`), `MembersExact` (`Allowed`) and
 `AuditFlags` (`Success`, `Failure` or `SuccessAndFailure`). SID entries may start with `*` (`*-512` = Domain Admins of any domain).
 An error in a catalog names the rule.
 
@@ -139,6 +169,7 @@ An error in a catalog names the rule.
   tags were cross-checked against the public CIS Windows Server 2022 v5.1.1 L1 DC audit list and the DISA Windows Server 2022 STIG V2R11;
   the `MS-Baseline` tags could not be verified from a public source, so use `-BaselinePath` for an authoritative Microsoft comparison. Check the
   catalog against the benchmark version you need to answer to. IDs of CIS or STIG rules are deliberately not included.
-- BSI IT-Grundschutz (SYS.1.2.3, APP.2.2) is requirement based and has no setting values; a mapping view is planned, not part of this release.
+- The BSI checks are the module's own reading of what a requirement means as a Group Policy setting (the requirement ids and levels were checked against the
+  IT-Grundschutz-Kompendium). Most BSI requirements are process and concept requirements and stay manual (see below); the BSI view is an evidence list, not
+  an IT-Grundschutz check or certification.
 - Site links are not modeled. The result is a model from Active Directory, not a measurement of the client (see [Effective policy](effective-policy.md)).
-- Batch mode (`Invoke-GPODocumentationBatch`) does not pass the benchmark parameters yet.

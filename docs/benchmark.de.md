@@ -40,6 +40,7 @@ erscheint nur eine Warnung; die Dokumentation wird nie abgebrochen.
 | `MS-Baseline` (Standard) | Einstellungen, die die Microsoft Security Baseline für Windows Server empfiehlt (kuratierter Katalog) |
 | `CIS-L1`, `CIS-L2` | CIS-Benchmark-Stufen; Level 2 enthält Level 1 |
 | `STIG` | DISA-STIG-Werte (teils strenger als CIS, zum Beispiel Sperre nach höchstens 3 Versuchen) |
+| `BSI` | BSI IT-Grundschutz: GPO-Prüfungen zu Anforderungen von SYS.1.2.3 Windows Server und APP.2.2 Active Directory Domain Services, mit Anforderungssicht (siehe unten) |
 | Name einer importierten Baseline | `-BaselinePath`: **jede** Computereinstellung der Baseline-GPO-Backups wird zu einer Prüfung, die genau den Wert der Baseline erwartet |
 
 Als Referenz empfiehlt sich die Microsoft-Baseline, weil sie maßgeblich und je Betriebssystem verfügbar ist: Baseline der eigenen
@@ -98,6 +99,7 @@ Kunden bauen ihre Härtung auf einer Baseline auf und weichen bewusst ab. Das wi
 | `BenchmarkResults.csv` | Eine Zeile je System, Profil und Prüfung |
 | `BenchmarkScores.csv` | Eine Zeile je System, Profil und Kategorie (und `(All)`) |
 | `BenchmarkRules.csv` | Die bewerteten Prüfungen (Id, Profil, Operator, Sollwert, Einstellung) |
+| `BenchmarkBsi.csv` | Nur mit Profil `BSI`: eine Zeile je System und BSI-Anforderung mit Status (siehe unten) |
 
 Die CSV-Dateien verwenden Semikolon und UTF-8 mit BOM, Excel öffnet sie direkt. `BenchmarkResults.csv` ist für Pivot-Tabellen gebaut:
 `Domain`, `Generated`, `Target`, `TargetType`, `Role`, `Profile`, `RuleId`, `Category`, `Title`, `Severity`, `Weight` (Zahl), `Status`,
@@ -107,6 +109,34 @@ Die CSV-Dateien verwenden Semikolon und UTF-8 mit BOM, Excel öffnet sie direkt.
 das Dezimaltrennzeichen des Rechners, der die Datei geschrieben hat.
 
 In einem Dokumentationslauf landen die Dateien im Lauf-Ordner, `index.html` verlinkt den Bericht und `Summary.json` hat einen Abschnitt `Benchmark`.
+
+## BSI-IT-Grundschutz-Sicht
+
+`-Profile BSI` (allein oder zusammen mit anderen Profilen) ergänzt eine Anforderungssicht. Die Bausteine **SYS.1.2.3 Windows Server** und
+**APP.2.2 Active Directory Domain Services** bestehen überwiegend aus Prozess- und Konzeptanforderungen (MUSS, SOLLTE) ohne Einstellungswerte.
+Das Modul „prüft“ deshalb nicht den IT-Grundschutz: Es listet jede Anforderung der beiden Bausteine (ID und Stufe B Basis, S Standard, H erhöht, aus dem
+IT-Grundschutz-Kompendium) und bewertet den Teil, den eine Gruppenrichtlinie zeigen kann.
+
+| Status | Bedeutung |
+| --- | --- |
+| `Met` | Anforderung mit vollständig prüfbarem Inhalt (zum Beispiel Telemetrie-Level 0): alle Prüfungen erfüllt |
+| `TechnicallyMet` | Alle GPO-Prüfungen der Anforderung sind erfüllt, der Rest (Konzept, Prozess, AD-Daten) ist anderweitig nachzuweisen |
+| `Deviation` | Eine Prüfung ist fehlgeschlagen (begründete Abweichungen zählen als erfüllt) |
+| `NotConfigured` | Eine geprüfte Einstellung wird von keiner GPO konfiguriert |
+| `Manual` | Aus GPOs nicht bewertbar (zum Beispiel Server-Core-Installation, Vertrauensstellungen, Protected Users, Datensicherung, Schichtenmodell); das ist **keine** Abweichung |
+
+Beispiele für geprüfte Inhalte: Telemetrie-Level 0 und Blockieren von Microsoft-Konten (SYS.1.2.3.A3, A1), Remote Desktop mit NLA, Verschlüsselung, Schutz der
+Anmeldeinformationen, Berechtigte und Umleitungen (A6), PowerShell-Protokollierung und Ausführungsrichtlinie (A7), der sichere Kanal (APP.2.2.A8), LM/NTLMv1,
+SMB-Signierung, SMBv1, anonyme Zugriffe, LDAP-Signierung und Channel Binding und Kerberos-AES (A9), Gast-Konto (A16), Anmelderestriktionen für Domain-, Enterprise-
+und Schema-Admins auf Mitgliedsservern (A17) und das Recht, Computer hinzuzufügen (A18). Der Bericht zeigt die Tabelle je System; `BenchmarkBsi.csv` hat eine Zeile je
+System und Anforderung (`Requirement`, `Block`, `Level`, `Mode`, `Status`, `Checks`, `Pass`, `Fail`, `NotConfigured`, `Hint`). Die Anforderungsliste ist
+`Benchmarks\BSI.requirements.json`, die Prüfungen sind `Benchmarks\BSI.catalog.json` (die `Reference` einer Prüfung ist ihre Anforderungs-ID).
+
+## Mehrere Domänen und Batch-Betrieb
+
+`New-GPODocumentation -Forest -Benchmark` bewertet jede Domäne des Forests (die Domain-Controller-OU jeder Domäne, solange keine Ziele benannt sind).
+`Invoke-GPODocumentationBatch` reicht die Benchmark-Einstellungen aus der JSON-Datei durch (`benchmark`, `benchmarkProfile`, `benchmarkComputer`, `benchmarkTargetOu`,
+`baselinePath`, `baselineName`, `deviationFile`, `evaluateWmiFilter`), siehe [Batch-Betrieb](batch.de.md).
 
 ## Eigene Kataloge
 
@@ -130,7 +160,7 @@ In einem Dokumentationslauf landen die Dateien im Lauf-Ordner, `index.html` verl
 `Match.Type`: `Registry` (`Key`, `ValueName`, optional `Hive`), `Account` (`Name`, zum Beispiel `MinimumPasswordLength`), `SysAccess`
 (`Name`), `Right` (`Name`, zum Beispiel `SeDebugPrivilege`), `Audit` (`Guid` der Unterkategorie) oder `Service` (`Name`).
 `Operator`: `Equals`, `NotEquals`, `AtLeast` (`AllowZero`), `AtMost` (`NotZero`), `Between` (`Min`, `Max`), `OneOf` (`Values`), `NotEmpty`,
-`Empty`, `Contains` (`Values`), `MembersEmpty`, `MembersOnly` (`Allowed`), `MembersInclude` (`Required`), `MembersExact` (`Allowed`) und
+`Empty`, `Contains` (`Values`), `MembersEmpty`, `MembersOnly` (`Allowed`), `MembersInclude` (`Required`), `MembersExclude` (`Forbidden`), `MembersExact` (`Allowed`) und
 `AuditFlags` (`Success`, `Failure` oder `SuccessAndFailure`). SID-Einträge dürfen mit `*` beginnen (`*-512` = Domain Admins jeder Domäne).
 Ein Fehler in einem Katalog nennt die Regel.
 
@@ -141,8 +171,8 @@ Ein Fehler in einem Katalog nennt die Regel.
   abgeglichen; die `MS-Baseline`-Tags ließen sich aus öffentlichen Quellen nicht prüfen, für einen maßgeblichen Microsoft-Vergleich also
   `-BaselinePath` verwenden. Den Katalog bitte gegen die Version des Benchmarks prüfen, gegenüber der Sie nachweisen müssen. IDs von CIS- oder
   STIG-Regeln sind bewusst nicht enthalten.
-- BSI IT-Grundschutz (SYS.1.2.3, APP.2.2) ist anforderungsbasiert und kennt keine Einstellungswerte; eine Zuordnungssicht ist geplant,
-  aber nicht Teil dieser Version.
+- Die BSI-Prüfungen sind die eigene Lesart des Moduls, was eine Anforderung als Gruppenrichtlinien-Einstellung bedeutet (Anforderungs-IDs und Stufen wurden
+  am IT-Grundschutz-Kompendium geprüft). Die meisten BSI-Anforderungen sind Prozess- und Konzeptanforderungen und bleiben manuell (siehe unten); die BSI-Sicht ist
+  eine Nachweisliste, keine IT-Grundschutz-Prüfung und keine Zertifizierung.
 - Site-Links werden nicht modelliert. Das Ergebnis ist ein Modell aus dem Active Directory und keine Messung des Clients (siehe
   [Wirksame Richtlinie](effective-policy.de.md)).
-- Der Batch-Betrieb (`Invoke-GPODocumentationBatch`) reicht die Benchmark-Parameter noch nicht weiter.

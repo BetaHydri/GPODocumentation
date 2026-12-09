@@ -5555,10 +5555,13 @@ function Read-GPOBatchConfig {
     $switchKey = [ordered]@{
         skipBackup = 'SkipBackup'; skipSites = 'SkipSites'; skipSysvolScan = 'SkipSysvolScan'; skipRegistryPol = 'SkipRegistryPol'
         skipHtmlReports = 'SkipHtmlReports'; skipChangeOrigin = 'SkipChangeOrigin'; resolveChangedBy = 'ResolveChangedBy'
-        requireComment = 'RequireComment'
+        requireComment = 'RequireComment'; benchmark = 'Benchmark'; evaluateWmiFilter = 'EvaluateWmiFilter'
     }
     $numberKey = [ordered]@{ staleAfterDays = 'StaleAfterDays'; keepRuns = 'KeepRuns'; throttleLimit = 'ThrottleLimit' }
-    $runKey = @($switchKey.Keys) + @($numberKey.Keys) + 'failOnFinding'
+    # Security benchmark: lists of names and single texts (paths with %ENV% are expanded); they need "benchmark": true.
+    $listKey = [ordered]@{ benchmarkProfile = 'BenchmarkProfile'; benchmarkComputer = 'BenchmarkComputer'; benchmarkTargetOu = 'BenchmarkTargetOu' }
+    $textKey = [ordered]@{ baselinePath = 'BaselinePath'; baselineName = 'BaselineName'; deviationFile = 'DeviationFile' }
+    $runKey = @($switchKey.Keys) + @($numberKey.Keys) + @($listKey.Keys) + @($textKey.Keys) + 'failOnFinding'
     $notificationKey = 'enabled', 'format', 'uri', 'credential', 'headers', 'options', 'notifyOn', 'criticalFinding', 'repeat', 'maxItem', 'onFailure'
     $formats = @((Get-Command Send-GPODocumentationNotification).Parameters['Format'].Attributes | Where-Object { $_ -is [System.Management.Automation.ValidateSetAttribute] } | ForEach-Object { $_.ValidValues })
     $notifyValues = @((Get-Command Send-GPODocumentationNotification).Parameters['NotifyOn'].Attributes | Where-Object { $_ -is [System.Management.Automation.ValidateSetAttribute] } | ForEach-Object { $_.ValidValues })
@@ -5590,6 +5593,16 @@ function Read-GPOBatchConfig {
             foreach ($code in @($table['failOnFinding'])) {
                 if ($findingCodes -notcontains $code) { throw "Config: unknown finding code '$code' in failOnFinding of $where. Allowed: $($findingCodes -join ', ')." }
             }
+        }
+        foreach ($key in $listKey.Keys) {
+            if (-not $table.Contains($key)) { continue }
+            $items = @($table[$key])
+            if ($items.Count -eq 0 -or @($items | Where-Object { $_ -isnot [string] -or [string]::IsNullOrWhiteSpace($_) }).Count -gt 0) {
+                throw "Config: '$key' in $where must be a non-empty list of texts."
+            }
+        }
+        foreach ($key in $textKey.Keys) {
+            if ($table.Contains($key) -and ($table[$key] -isnot [string] -or [string]::IsNullOrWhiteSpace($table[$key]))) { throw "Config: '$key' in $where must be a non-empty text." }
         }
     }
     $checkReference = {
@@ -5663,6 +5676,20 @@ function Read-GPOBatchConfig {
         $parameters = @{}
         foreach ($key in $switchKey.Keys) { if ($run.Contains($key) -and $run[$key]) { $parameters[$switchKey[$key]] = $true } }
         foreach ($key in $numberKey.Keys) { if ($run.Contains($key)) { $parameters[$numberKey[$key]] = [int]$run[$key] } }
+        foreach ($key in $listKey.Keys) { if ($run.Contains($key)) { $parameters[$listKey[$key]] = @($run[$key] | ForEach-Object { [Environment]::ExpandEnvironmentVariables([string]$_) }) } }
+        foreach ($key in $textKey.Keys) { if ($run.Contains($key)) { $parameters[$textKey[$key]] = [Environment]::ExpandEnvironmentVariables([string]$run[$key]) } }
+        if (-not $parameters.ContainsKey('Benchmark')) {
+            if ($run.Contains('benchmark')) {
+                # "benchmark": false switches it off for this target, even when the defaults carry profile, baseline or deviation settings.
+                foreach ($dropped in 'BenchmarkProfile', 'BenchmarkComputer', 'BenchmarkTargetOu', 'BaselinePath', 'BaselineName', 'DeviationFile', 'EvaluateWmiFilter') { $parameters.Remove($dropped) }
+            } else {
+                $orphan = @(@($listKey.Keys) + @($textKey.Keys) + 'evaluateWmiFilter' | Where-Object { $run.Contains($_) })
+                if ($orphan.Count -gt 0) { throw "Config: target '$name' sets $($orphan -join ', ') but not 'benchmark': true." }
+            }
+        }
+        foreach ($key in 'BaselinePath', 'DeviationFile') {
+            if ($parameters.ContainsKey($key) -and -not (Test-Path -LiteralPath $parameters[$key])) { throw "Config: the path '$($parameters[$key])' of $key in target '$name' does not exist." }
+        }
 
         # A notification with its own 'format' or 'uri' replaces defaults.notification completely (credentials and options of
         # another system must not leak into it); otherwise single settings override the defaults. false switches it off.
@@ -5821,7 +5848,7 @@ function Invoke-GPODocumentationBatch {
         $label = if ($item.Domain) { $item.Domain } else { $item.Name }
         $outcome = [ordered]@{
             Name = $item.Name; Domain = $item.Domain; Status = 'Succeeded'; GpoCount = 0; ChangeCount = 0; FindingCount = 0
-            DurationSeconds = 0; RunPath = $null; Error = $null; NotificationSent = $null; NotificationReason = $null
+            DurationSeconds = 0; RunPath = $null; Error = $null; NotificationSent = $null; NotificationReason = $null; BenchmarkPath = $null
         }
         $result = $null
         try {
@@ -5837,6 +5864,7 @@ function Invoke-GPODocumentationBatch {
             $outcome.ChangeCount = @($result.Changes | Where-Object { $_.Type -ne 'Initial' }).Count
             $outcome.FindingCount = $result.FindingCount
             $outcome.RunPath = $result.RunPath
+            if ($result.PSObject.Properties['BenchmarkPath']) { $outcome.BenchmarkPath = $result.BenchmarkPath }
             $matching = @(@($result.Findings) | Where-Object { $_.Code -in $item.FailOnFinding })
             if ($matching.Count -gt 0) {
                 $outcome.Status = 'FindingsExceeded'
@@ -6246,6 +6274,13 @@ function New-GPODocumentation {
     .PARAMETER FailOnFinding
         Finding codes that make the command fail AFTER the documentation was written (terminating error, so
         "pwsh -File" returns a non-zero exit code). The result object is still emitted before the error.
+    .PARAMETER Forest
+        Document EVERY domain of the forest of the target domain (root domain and all child and tree domains), one after the other,
+        with the same parameters. Each domain gets its own folder <OutputPath>\<domain>\<timestamp>. Without -Forest only the one
+        domain is documented (the domain of the local computer or -Domain). The account (-Credential or the current account) must be
+        allowed to read the GPOs of every domain; -Server only applies to the start domain, a domain controller is located for each other
+        domain. A domain that fails (unreachable, no permission) does not stop the others; after all domains the command throws
+        and lists the failed ones.
     .PARAMETER Benchmark
         Also rate the hardening of the GPOs against security benchmarks: writes SecurityBenchmark.html (own layout with scores and grades)
         and the CSV files BenchmarkResults.csv, BenchmarkScores.csv and BenchmarkRules.csv (for Excel and pivot tables) into the run folder
@@ -6270,6 +6305,9 @@ function New-GPODocumentation {
     .EXAMPLE
         # Documentation plus security benchmark of the domain controllers and the server OU against the Microsoft baseline and CIS Level 1:
         New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Benchmark -BenchmarkProfile MS-Baseline, CIS-L1 -BenchmarkTargetOu 'OU=Domain Controllers,DC=corp,DC=local', 'OU=Server,DC=corp,DC=local'
+    .EXAMPLE
+        # Document the whole forest (root domain and all child domains), one folder per domain:
+        New-GPODocumentation -Forest -OutputPath D:\GPO-Dokumentation -Credential (Get-Credential 'adm-jt@corp.local')
     .EXAMPLE
         # On a member server of customer.local, logged on as admin from the admin forest:
         New-GPODocumentation -OutputPath D:\Docs -Credential (Get-Credential 'adm-jt@adminforest.local')
@@ -6310,6 +6348,8 @@ function New-GPODocumentation {
         [switch]$SkipChangeOrigin,
         [switch]$ResolveChangedBy,
 
+        [switch]$Forest,
+
         [switch]$Benchmark,
 
         [ValidateNotNullOrEmpty()]
@@ -6349,6 +6389,51 @@ function New-GPODocumentation {
     }
     if ($Benchmark -and $SkipRegistryPol) {
         Write-Warning 'With -SkipRegistryPol the registry based benchmark checks cannot be evaluated and are reported as not configured.'
+    }
+    if ($Forest) {
+        $forestParameter = @{}
+        foreach ($key in $PSBoundParameters.Keys) { if ($key -notin 'Forest', 'Domain', 'Server') { $forestParameter[$key] = $PSBoundParameters[$key] } }
+        $forestParameter.Quiet = [bool]$Quiet
+        foreach ($required in 'GroupPolicy', 'ActiveDirectory') {
+            if (-not (Get-Module -ListAvailable -Name $required)) {
+                throw "Module '$required' not found. Install the RSAT tools (Group Policy Management + AD PowerShell)."
+            }
+            Import-Module $required -ErrorAction Stop
+        }
+        $start = Resolve-GPOTarget -Domain $Domain -Server $Server -Credential $Credential
+        $forestDomain = @(Invoke-AsCredential -Credential $Credential -ArgumentList (, @{ Server = $start.Server }) -ScriptBlock {
+                param($p)
+                (Get-ADForest -Server $p.Server -ErrorAction Stop).Domains
+            } | ForEach-Object { [string]$_ } | Where-Object { $_ })
+        if ($forestDomain.Count -eq 0) { throw "The forest of '$($start.Domain)' reports no domains." }
+        if ($forestDomain -notcontains $start.Domain) { $forestDomain = @($start.Domain) + $forestDomain }
+        if (-not $Quiet) {
+            Write-ConsoleBox -Title ('GPODocumentation {0} - forest {1}, {2} domain(s)' -f $ExecutionContext.SessionState.Module.Version, $start.Forest, $forestDomain.Count) -Line @(
+                ('Domains: {0}' -f ($forestDomain -join ', ')), ('Start domain: {0} via {1}' -f $start.Domain, $start.Server))
+        }
+        $failed = [System.Collections.Generic.List[string]]::new()
+        $table = [System.Collections.Generic.List[object]]::new()
+        foreach ($forestEntry in $forestDomain) {
+            $call = @{} + $forestParameter
+            $call.Domain = $forestEntry
+            if ($Server -and $forestEntry -eq $start.Domain) { $call.Server = $Server }
+            $lastResult = $null
+            try {
+                # Streamed, so the result of a domain is still emitted when -FailOnFinding throws after the documentation was written.
+                New-GPODocumentation @call | ForEach-Object { if ($_.PSObject.Properties['RunPath']) { $lastResult = $_ }; $_ }
+                $table.Add(@($forestEntry, $lastResult.GpoCount, $lastResult.FindingCount, 'OK'))
+            } catch {
+                $failed.Add(('{0}: {1}' -f $forestEntry, $_.Exception.Message))
+                $table.Add(@($forestEntry, $(if ($lastResult) { $lastResult.GpoCount } else { '' }), $(if ($lastResult) { $lastResult.FindingCount } else { '' }), 'FAILED'))
+                Write-Warning ('Domain {0} failed: {1}' -f $forestEntry, $_.Exception.Message)
+            }
+        }
+        if (-not $Quiet) {
+            Write-ConsoleSection -Title 'Forest summary'
+            Write-ConsoleTable -Column 'Domain', 'GPOs', 'Findings', 'Status' -Row $table.ToArray() -RowColor @($table | ForEach-Object { if ($_[3] -eq 'OK') { 'Green' } else { 'Red' } })
+        }
+        if ($failed.Count -gt 0) { throw "Forest documentation finished, but $($failed.Count) of $($forestDomain.Count) domain(s) failed: $($failed -join ' | ')" }
+        return
     }
     if ($ResolveChangedBy -and $SkipChangeOrigin) {
         throw '-ResolveChangedBy needs the change origin (time and domain controller); do not combine it with -SkipChangeOrigin.'
@@ -6774,6 +6859,8 @@ function Invoke-GPODocumentationCore {
         Forest        = $Forest
         DomainController = $Server
         ConflictCount = $conflicts.Count
+        BenchmarkPath = $(if ($benchmarkRun) { $benchmarkRun.Files.Html } else { $null })
+        Benchmark     = @(if ($benchmarkRun) { $benchmarkRun.Assessment.Score | Where-Object { $_.Category -eq '(All)' } | Select-Object Target, Role, Profile, Checks, Pass, Fail, NotConfigured, Accepted, Score, ScoreConfigured, Grade })
         ChangeLogPath = $changeLogPath
         MetadataPath  = $metadataPath
         SnapshotPath  = $snapshotFile
@@ -6795,7 +6882,7 @@ function Invoke-GPODocumentationCore {
 # (deviation with a documented justification). A check of another server role is not evaluated at all.
 $script:BenchmarkWeight = @{ High = 3; Medium = 2; Low = 1 }
 $script:BenchmarkOperator = @('Equals', 'NotEquals', 'AtLeast', 'AtMost', 'Between', 'OneOf', 'NotEmpty', 'Empty', 'Contains',
-    'MembersEmpty', 'MembersOnly', 'MembersInclude', 'MembersExact', 'AuditFlags')
+    'MembersEmpty', 'MembersOnly', 'MembersInclude', 'MembersExclude', 'MembersExact', 'AuditFlags')
 $script:BenchmarkMatchType = @('Registry', 'Account', 'SysAccess', 'Right', 'Audit', 'Service')
 $script:BenchmarkRole = @('DomainController', 'MemberServer')
 $script:WellKnownSid = @{
@@ -7136,6 +7223,11 @@ function Test-GPOBenchmarkExpectation {
             }
             $expected = 'includes: {0}' -f (& $memberText $required)
         }
+        'MembersExclude' {
+            $forbidden = @($Expect.Forbidden)
+            $pass = [bool](@($members | Where-Object { Test-GPOSidMatch -Sid $_ -Pattern $forbidden }).Count -eq 0)
+            $expected = 'none of: {0}' -f (& $memberText $forbidden)
+        }
         'MembersExact' {
             $pass = [bool](@($members | Where-Object { -not (Test-GPOSidMatch -Sid $_ -Pattern @($Expect.Allowed)) }).Count -eq 0)
             foreach ($entry in @($Expect.Allowed)) {
@@ -7212,6 +7304,7 @@ function ConvertTo-GPOBenchmarkExpectation {
         Values = @(Get-GPOBenchmarkJsonValue $Expect 'Values' @()); Min = (Get-GPOBenchmarkJsonValue $Expect 'Min'); Max = (Get-GPOBenchmarkJsonValue $Expect 'Max')
         AllowZero = [bool](Get-GPOBenchmarkJsonValue $Expect 'AllowZero' $false); NotZero = [bool](Get-GPOBenchmarkJsonValue $Expect 'NotZero' $false)
         Allowed = @(Get-GPOBenchmarkJsonValue $Expect 'Allowed' @()); Required = @(Get-GPOBenchmarkJsonValue $Expect 'Required' @())
+        Forbidden = @(Get-GPOBenchmarkJsonValue $Expect 'Forbidden' @())
         Reference = [string](Get-GPOBenchmarkJsonValue $Expect 'Reference' '')
     }
 }
@@ -7691,8 +7784,82 @@ function Invoke-GPOBenchmarkAssessment {
     [pscustomobject]@{
         Result = $result
         Score  = @(Get-GPOBenchmarkScore -Result $result)
+        Bsi    = @(if ('BSI' -in $Profile) { Get-GPOBsiStatus -Result $result -Requirement @(Get-GPOBsiRequirement) -Target @($targets | ForEach-Object { $_.Target }) })
         Target = @($targets | ForEach-Object { $_.Target })
         Policy = @($targets | ForEach-Object { $p = $_.Policy; foreach ($r in $p) { [pscustomobject]@{ Target = $_.Target.Name; Precedence = $r.Precedence; GpoName = $r.GpoName; State = $r.State; Reason = $r.Reason; LinkedAt = $r.LinkedAt } } })
+    }
+}
+
+function Get-GPOBsiRequirement {
+    <#
+    .SYNOPSIS
+        Reads the BSI IT-Grundschutz requirements of the module (SYS.1.2.3 Windows Server, APP.2.2 Active Directory Domain Services).
+    .DESCRIPTION
+        The requirement ids and levels (B basis, S standard, H increased protection) come from the IT-Grundschutz-Kompendium. Mode
+        Checked means the status follows from the GPO checks, Partial that the checks give evidence and the rest is manual, Manual
+        that a GPO cannot show it (process, concept, AD data).
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param()
+
+    $file = Join-Path $script:BenchmarkFolder 'BSI.requirements.json'
+    if (-not (Test-Path -LiteralPath $file)) { return }
+    $document = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($entry in @(Get-GPOBenchmarkJsonValue $document 'Requirements' @())) {
+        [pscustomobject]@{
+            Id = [string]$entry.Id; Block = [string]$entry.Block; Level = [string]$entry.Level; Mode = [string]$entry.Mode
+            Roles = @(Get-GPOBenchmarkJsonValue $entry 'Roles' $script:BenchmarkRole); Title = [string]$entry.Title; Hint = [string](Get-GPOBenchmarkJsonValue $entry 'Hint' '')
+        }
+    }
+}
+
+function Get-GPOBsiStatus {
+    <#
+    .SYNOPSIS
+        Rates the BSI requirements per target from the results of the profile BSI.
+    .DESCRIPTION
+        One row per target and requirement. Status: Met (Checked requirement, all checks met), TechnicallyMet (Partial requirement, all
+        checks met, the rest has to be shown otherwise), Deviation (a check failed), NotConfigured (no GPO sets a checked value)
+        and Manual (cannot be rated from GPOs). Requirements that are not tested for the role of a target are left out.
+    .PARAMETER Result
+        Rows of Invoke-GPOBenchmarkTarget.
+    .PARAMETER Requirement
+        Output of Get-GPOBsiRequirement.
+    .PARAMETER Target
+        Targets (Name, Kind, Role).
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Result,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Requirement,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Target
+    )
+
+    foreach ($entry in $Target) {
+        $rows = @($Result | Where-Object { $_.Target -eq $entry.Name -and $_.Profile -eq 'BSI' })
+        foreach ($requirement in $Requirement) {
+            if ($entry.Role -notin $requirement.Roles) { continue }
+            $own = @($rows | Where-Object { $_.Reference -eq $requirement.Id })
+            if ($own.Count -eq 0 -and $requirement.Mode -ne 'Manual') { continue }
+            $fail = @($own | Where-Object Status -eq 'Fail').Count
+            $notConfigured = @($own | Where-Object Status -eq 'NotConfigured').Count
+            $status = if ($own.Count -eq 0) { 'Manual' }
+            elseif ($fail -gt 0) { 'Deviation' }
+            elseif ($notConfigured -gt 0) { 'NotConfigured' }
+            elseif ($requirement.Mode -eq 'Partial') { 'TechnicallyMet' }
+            else { 'Met' }
+            [pscustomobject]@{
+                Target = $entry.Name; TargetType = $entry.Kind; Role = $entry.Role; Requirement = $requirement.Id; Block = $requirement.Block
+                Level = $requirement.Level; Title = $requirement.Title; Mode = $requirement.Mode; Status = $status; Checks = $own.Count
+                Pass = @($own | Where-Object { $_.Status -in 'Pass', 'Accepted' }).Count; Fail = $fail; NotConfigured = $notConfigured; Hint = $requirement.Hint
+            }
+        }
     }
 }
 
@@ -7729,6 +7896,8 @@ tr:hover td{background:#f8fafc}
 .matrix td.cell.gC{color:#1f2933}
 .st{display:inline-block;padding:1px 9px;border-radius:10px;font-size:12px;font-weight:600;white-space:nowrap}
 .st-Pass{background:#e3f4e4;color:#1b5e20}.st-Fail{background:#fde7e9;color:#b71c1c}.st-NotConfigured{background:#eceff3;color:#44505c}.st-Accepted{background:#e3eefb;color:#0d47a1}
+.st-Met{background:#e3f4e4;color:#1b5e20}.st-TechnicallyMet{background:#eaf5d9;color:#33691e}.st-Deviation{background:#fde7e9;color:#b71c1c}.st-Manual{background:#fff4d6;color:#7a5200}
+.lvl{display:inline-block;min-width:1.6em;text-align:center;border-radius:4px;padding:0 6px;font-size:12px;font-weight:700;background:#eef2f7}
 .sev-High{color:#c62828;font-weight:700}.sev-Medium{color:#b26a00;font-weight:600}.sev-Low{color:#697586}
 .catrow{display:grid;grid-template-columns:minmax(150px,260px) 1fr 120px;gap:12px;align-items:center;margin:5px 0;font-size:13.5px}
 details{background:#fff;border:1px solid var(--line);border-radius:8px;margin:10px 0;padding:4px 14px 10px}
@@ -7781,7 +7950,8 @@ function New-GPOBenchmarkPage {
         [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Result,
         [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Score,
         [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Target,
-        [Parameter(Mandatory)][hashtable]$Info
+        [Parameter(Mandatory)][hashtable]$Info,
+        [AllowEmptyCollection()][object[]]$Bsi = @()
     )
 
     $e = { param($t) ConvertTo-HtmlText $t }
@@ -7915,6 +8085,34 @@ function New-GPOBenchmarkPage {
     }
 
     [void]$sb.AppendLine('</div>')
+
+    # BSI IT-Grundschutz: the requirements behind the checks of the profile BSI
+    if ($Bsi.Count -gt 0) {
+        $bsiStatus = @{ Met = 'Erf&uuml;llt'; TechnicallyMet = 'Technisch erf&uuml;llt'; Deviation = 'Abweichung'; NotConfigured = 'Nicht konfiguriert'; Manual = 'Manuell nachzuweisen' }
+        $levelLabel = @{ B = 'Basis'; S = 'Standard'; H = 'Erh&ouml;ht' }
+        [void]$sb.AppendLine('<h2>BSI IT-Grundschutz: Anforderungen</h2>')
+        [void]$sb.AppendLine('<p class="muted small">Die Anforderungen der Bausteine SYS.1.2.3 Windows Server und APP.2.2 Active Directory Domain Services sind zum gro&szlig;en Teil konzept- und prozessbezogen. ' +
+            'Bewertet wird nur der Teil, den eine Gruppenrichtlinie zeigt. &bdquo;Technisch erf&uuml;llt&ldquo; hei&szlig;t: die gepr&uuml;ften GPO-Einstellungen stimmen, der Rest ist anderweitig nachzuweisen. ' +
+            '&bdquo;Manuell nachzuweisen&ldquo; ist keine Abweichung, sondern nicht aus GPOs bewertbar. Stufen: Basis = MUSS, Standard = SOLLTE, Erh&ouml;ht = bei erh&ouml;htem Schutzbedarf.</p>')
+        foreach ($t in $Target) {
+            $own = @($Bsi | Where-Object { $_.Target -eq $t.Name })
+            if ($own.Count -eq 0) { continue }
+            $rated = @($own | Where-Object { $_.Status -ne 'Manual' }).Count
+            $okCount = @($own | Where-Object { $_.Status -in 'Met', 'TechnicallyMet' }).Count
+            $bsiRows = [System.Collections.Generic.List[object]]::new()
+            foreach ($r in ($own | Sort-Object @{ Expression = { switch ($_.Level) { 'B' { 0 } 'S' { 1 } default { 2 } } } }, Requirement)) {
+                $bsiRows.Add(@(
+                        ('<b>' + (& $e $r.Requirement) + '</b><div class="small muted">' + (& $e $r.Title) + '</div>'),
+                        ('<span class="lvl">' + $r.Level + '</span> ' + $levelLabel[$r.Level]),
+                        ('<span class="st st-' + $r.Status + '">' + $bsiStatus[$r.Status] + '</span>'),
+                        $(if ($r.Checks -gt 0) { '{0} von {1}' -f $r.Pass, $r.Checks } else { '<span class="muted">-</span>' }),
+                        (& $e $r.Hint)
+                    ))
+            }
+            [void]$sb.AppendLine('<h3>' + (& $e $t.Name) + ' <span class="muted small">&ndash; ' + $rated + ' von ' + $own.Count + ' Anforderungen aus GPOs bewertbar, ' + $okCount + ' davon technisch erf&uuml;llt</span></h3>')
+            [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Anforderung', 'Stufe', 'Status', 'Pr&uuml;fungen erf&uuml;llt', 'Hinweis' -Row $bsiRows.ToArray()))
+        }
+    }
     [void]$sb.AppendLine('<h2>Methodik und Grenzen</h2><ul class="small">' +
         '<li><b>Grundlage:</b> ' + (& $e $Info.Origin) + '</li>' +
         '<li><b>Wirksame Richtlinie:</b> Je System werden die GPOs nach Rangfolge ausgewertet; die erste GPO, die eine Einstellung setzt, gewinnt. Bei Computern flie&szlig;en Sicherheitsfilterung, deaktivierte Computerkonfiguration und (optional) WMI-Filter ein, bei OUs gelten gefilterte GPOs als bedingt. Site-Links werden nicht ber&uuml;cksichtigt.</li>' +
@@ -7968,7 +8166,15 @@ function Write-GPOBenchmarkFile {
     $resultPath = Join-Path $Path 'BenchmarkResults.csv'
     $scorePath = Join-Path $Path 'BenchmarkScores.csv'
     $rulePath = Join-Path $Path 'BenchmarkRules.csv'
-    Write-Utf8File -Path $htmlPath -Content (New-GPOBenchmarkPage -Result $Assessment.Result -Score $Assessment.Score -Target $Assessment.Target -Info $Info)
+    $bsi = @(if ($Assessment.PSObject.Properties['Bsi']) { $Assessment.Bsi })
+    Write-Utf8File -Path $htmlPath -Content (New-GPOBenchmarkPage -Result $Assessment.Result -Score $Assessment.Score -Target $Assessment.Target -Info $Info -Bsi $bsi)
+    $bsiPath = $null
+    if ($bsi.Count -gt 0) {
+        $bsiPath = Join-Path $Path 'BenchmarkBsi.csv'
+        Write-CsvFile -Path $bsiPath -InputObject @(
+            $bsi | Select-Object @{ n = 'Domain'; e = { [string]$Info.Domain } }, @{ n = 'Generated'; e = { [string]$Info.Generated } }, Target, TargetType, Role, Requirement, Block, Level, Title, Mode, Status, Checks, Pass, Fail, NotConfigured, Hint
+        )
+    }
 
     $domain = [string]$Info.Domain
     $generated = [string]$Info.Generated
@@ -7992,7 +8198,7 @@ function Write-GPOBenchmarkFile {
                 }
             }
         })
-    [pscustomobject]@{ Html = $htmlPath; Results = $resultPath; Scores = $scorePath; Rules = $rulePath }
+    [pscustomobject]@{ Html = $htmlPath; Results = $resultPath; Scores = $scorePath; Rules = $rulePath; Bsi = $bsiPath }
 }
 
 function Get-GPOBenchmarkRuleSet {
@@ -8186,7 +8392,7 @@ function Invoke-GPOSecurityBenchmark {
     $files = Write-GPOBenchmarkFile -Path $OutputPath -Assessment $assessment -Rule $set.Rule -Info $info
     if (-not $Quiet) { Show-GPOBenchmarkSummary -Assessment $assessment -Path $files.Html }
     [pscustomobject]@{
-        Domain = $info.Domain; Profile = $set.Profile; ReportPath = $files.Html; ResultsPath = $files.Results; ScoresPath = $files.Scores; RulesPath = $files.Rules
+        Domain = $info.Domain;         Profile = $set.Profile; ReportPath = $files.Html; ResultsPath = $files.Results; ScoresPath = $files.Scores; RulesPath = $files.Rules; BsiPath = $files.Bsi
         Score = @($assessment.Score | Where-Object { $_.Category -eq '(All)' } | Select-Object Target, Role, Profile, Checks, Pass, Fail, NotConfigured, Accepted, Score, ScoreConfigured, Grade)
         Result = $assessment.Result
     }

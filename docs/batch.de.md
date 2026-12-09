@@ -129,6 +129,9 @@ Ein vollständiges Beispiel steht in [Examples/batch-config.sample.json](../Exam
 | `customerName`, `enabled` | Ziel | Kundenname in den Berichten (Standard: `name`); `false` überspringt das Ziel, außer es wird mit `-Target` genannt |
 | `skipBackup`, `skipSites`, `skipSysvolScan`, `skipRegistryPol`, `skipHtmlReports`, `skipChangeOrigin`, `resolveChangedBy`, `requireComment` | defaults oder Ziel | true / false, gleiche Bedeutung wie die Parameter von `New-GPODocumentation` |
 | `staleAfterDays`, `keepRuns`, `throttleLimit` | defaults oder Ziel | Zahlen, gleiche Bedeutung wie die Parameter |
+| `benchmark`, `evaluateWmiFilter` | defaults oder Ziel | true / false: Härtung gegen Security-Benchmarks bewerten ([Security-Benchmark](benchmark.de.md)); `"benchmark": false` an einem Ziel schaltet es ab, auch wenn die defaults es einschalten |
+| `benchmarkProfile`, `benchmarkComputer`, `benchmarkTargetOu` | defaults oder Ziel | Listen von Texten (Profile, Computer, Distinguished Names von OUs); brauchen `"benchmark": true` |
+| `baselinePath`, `baselineName`, `deviationFile` | defaults oder Ziel | Texte (`%ENV%` wird aufgelöst): Ordner mit den GPO-Backups der Baseline, ihr Profilname, CSV mit begründeten Abweichungen; die Pfade müssen existieren (wird auch von `-ValidateOnly` geprüft) |
 | `failOnFinding` | defaults oder Ziel | Finding-Codes, die das Ziel für `-FailOnError` als fehlgeschlagen markieren (`FindingsExceeded`); die Dokumentation wird trotzdem geschrieben |
 | `notification` | defaults oder Ziel | `format`, `uri`, `credential`, `headers`, `options`, `notifyOn`, `criticalFinding`, `repeat`, `maxItem` wie bei `Send-GPODocumentationNotification`, dazu `onFailure` (Standard true) und `enabled`; `false` schaltet sie für ein Ziel ab |
 

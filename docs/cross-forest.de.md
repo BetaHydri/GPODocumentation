@@ -19,6 +19,20 @@ Kundendomäne mit einem privilegierten Admin-Forest-Konto an, das Rechte im Kund
 | kein `-Domain`, kein `-Server` | die Domäne **dieses Computers** (des Member Servers), nie die Domäne des angemeldeten Kontos |
 | `-Domain customer.local` | diese Domäne |
 | nur `-Server dc01.customer.local` | die Domäne dieses Domain Controllers |
+| `-Forest` (mit einem der obigen Aufrufe für die Startdomäne) | **jede Domäne des Forests** dieser Domäne: Root-, Child- und Tree-Domänen |
+
+**Ganzer Forest (`-Forest`).** `New-GPODocumentation -Forest` liest die Liste der Domänen des Forests und dokumentiert sie nacheinander mit denselben
+Parametern (`-Benchmark`, `-KeepRuns`, ...). Jede Domäne bekommt ihren eigenen Ordner `<OutputPath>\<Domäne>\<Lauf>` mit eigenem Änderungsprotokoll
+und eigenen Metadaten. Ohne `-Forest` bleibt das Verhalten unverändert: nur die Domäne des Computers (oder `-Domain`) wird dokumentiert. Das Konto braucht Leserechte
+auf die GPOs jeder Domäne (ein Admin-Forest-Konto mit Rechten im ganzen Forest, oder Enterprise Admins / eine forestweite Delegation); `-Server` gilt nur für
+die Startdomäne, für jede weitere Domäne wird ein Domain Controller gesucht. Eine Domäne, die fehlschlägt, stoppt die anderen nicht: nach allen Domänen
+bricht der Befehl mit einem Fehler ab, der die fehlgeschlagenen Domänen nennt, die Ergebnisse der erfolgreichen Domänen werden zurückgegeben. Die Konsole
+endet mit einer Tabelle je Domäne. Vertrauensstellungen zu anderen Forests werden nicht verfolgt; einen anderen Forest dokumentierst du mit einem eigenen Aufruf oder
+Batch-Ziel.
+
+```powershell
+New-GPODocumentation -Forest -OutputPath D:\Docs -Credential (Get-Credential 'adm-jt@adminforest.local')
+```
 
 **Welches Konto wird verwendet?**
 

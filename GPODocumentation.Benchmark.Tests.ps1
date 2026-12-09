@@ -11,8 +11,8 @@ BeforeAll {
         [pscustomobject]@{ Key = 'k'; Kind = $Kind; Value = $Value; Members = @($Members); MemberNames = @(); Display = ''; Overridden = [System.Collections.Generic.List[string]]::new() }
     }
     function New-TestExpect {
-        param($Operator, $Value = $null, $Values = @(), $Min = $null, $Max = $null, [bool]$AllowZero = $false, [bool]$NotZero = $false, $Allowed = @(), $Required = @())
-        [pscustomobject]@{ Profiles = @('P'); Operator = $Operator; Value = $Value; Values = @($Values); Min = $Min; Max = $Max; AllowZero = $AllowZero; NotZero = $NotZero; Allowed = @($Allowed); Required = @($Required); Reference = '' }
+        param($Operator, $Value = $null, $Values = @(), $Min = $null, $Max = $null, [bool]$AllowZero = $false, [bool]$NotZero = $false, $Allowed = @(), $Required = @(), $Forbidden = @())
+        [pscustomobject]@{ Profiles = @('P'); Operator = $Operator; Value = $Value; Values = @($Values); Min = $Min; Max = $Max; AllowZero = $AllowZero; NotZero = $NotZero; Allowed = @($Allowed); Required = @($Required); Forbidden = @($Forbidden); Reference = '' }
     }
     function New-TestRule {
         param($Id, $Key, $Expect, $Roles = @('DomainController', 'MemberServer'), $Severity = 'Medium', [bool]$DomainLevelOnly = $false, $Category = 'Cat', $MatchType = 'Registry')
@@ -101,6 +101,11 @@ Describe 'Test-GPOBenchmarkExpectation' {
         (Test-GPOBenchmarkExpectation -Expect (New-TestExpect MembersInclude -Required 'S-1-5-32-546') -Setting (New-TestEffective Right -Members $admins)).Pass | Should -BeFalse
         (Test-GPOBenchmarkExpectation -Expect (New-TestExpect MembersEmpty) -Setting (New-TestEffective Right)).Pass | Should -BeTrue
         (Test-GPOBenchmarkExpectation -Expect (New-TestExpect MembersEmpty) -Setting (New-TestEffective Right -Members $admins)).Pass | Should -BeFalse
+        $exclude = New-TestExpect MembersExclude -Forbidden 'S-1-1-0', 'S-1-5-11', '*-513'
+        (Test-GPOBenchmarkExpectation -Expect $exclude -Setting (New-TestEffective Right -Members $admins, 'S-1-5-32-555')).Pass | Should -BeTrue
+        $broad = Test-GPOBenchmarkExpectation -Expect $exclude -Setting (New-TestEffective Right -Members $admins, 'S-1-5-21-1-2-3-513')
+        $broad.Pass | Should -BeFalse
+        $broad.Expected | Should -Be 'none of: Everyone, Authenticated Users, Domain Users'
         (Test-GPOBenchmarkExpectation -Expect (New-TestExpect MembersExact -Allowed $admins, 'S-1-5-11') -Setting (New-TestEffective Right -Members $admins)).Pass | Should -BeFalse
         (Test-GPOBenchmarkExpectation -Expect (New-TestExpect MembersExact -Allowed $admins, 'S-1-5-11') -Setting (New-TestEffective Right -Members 'S-1-5-11', $admins)).Pass | Should -BeTrue
     }
@@ -442,5 +447,74 @@ Describe 'Invoke-GPOSecurityBenchmark with a documentation run (offline)' {
         { Invoke-GPOSecurityBenchmark -RunPath $partial -Quiet } | Should -Throw '*has no EffectivePolicy.csv*'
         { Invoke-GPOSecurityBenchmark -RunPath $script:Run -Computer SRV1 -Quiet } | Should -Throw '*offline*'
         { Invoke-GPOSecurityBenchmark -RunPath (Join-Path $TestDrive 'missing') -Quiet } | Should -Throw '*does not exist*'
+    }
+
+    It 'rates the BSI requirements of the profile BSI, writes BenchmarkBsi.csv and shows them in the report' {
+        $out = Join-Path $TestDrive 'out-bsi'
+        $result = Invoke-GPOSecurityBenchmark -RunPath $script:Run -Profile BSI -OutputPath $out -Quiet
+        Test-Path $result.BsiPath | Should -BeTrue
+        $bsi = @(Import-Csv -LiteralPath $result.BsiPath -Delimiter ';')
+        $a9 = $bsi | Where-Object Requirement -eq 'APP.2.2.A9'
+        $a9.Status | Should -Be 'NotConfigured' -Because 'only NoLMHash is set (and met), the other checks of A9 are not configured'
+        $a9.Pass | Should -Be '1'
+        ($bsi | Where-Object Requirement -eq 'APP.2.2.A15').Status | Should -Be 'Manual'
+        ($bsi | Where-Object Requirement -eq 'APP.2.2.A5').Status | Should -Be 'NotConfigured'
+        $bsi.Requirement | Should -Not -Contain 'APP.2.2.A17' -Because 'a domain controller target is not rated for the member server only requirement'
+        $html = Get-Content -LiteralPath $result.ReportPath -Raw
+        $html | Should -Match 'BSI IT-Grundschutz: Anforderungen'
+        $html | Should -Match 'APP\.2\.2\.A9'
+        $html | Should -Match 'class="st st-Manual"'
+    }
+}
+
+Describe 'BSI requirements and checks' {
+    BeforeAll {
+        $script:BsiRule = @(Get-GPOBenchmarkCatalog | Where-Object { @($_.Expect | ForEach-Object { $_.Profiles }) -contains 'BSI' })
+        $script:BsiRequirement = @(Get-GPOBsiRequirement)
+    }
+
+    It 'keeps checks and requirements consistent: every check names a known requirement, manual requirements have no check' {
+        $script:BsiRule.Count | Should -BeGreaterThan 25
+        $script:BsiRequirement.Count | Should -BeGreaterThan 20
+        $ids = @($script:BsiRequirement | ForEach-Object { $_.Id })
+        @($ids | Group-Object | Where-Object Count -gt 1).Count | Should -Be 0
+        foreach ($rule in $script:BsiRule) {
+            foreach ($expect in @($rule.Expect | Where-Object { $_.Profiles -contains 'BSI' })) { $expect.Reference | Should -BeIn $ids -Because $rule.Id }
+        }
+        $referenced = @($script:BsiRule | ForEach-Object { $_.Expect } | Where-Object { $_.Profiles -contains 'BSI' } | ForEach-Object { $_.Reference } | Select-Object -Unique)
+        foreach ($requirement in $script:BsiRequirement) {
+            if ($requirement.Mode -eq 'Manual') { $requirement.Id | Should -Not -BeIn $referenced }
+            else { $requirement.Id | Should -BeIn $referenced }
+            $requirement.Id | Should -Match '^(SYS\.1\.2\.3|APP\.2\.2)\.A\d+$'
+            $requirement.Level | Should -BeIn 'B', 'S', 'H'
+        }
+    }
+
+    It 'derives the status of a requirement from its checks' {
+        $result = @(
+            [pscustomobject]@{ Target = 'DC1'; Profile = 'BSI'; Reference = 'REQ.Met'; Status = 'Pass' }
+            [pscustomobject]@{ Target = 'DC1'; Profile = 'BSI'; Reference = 'REQ.Part'; Status = 'Accepted' }
+            [pscustomobject]@{ Target = 'DC1'; Profile = 'BSI'; Reference = 'REQ.Dev'; Status = 'Pass' }
+            [pscustomobject]@{ Target = 'DC1'; Profile = 'BSI'; Reference = 'REQ.Dev'; Status = 'Fail' }
+            [pscustomobject]@{ Target = 'DC1'; Profile = 'BSI'; Reference = 'REQ.None'; Status = 'NotConfigured' }
+        )
+        $requirement = @(
+            [pscustomobject]@{ Id = 'REQ.Met'; Block = 'b'; Level = 'B'; Mode = 'Checked'; Roles = @('DomainController', 'MemberServer'); Title = 't'; Hint = '' }
+            [pscustomobject]@{ Id = 'REQ.Part'; Block = 'b'; Level = 'S'; Mode = 'Partial'; Roles = @('DomainController', 'MemberServer'); Title = 't'; Hint = '' }
+            [pscustomobject]@{ Id = 'REQ.Dev'; Block = 'b'; Level = 'B'; Mode = 'Checked'; Roles = @('DomainController'); Title = 't'; Hint = '' }
+            [pscustomobject]@{ Id = 'REQ.None'; Block = 'b'; Level = 'B'; Mode = 'Checked'; Roles = @('DomainController'); Title = 't'; Hint = '' }
+            [pscustomobject]@{ Id = 'REQ.Manual'; Block = 'b'; Level = 'H'; Mode = 'Manual'; Roles = @('DomainController'); Title = 't'; Hint = '' }
+            [pscustomobject]@{ Id = 'REQ.MemberOnly'; Block = 'b'; Level = 'B'; Mode = 'Checked'; Roles = @('MemberServer'); Title = 't'; Hint = '' }
+            [pscustomobject]@{ Id = 'REQ.NoCheckForRole'; Block = 'b'; Level = 'B'; Mode = 'Partial'; Roles = @('DomainController'); Title = 't'; Hint = '' }
+        )
+        $status = @(Get-GPOBsiStatus -Result $result -Requirement $requirement -Target @([pscustomobject]@{ Name = 'DC1'; Kind = 'Computer'; Role = 'DomainController' }))
+        ($status | Where-Object Requirement -eq 'REQ.Met').Status | Should -Be 'Met'
+        ($status | Where-Object Requirement -eq 'REQ.Part').Status | Should -Be 'TechnicallyMet'
+        ($status | Where-Object Requirement -eq 'REQ.Dev').Status | Should -Be 'Deviation'
+        ($status | Where-Object Requirement -eq 'REQ.Dev').Pass | Should -Be 1
+        ($status | Where-Object Requirement -eq 'REQ.None').Status | Should -Be 'NotConfigured'
+        ($status | Where-Object Requirement -eq 'REQ.Manual').Status | Should -Be 'Manual'
+        $status.Requirement | Should -Not -Contain 'REQ.MemberOnly'
+        $status.Requirement | Should -Not -Contain 'REQ.NoCheckForRole'
     }
 }

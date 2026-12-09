@@ -1,0 +1,172 @@
+{
+    "Name": "BSI IT-Grundschutz (Windows Server, Active Directory)",
+    "Description": "Technical checks that give evidence for requirements of the IT-Grundschutz building blocks SYS.1.2.3 Windows Server and APP.2.2 Active Directory Domain Services. The requirement ids (Reference) were taken from the BSI IT-Grundschutz-Kompendium (it-grundschutzkompendium.de); the check wording and values are the module's own reading of what the requirement means as a Group Policy setting. The BSI requirements are process and concept oriented: only their GPO-visible part is rated, see BSI.requirements.json for which requirements stay manual.",
+    "Version": "1",
+    "Rules": [
+        {
+            "Id": "BSI-001", "Title": "Block Microsoft accounts (users cannot add or log on with Microsoft accounts)", "Category": "BSI SYS.1.2.3",
+            "Match": { "Type": "Registry", "Key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "ValueName": "NoConnectedUser" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 3, "Reference": "SYS.1.2.3.A1" } ]
+        },
+        {
+            "Id": "BSI-002", "Title": "Telemetry level 0 (Security)", "Category": "BSI SYS.1.2.3", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows\\DataCollection", "ValueName": "AllowTelemetry" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 0, "Reference": "SYS.1.2.3.A3" } ]
+        },
+        {
+            "Id": "BSI-003", "Title": "Remote Desktop: require Network Level Authentication", "Category": "BSI SYS.1.2.3", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows NT\\Terminal Services", "ValueName": "UserAuthentication" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 1, "Reference": "SYS.1.2.3.A6" } ]
+        },
+        {
+            "Id": "BSI-004", "Title": "Remote Desktop: client connection encryption level High", "Category": "BSI SYS.1.2.3",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows NT\\Terminal Services", "ValueName": "MinEncryptionLevel" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 3, "Reference": "SYS.1.2.3.A6" } ]
+        },
+        {
+            "Id": "BSI-005", "Title": "Remote host allows delegation of non-exportable credentials (Remote Credential Guard, RestrictedAdmin)", "Category": "BSI SYS.1.2.3",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows\\CredentialsDelegation", "ValueName": "AllowProtectedCreds" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 1, "Reference": "SYS.1.2.3.A6" } ]
+        },
+        {
+            "Id": "BSI-006", "Title": "Allow log on through Remote Desktop Services is not granted to broad groups", "Category": "BSI SYS.1.2.3",
+            "Match": { "Type": "Right", "Name": "SeRemoteInteractiveLogonRight" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "MembersExclude", "Forbidden": ["S-1-1-0", "S-1-5-11", "S-1-5-32-545", "*-513"], "Reference": "SYS.1.2.3.A6" } ]
+        },
+        {
+            "Id": "BSI-007", "Title": "Remote Desktop: do not allow drive redirection", "Category": "BSI SYS.1.2.3", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows NT\\Terminal Services", "ValueName": "fDisableCdm" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 1, "Reference": "SYS.1.2.3.A6" } ]
+        },
+        {
+            "Id": "BSI-008", "Title": "Remote Desktop: do not allow clipboard redirection", "Category": "BSI SYS.1.2.3", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows NT\\Terminal Services", "ValueName": "fDisableClip" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 1, "Reference": "SYS.1.2.3.A6" } ]
+        },
+        {
+            "Id": "BSI-009", "Title": "PowerShell script block logging enabled", "Category": "BSI SYS.1.2.3", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows\\PowerShell\\ScriptBlockLogging", "ValueName": "EnableScriptBlockLogging" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 1, "Reference": "SYS.1.2.3.A7" } ]
+        },
+        {
+            "Id": "BSI-010", "Title": "PowerShell module logging enabled", "Category": "BSI SYS.1.2.3", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows\\PowerShell\\ModuleLogging", "ValueName": "EnableModuleLogging" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 1, "Reference": "SYS.1.2.3.A7" } ]
+        },
+        {
+            "Id": "BSI-011", "Title": "PowerShell transcription enabled", "Category": "BSI SYS.1.2.3", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows\\PowerShell\\Transcription", "ValueName": "EnableTranscripting" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 1, "Reference": "SYS.1.2.3.A7" } ]
+        },
+        {
+            "Id": "BSI-012", "Title": "PowerShell execution policy AllSigned", "Category": "BSI SYS.1.2.3", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows\\PowerShell", "ValueName": "ExecutionPolicy" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": "AllSigned", "Reference": "SYS.1.2.3.A7" } ]
+        },
+        {
+            "Id": "BSI-013", "Title": "Security event log maximum size (KB) on domain controllers", "Category": "BSI APP.2.2", "Roles": ["DomainController"],
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows\\EventLog\\Security", "ValueName": "MaxSize" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "AtLeast", "Value": 196608, "Reference": "APP.2.2.A5" } ]
+        },
+        {
+            "Id": "BSI-014", "Title": "Secure channel: digitally encrypt or sign (always)", "Category": "BSI APP.2.2", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\Netlogon\\Parameters", "ValueName": "RequireSignOrSeal" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 1, "Reference": "APP.2.2.A8" } ]
+        },
+        {
+            "Id": "BSI-015", "Title": "Secure channel: digitally encrypt (when possible)", "Category": "BSI APP.2.2", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\Netlogon\\Parameters", "ValueName": "SealSecureChannel" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 1, "Reference": "APP.2.2.A8" } ]
+        },
+        {
+            "Id": "BSI-016", "Title": "Secure channel: digitally sign (when possible)", "Category": "BSI APP.2.2", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\Netlogon\\Parameters", "ValueName": "SignSecureChannel" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 1, "Reference": "APP.2.2.A8" } ]
+        },
+        {
+            "Id": "BSI-017", "Title": "LM and NTLMv1 disabled (LAN Manager authentication level 5)", "Category": "BSI APP.2.2", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Control\\Lsa", "ValueName": "LmCompatibilityLevel" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 5, "Reference": "APP.2.2.A9" } ]
+        },
+        {
+            "Id": "BSI-018", "Title": "Do not store LAN Manager hash values", "Category": "BSI APP.2.2",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Control\\Lsa", "ValueName": "NoLMHash" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 1, "Reference": "APP.2.2.A9" } ]
+        },
+        {
+            "Id": "BSI-019", "Title": "SMB server signing required", "Category": "BSI APP.2.2", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\LanmanServer\\Parameters", "ValueName": "RequireSecuritySignature" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 1, "Reference": "APP.2.2.A9" } ]
+        },
+        {
+            "Id": "BSI-020", "Title": "SMB client signing required", "Category": "BSI APP.2.2", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\LanmanWorkstation\\Parameters", "ValueName": "RequireSecuritySignature" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 1, "Reference": "APP.2.2.A9" } ]
+        },
+        {
+            "Id": "BSI-021", "Title": "SMB 1.0 server disabled", "Category": "BSI APP.2.2", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\LanmanServer\\Parameters", "ValueName": "SMB1" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 0, "Reference": "APP.2.2.A9" } ]
+        },
+        {
+            "Id": "BSI-022", "Title": "SMB 1.0 client driver disabled (mrxsmb10 start = 4)", "Category": "BSI APP.2.2", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\mrxsmb10", "ValueName": "Start" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 4, "Reference": "APP.2.2.A9" } ]
+        },
+        {
+            "Id": "BSI-023", "Title": "Do not allow anonymous enumeration of SAM accounts and shares", "Category": "BSI APP.2.2",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Control\\Lsa", "ValueName": "RestrictAnonymous" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 1, "Reference": "APP.2.2.A9" } ]
+        },
+        {
+            "Id": "BSI-024", "Title": "Do not allow anonymous enumeration of SAM accounts", "Category": "BSI APP.2.2",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Control\\Lsa", "ValueName": "RestrictAnonymousSAM" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 1, "Reference": "APP.2.2.A9" } ]
+        },
+        {
+            "Id": "BSI-025", "Title": "Restrict anonymous access to named pipes and shares", "Category": "BSI APP.2.2",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\LanmanServer\\Parameters", "ValueName": "RestrictNullSessAccess" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 1, "Reference": "APP.2.2.A9" } ]
+        },
+        {
+            "Id": "BSI-026", "Title": "LDAP server signing requirements = Require signing (domain controller)", "Category": "BSI APP.2.2", "Severity": "High", "Roles": ["DomainController"],
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\NTDS\\Parameters", "ValueName": "LDAPServerIntegrity" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 2, "Reference": "APP.2.2.A9" } ]
+        },
+        {
+            "Id": "BSI-027", "Title": "LDAP channel binding token requirements = Always (domain controller)", "Category": "BSI APP.2.2", "Severity": "High", "Roles": ["DomainController"],
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\NTDS\\Parameters", "ValueName": "LdapEnforceChannelBinding" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 2, "Reference": "APP.2.2.A9" } ]
+        },
+        {
+            "Id": "BSI-028", "Title": "Kerberos encryption types: AES128 and AES256 only (no DES, no RC4)", "Category": "BSI APP.2.2",
+            "Match": { "Type": "Registry", "Key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Kerberos\\Parameters", "ValueName": "SupportedEncryptionTypes" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "OneOf", "Values": [24, 2147483640], "Reference": "APP.2.2.A9" } ]
+        },
+        {
+            "Id": "BSI-029", "Title": "Built-in Guest account disabled", "Category": "BSI APP.2.2",
+            "Match": { "Type": "SysAccess", "Name": "EnableGuestAccount" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 0, "Reference": "APP.2.2.A16" } ]
+        },
+        {
+            "Id": "BSI-030", "Title": "Everyone permissions do not apply to anonymous users", "Category": "BSI APP.2.2",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Control\\Lsa", "ValueName": "EveryoneIncludesAnonymous" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "Equals", "Value": 0, "Reference": "APP.2.2.A16" } ]
+        },
+        {
+            "Id": "BSI-031", "Title": "Deny log on locally for Domain Admins, Enterprise Admins and Schema Admins (member servers)", "Category": "BSI APP.2.2", "Severity": "High", "Roles": ["MemberServer"],
+            "Match": { "Type": "Right", "Name": "SeDenyInteractiveLogonRight" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "MembersInclude", "Required": ["*-512", "*-519", "*-518"], "Reference": "APP.2.2.A17" } ]
+        },
+        {
+            "Id": "BSI-032", "Title": "Deny log on through Remote Desktop Services for Domain Admins, Enterprise Admins and Schema Admins (member servers)", "Category": "BSI APP.2.2", "Severity": "High", "Roles": ["MemberServer"],
+            "Match": { "Type": "Right", "Name": "SeDenyRemoteInteractiveLogonRight" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "MembersInclude", "Required": ["*-512", "*-519", "*-518"], "Reference": "APP.2.2.A17" } ]
+        },
+        {
+            "Id": "BSI-033", "Title": "Add workstations to domain: Administrators only (domain controller)", "Category": "BSI APP.2.2", "Severity": "High", "Roles": ["DomainController"],
+            "Match": { "Type": "Right", "Name": "SeMachineAccountPrivilege" },
+            "Expect": [ { "Profiles": ["BSI"], "Operator": "MembersOnly", "Allowed": ["S-1-5-32-544"], "Reference": "APP.2.2.A18" } ]
+        }
+    ]
+}

@@ -97,6 +97,50 @@ Describe 'Batch configuration' {
         $config.Targets[0].Notification.uri | Should -Be 'https://a.example.com/x'
     }
 
+    It 'reads the security benchmark settings, lets a target switch them off and expands environment variables' {
+        $baseline = Join-Path $TestDrive 'baseline'
+        $null = New-Item -ItemType Directory -Path $baseline -Force
+        $env:GPODOC_TEST_BASELINE = $baseline
+        try {
+            $path = & $script:WriteConfig @{
+                outputPath = 'X:\out'
+                defaults   = @{ benchmark = $true; benchmarkProfile = @('MS-Baseline', 'CIS-L1'); baselinePath = '%GPODOC_TEST_BASELINE%'; baselineName = 'MS-WS2022' }
+                targets    = @(
+                    @{ name = 'A'; benchmarkTargetOu = @('OU=Server,DC=a,DC=local'); evaluateWmiFilter = $true }
+                    @{ name = 'B'; benchmark = $false }
+                    @{ name = 'C'; benchmarkProfile = @('STIG') }
+                )
+            }
+            $config = Read-GPOBatchConfig -Path $path
+        } finally {
+            Remove-Item Env:\GPODOC_TEST_BASELINE
+        }
+        $a = $config.Targets | Where-Object Name -eq 'A'
+        $a.Parameters.Benchmark | Should -BeTrue
+        $a.Parameters.BenchmarkProfile | Should -Be @('MS-Baseline', 'CIS-L1')
+        $a.Parameters.BenchmarkTargetOu | Should -Be 'OU=Server,DC=a,DC=local'
+        $a.Parameters.BaselinePath | Should -Be $baseline
+        $a.Parameters.BaselineName | Should -Be 'MS-WS2022'
+        $a.Parameters.EvaluateWmiFilter | Should -BeTrue
+        $b = $config.Targets | Where-Object Name -eq 'B'
+        $b.Parameters.ContainsKey('Benchmark') | Should -BeFalse
+        $b.Parameters.ContainsKey('BenchmarkProfile') | Should -BeFalse
+        $b.Parameters.ContainsKey('BaselinePath') | Should -BeFalse
+        ($config.Targets | Where-Object Name -eq 'C').Parameters.BenchmarkProfile | Should -Be 'STIG'
+    }
+
+    It 'rejects <Name>' -ForEach @(
+        @{ Name = 'a profile that is not a list of texts'; Json = '{ "outputPath": "x", "targets": [ { "name": "A", "benchmark": true, "benchmarkProfile": [ 1 ] } ] }'; Match = "*'benchmarkProfile'*non-empty list of texts*" }
+        @{ Name = 'an empty baseline path'; Json = '{ "outputPath": "x", "targets": [ { "name": "A", "benchmark": true, "baselinePath": "" } ] }'; Match = "*'baselinePath'*non-empty text*" }
+        @{ Name = 'a baseline folder that does not exist'; Json = '{ "outputPath": "x", "targets": [ { "name": "A", "benchmark": true, "baselinePath": "Z:\\nope\\baseline" } ] }'; Match = "*does not exist*" }
+        @{ Name = 'benchmark settings without "benchmark": true'; Json = '{ "outputPath": "x", "targets": [ { "name": "A", "benchmarkProfile": [ "CIS-L1" ] } ] }'; Match = "*but not 'benchmark': true*" }
+        @{ Name = 'a text where true/false is expected for benchmark'; Json = '{ "outputPath": "x", "targets": [ { "name": "A", "benchmark": "yes" } ] }'; Match = "*'benchmark'*true or false*" }
+    ) {
+        $path = Join-Path $TestDrive ('bad-{0}.json' -f [guid]::NewGuid())
+        Set-Content -LiteralPath $path -Value $Json -Encoding UTF8
+        { Read-GPOBatchConfig -Path $path } | Should -Throw $Match
+    }
+
     It 'rejects <Name>' -ForEach @(
         @{ Name = 'a missing outputPath'; Json = '{ "targets": [ { "name": "A" } ] }'; Match = '*outputPath*' }
         @{ Name = 'an empty target list'; Json = '{ "outputPath": "x", "targets": [] }'; Match = '*non-empty list*' }

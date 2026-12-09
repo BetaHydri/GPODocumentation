@@ -27,6 +27,7 @@ BeforeAll {
         'Get-ADDomainController'       = @{ Params = 'Identity', 'DomainName', 'Service', 'SiteName', 'Server', 'Credential'; Switches = 'Discover', 'ForceDiscover', 'NextClosestSite' }
         'Get-ADOrganizationalUnit'     = @{ Params = 'Identity', 'Filter', 'LDAPFilter', 'SearchBase', 'SearchScope', 'Properties', 'Server', 'Credential'; Switches = @() }
         'Get-ADRootDSE'                = @{ Params = 'Server', 'Credential'; Switches = @() }
+        'Get-ADForest'                 = @{ Params = 'Identity', 'Server', 'Credential'; Switches = 'Current' }
         'Get-ADObject'                 = @{ Params = 'Identity', 'Filter', 'LDAPFilter', 'SearchBase', 'SearchScope', 'Properties', 'Server', 'Credential'; Switches = @() }
         'Get-ADComputer'               = @{ Params = 'Identity', 'Filter', 'LDAPFilter', 'SearchBase', 'SearchScope', 'Properties', 'Server', 'Credential'; Switches = @() }
         'Get-ADUser'                   = @{ Params = 'Identity', 'Filter', 'LDAPFilter', 'SearchBase', 'SearchScope', 'Properties', 'Server', 'Credential'; Switches = @() }
@@ -468,6 +469,21 @@ Describe 'End to end with contract-enforcing mocks' {
         Test-Path (Join-Path $broken.RunPath 'index.html') | Should -BeTrue
         Test-Path (Join-Path $broken.RunPath 'SecurityBenchmark.html') | Should -BeFalse
         { New-GPODocumentation -OutputPath $out -Domain 'f.local' -Quiet -BenchmarkProfile CIS-L1 } | Should -Throw '*need -Benchmark*'
+    }
+
+    It 'documents every domain of the forest with -Forest and reports a failing domain without stopping the others' {
+        Mock -ModuleName GPODocumentation Get-ADForest { [pscustomobject]@{ Domains = @('f.local', 'child.f.local', 'broken.f.local') } }
+        Mock -ModuleName GPODocumentation New-GPODocumentation {
+            if ($Domain -eq 'broken.f.local') { throw 'no access to the domain' }
+            [pscustomobject]@{ RunPath = "x\$Domain"; GpoCount = 3; FindingCount = 1; Domain = $Domain }
+        }
+        $thrown = $null
+        try { $null = New-GPODocumentation -Forest -Domain 'f.local' -OutputPath (Join-Path $TestDrive 'forest') -Quiet -WarningAction SilentlyContinue } catch { $thrown = $_.Exception.Message }
+        $thrown | Should -Match '1 of 3 domain\(s\) failed: broken\.f\.local: no access to the domain'
+        foreach ($name in 'f.local', 'child.f.local', 'broken.f.local') {
+            Should -Invoke -ModuleName GPODocumentation New-GPODocumentation -Times 1 -Exactly -ParameterFilter { $Domain -eq $name -and -not $Forest } -Because $name
+        }
+        Should -Invoke -ModuleName GPODocumentation New-GPODocumentation -Times 1 -Exactly -ParameterFilter { $Domain -eq 'f.local' }
     }
 
     It 'documents without any warning (warnings would hide failing cmdlet calls)' {

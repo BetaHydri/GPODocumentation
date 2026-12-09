@@ -22,7 +22,9 @@
       "server": "dc01.contoso.local",
       "credential": { "secret": "Contoso-GpoDoc" },
       "customerName": "Contoso AG",
-      "resolveChangedBy": true
+      "resolveChangedBy": true,
+      "benchmark": true,
+      "benchmarkProfile": [ "MS-Baseline", "BSI" ]
     },
     {
       "name": "Fabrikam",
