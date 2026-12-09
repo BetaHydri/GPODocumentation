@@ -1,0 +1,3 @@
+RuleId;Reason;Target;Profile;ApprovedBy;ExpiresOn
+UR-016;Print Operators dürfen Treiber laden: Druckserver-Betrieb, Risiko akzeptiert;Domain Controllers;*;IT-Sicherheit;2027-06-30
+NET-028;LLMNR bleibt aktiv, bis die Namensauflösung der Altanwendung abgelöst ist;*;CIS-L1;J. Mustermann;2027-03-31

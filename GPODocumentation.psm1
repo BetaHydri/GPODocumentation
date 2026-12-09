@@ -3254,6 +3254,7 @@ function New-GPOIndexPage {
         [object[]]$Finding = @(),
 
         [string]$BackupRelativePath,
+        [string]$BenchmarkSummary,
         [System.Collections.Specialized.OrderedDictionary]$RunInfo,
 
         [AllowEmptyCollection()]
@@ -3293,7 +3294,8 @@ function New-GPOIndexPage {
         '<a href="Settings.csv">Settings.csv</a> | <a href="Findings.csv">Findings.csv</a> | ' +
         '<a href="Conflicts.csv">Conflicts.csv</a> | <a href="Delegations.csv">Delegations.csv</a> | <a href="Summary.json">Summary.json</a> | ' +
         '<a href="EffectivePolicy.csv">EffectivePolicy.csv</a>' +
-        $(if ($BackupRelativePath) { " | Backup: $(& $e $BackupRelativePath)" } else { '' }) + '</p>')
+        $(if ($BackupRelativePath) { " | Backup: $(& $e $BackupRelativePath)" } else { '' }) +
+        $(if ($BenchmarkSummary) { ' | <a href="SecurityBenchmark.html"><b>Security Benchmark</b></a> (' + (& $e $BenchmarkSummary) + ')' } else { '' }) + '</p>')
     [void]$sb.AppendLine('<p>Filter: <input type="search" id="gpofilter" placeholder="GPO, Code, Text ..." oninput="gpoFilter(this.value)"></p>')
     [void]$sb.AppendLine('<script>function gpoFilter(q){q=q.toLowerCase();var rows=document.querySelectorAll("#inventory tr,#findings tr,#conflicts tr,#delegations tr");' +
         'for(var i=0;i<rows.length;i++){if(rows[i].querySelector("th")){continue;}' +
@@ -6216,10 +6218,30 @@ function New-GPODocumentation {
     .PARAMETER FailOnFinding
         Finding codes that make the command fail AFTER the documentation was written (terminating error, so
         "pwsh -File" returns a non-zero exit code). The result object is still emitted before the error.
+    .PARAMETER Benchmark
+        Also rate the hardening of the GPOs against security benchmarks: writes SecurityBenchmark.html (own layout with scores and grades)
+        and the CSV files BenchmarkResults.csv, BenchmarkScores.csv and BenchmarkRules.csv (for Excel and pivot tables) into the run folder
+        and links the report in index.html. Without -BenchmarkComputer and -BenchmarkTargetOu the Domain Controllers OU is evaluated.
+        A failing benchmark never stops the documentation. Details: Invoke-GPOSecurityBenchmark.
+    .PARAMETER BenchmarkProfile
+        Profiles to evaluate: MS-Baseline (default), CIS-L1, CIS-L2, STIG or the name of the imported baseline (-BaselinePath).
+    .PARAMETER BenchmarkComputer
+        Computers to evaluate one by one (security filtering of each computer is taken into account).
+    .PARAMETER BenchmarkTargetOu
+        Distinguished names of OUs (or the domain) to evaluate as a whole, for example the OU of the member servers.
+    .PARAMETER BaselinePath
+        Folder with the GPO backups of a security baseline (for example from the Microsoft Security Compliance Toolkit) to test against.
+    .PARAMETER BaselineName
+        Profile name of the imported baseline (default: name of the folder).
+    .PARAMETER DeviationFile
+        CSV with documented, justified deviations (RuleId, Reason, optional Target, Profile, ApprovedBy, ExpiresOn).
+    .PARAMETER EvaluateWmiFilter
+        Evaluate the WMI filters on the computers of -BenchmarkComputer (needs administrator rights on them).
     .EXAMPLE
         New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Verbose
     .EXAMPLE
-        New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Verbose
+        # Documentation plus security benchmark of the domain controllers and the server OU against the Microsoft baseline and CIS Level 1:
+        New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Benchmark -BenchmarkProfile MS-Baseline, CIS-L1 -BenchmarkTargetOu 'OU=Domain Controllers,DC=corp,DC=local', 'OU=Server,DC=corp,DC=local'
     .EXAMPLE
         # On a member server of customer.local, logged on as admin from the admin forest:
         New-GPODocumentation -OutputPath D:\Docs -Credential (Get-Credential 'adm-jt@adminforest.local')
@@ -6260,6 +6282,28 @@ function New-GPODocumentation {
         [switch]$SkipChangeOrigin,
         [switch]$ResolveChangedBy,
 
+        [switch]$Benchmark,
+
+        [ValidateNotNullOrEmpty()]
+        [string[]]$BenchmarkProfile,
+
+        [ValidateNotNullOrEmpty()]
+        [string[]]$BenchmarkComputer,
+
+        [ValidateNotNullOrEmpty()]
+        [string[]]$BenchmarkTargetOu,
+
+        [ValidateScript({ if (Test-Path -LiteralPath $_ -PathType Container) { $true } else { throw "The baseline folder '$_' does not exist." } })]
+        [string]$BaselinePath,
+
+        [ValidateNotNullOrEmpty()]
+        [string]$BaselineName,
+
+        [ValidateScript({ if (Test-Path -LiteralPath $_ -PathType Leaf) { $true } else { throw "The deviation file '$_' does not exist." } })]
+        [string]$DeviationFile,
+
+        [switch]$EvaluateWmiFilter,
+
         [ValidateRange(1, 64)]
         [int]$ThrottleLimit = 8,
 
@@ -6272,6 +6316,12 @@ function New-GPODocumentation {
     )
 
     Assert-ValidCredential -Credential $Credential
+    if (-not $Benchmark -and ($BenchmarkProfile -or $BenchmarkComputer -or $BenchmarkTargetOu -or $BaselinePath -or $BaselineName -or $DeviationFile -or $EvaluateWmiFilter)) {
+        throw 'The benchmark parameters (-BenchmarkProfile, -BenchmarkComputer, -BenchmarkTargetOu, -BaselinePath, -BaselineName, -DeviationFile, -EvaluateWmiFilter) need -Benchmark.'
+    }
+    if ($Benchmark -and $SkipRegistryPol) {
+        Write-Warning 'With -SkipRegistryPol the registry based benchmark checks cannot be evaluated and are reported as not configured.'
+    }
     if ($ResolveChangedBy -and $SkipChangeOrigin) {
         throw '-ResolveChangedBy needs the change origin (time and domain controller); do not combine it with -SkipChangeOrigin.'
     }
@@ -6324,6 +6374,14 @@ function New-GPODocumentation {
         SkipHtmlReports = $SkipHtmlReports
         SkipChangeOrigin = $SkipChangeOrigin
         ResolveChangedBy = $ResolveChangedBy
+        Benchmark = $Benchmark
+        BenchmarkProfile = $BenchmarkProfile
+        BenchmarkComputer = $BenchmarkComputer
+        BenchmarkTargetOu = $BenchmarkTargetOu
+        BaselinePath = $BaselinePath
+        BaselineName = $BaselineName
+        DeviationFile = $DeviationFile
+        EvaluateWmiFilter = $EvaluateWmiFilter
         KeepRuns       = $KeepRuns
         Forest         = $target.Forest
         NetBiosName    = $target.NetBiosName
@@ -6373,6 +6431,14 @@ function Invoke-GPODocumentationCore {
         [switch]$SkipHtmlReports,
         [switch]$SkipChangeOrigin,
         [switch]$ResolveChangedBy,
+        [switch]$Benchmark,
+        [string[]]$BenchmarkProfile,
+        [string[]]$BenchmarkComputer,
+        [string[]]$BenchmarkTargetOu,
+        [string]$BaselinePath,
+        [string]$BaselineName,
+        [string]$DeviationFile,
+        [switch]$EvaluateWmiFilter,
         [System.Collections.Specialized.OrderedDictionary]$RunInfo
     )
 
@@ -6537,13 +6603,27 @@ function Invoke-GPODocumentationCore {
         }
     }
 
+    $benchmarkSummary = ''
+    $benchmarkRun = $null
+    if ($Benchmark) {
+        Write-Verbose 'Rating the hardening against the benchmark profiles'
+        try {
+            $benchmarkRun = Invoke-GPOBenchmarkForRun -RunPath $runPath -Domain $Domain -Server $Server -CustomerName $CustomerName -Inventory $inventory -EffectiveOrder $effective `
+                -Container $containers -SettingsById $settingsById -WmiFilter $wmiFilters -Profile $BenchmarkProfile -Computer $BenchmarkComputer -TargetOu $BenchmarkTargetOu `
+                -BaselinePath $BaselinePath -BaselineName $BaselineName -DeviationFile $DeviationFile -EvaluateWmi:$EvaluateWmiFilter
+            $benchmarkSummary = $benchmarkRun.Summary
+        } catch {
+            Write-Warning "The security benchmark failed and was skipped: $($_.Exception.Message)"
+        }
+    }
+
     $indexPath = Join-Path $runPath 'index.html'
     $delegations = @(Get-GPODelegationRow -Inventory $inventory -DomainSid $DomainSid)
     $backupRelative = if ($backupById.Count) { 'Backup\' } else { $null }
     Write-Utf8File -Path $indexPath -Content (New-GPOIndexPage -DomainName $domainName -Inventory $inventory `
             -Container $containers -EffectiveOrder $effective -ChangeLog $changeLog -PageById $pageById `
             -FindingCountById $findingCountById -Finding $allFindings.ToArray() -BackupRelativePath $backupRelative -RunInfo $RunInfo `
-            -Conflict $conflicts -Delegation $delegations -CustomerName $CustomerName -NoNativeReport:$SkipHtmlReports)
+            -Conflict $conflicts -Delegation $delegations -CustomerName $CustomerName -NoNativeReport:$SkipHtmlReports -BenchmarkSummary $benchmarkSummary)
     Write-CsvFile -Path (Join-Path $runPath 'Delegations.csv') -InputObject $delegations
     Write-CsvFile -Path (Join-Path $runPath 'Findings.csv') -InputObject @(
         $allFindings | Select-Object GpoId, GpoName, Code,
@@ -6638,6 +6718,14 @@ function Invoke-GPODocumentationCore {
             })
     }
     foreach ($group in ($allFindings | Group-Object Code | Sort-Object Name)) { $summary.FindingsByCode[$group.Name] = $group.Count }
+    if ($benchmarkRun) {
+        $summary['Benchmark'] = @($benchmarkRun.Assessment.Score | Where-Object { $_.Category -eq '(All)' } | ForEach-Object {
+                [ordered]@{
+                    Target = $_.Target; Role = $_.Role; Profile = $_.Profile; Checks = $_.Checks; Pass = $_.Pass; Fail = $_.Fail
+                    NotConfigured = $_.NotConfigured; Accepted = $_.Accepted; Score = $_.Score; ScoreConfigured = $_.ScoreConfigured; Grade = $_.Grade
+                }
+            })
+    }
     Write-Utf8File -Path (Join-Path $runPath 'Summary.json') -Content ($summary | ConvertTo-Json -Depth 6)
     & $step 7 'Writing pages, CSV files, Summary.json and manifest' ('{0} GPO pages' -f $pageById.Count)
 
@@ -6673,6 +6761,1499 @@ function Invoke-GPODocumentationCore {
 
 #endregion
 
+#region Security benchmark
+
+# Statuses of a check: Pass, Fail (configured, but not as expected), NotConfigured (no applying GPO sets it) and Accepted
+# (deviation with a documented justification). A check of another server role is not evaluated at all.
+$script:BenchmarkWeight = @{ High = 3; Medium = 2; Low = 1 }
+$script:BenchmarkOperator = @('Equals', 'NotEquals', 'AtLeast', 'AtMost', 'Between', 'OneOf', 'NotEmpty', 'Empty', 'Contains',
+    'MembersEmpty', 'MembersOnly', 'MembersInclude', 'MembersExact', 'AuditFlags')
+$script:BenchmarkMatchType = @('Registry', 'Account', 'SysAccess', 'Right', 'Audit', 'Service')
+$script:BenchmarkRole = @('DomainController', 'MemberServer')
+$script:WellKnownSid = @{
+    'S-1-1-0' = 'Everyone'; 'S-1-5-11' = 'Authenticated Users'; 'S-1-5-9' = 'Enterprise Domain Controllers'; 'S-1-5-6' = 'SERVICE'
+    'S-1-5-19' = 'LOCAL SERVICE'; 'S-1-5-20' = 'NETWORK SERVICE'; 'S-1-5-18' = 'SYSTEM'; 'S-1-5-113' = 'Local account'
+    'S-1-5-114' = 'Local account and member of Administrators'; 'S-1-5-32-544' = 'Administrators'; 'S-1-5-32-545' = 'Users'
+    'S-1-5-32-546' = 'Guests'; 'S-1-5-32-549' = 'Server Operators'; 'S-1-5-32-550' = 'Print Operators'; 'S-1-5-32-551' = 'Backup Operators'
+}
+
+function ConvertFrom-GPOSettingValue {
+    # Splits the flat value of a setting row ("a=1; b=2") into Key/Value pairs; repeated keys stay in their order.
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param([AllowEmptyString()][AllowNull()][string]$Value)
+
+    if ([string]::IsNullOrEmpty($Value)) { return }
+    foreach ($part in ($Value -split '; ')) {
+        $index = $part.IndexOf('=')
+        if ($index -lt 1) { continue }
+        [pscustomobject]@{ Key = $part.Substring(0, $index); Value = $part.Substring($index + 1) }
+    }
+}
+
+function ConvertTo-GPOBenchmarkNumber {
+    # Numbers, booleans and numeric text become [int64] (true = 1); anything else is $null.
+    [CmdletBinding()]
+    param([AllowNull()]$Value)
+
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [bool]) { return [int64]$Value }
+    if ($Value -is [int] -or $Value -is [long] -or $Value -is [int64] -or $Value -is [double]) { return [int64]$Value }
+    $text = ([string]$Value).Trim()
+    if ($text -eq 'true') { return [int64]1 }
+    if ($text -eq 'false') { return [int64]0 }
+    $number = [int64]0
+    if ([int64]::TryParse($text, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$number)) { return $number }
+    $null
+}
+
+function Get-GPOSidDisplayName {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Sid)
+
+    if ($script:WellKnownSid.ContainsKey($Sid)) { return $script:WellKnownSid[$Sid] }
+    switch -Regex ($Sid) {
+        '^\*?-?(S-1-5-21-[\d-]+)?-512$' { return 'Domain Admins' }
+        '-518$' { return 'Schema Admins' }
+        '-519$' { return 'Enterprise Admins' }
+        '-513$' { return 'Domain Users' }
+        '-515$' { return 'Domain Computers' }
+        '-516$' { return 'Domain Controllers' }
+        '-521$' { return 'Read-only Domain Controllers' }
+    }
+    $Sid
+}
+
+function Test-GPOSidMatch {
+    # A pattern is an exact SID or "*-512" (any SID ending in -512, for example Domain Admins of any domain).
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory)][string]$Sid, [AllowEmptyCollection()][string[]]$Pattern = @())
+
+    foreach ($entry in $Pattern) {
+        if ($entry.StartsWith('*')) {
+            if ($Sid.EndsWith($entry.Substring(1), [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+        } elseif ($Sid -eq $entry) { return $true }
+    }
+    $false
+}
+
+function New-GPOBenchmarkSetting {
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$Key,
+        [Parameter(Mandatory)][string]$Kind,
+        [AllowNull()]$Value,
+        [string[]]$Member = @(),
+        [string[]]$MemberName = @(),
+        [string]$Display = ''
+    )
+
+    [pscustomobject]@{ Key = $Key; Kind = $Kind; Value = $Value; Members = @($Member); MemberNames = @($MemberName); Display = $Display }
+}
+
+function ConvertTo-GPOBenchmarkSetting {
+    <#
+    .SYNOPSIS
+        Turns a setting row of a GPO (Settings.csv or Get-GPOSettingRow) into a normalized, language independent setting.
+    .DESCRIPTION
+        Only settings that a benchmark can test are returned: registry values (registry.pol and security options with a
+        registry key), account and Kerberos policy, other system access settings, user rights (with the member SIDs),
+        advanced audit policy (by subcategory GUID) and system service start mode. The key identifies the setting
+        (for example reg:hklm\system\currentcontrolset\control\lsa\nolmhash), so the display language of the GPMC does not matter.
+    .PARAMETER Row
+        Setting row with Category, Setting and Value.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject with Key, Kind, Value, Members, MemberNames, Display
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param([Parameter(Mandatory, ValueFromPipeline)][object]$Row)
+
+    process {
+        $setting = [string]$Row.Setting
+        $text = [string]$Row.Value
+        $category = [string]$Row.Category
+
+        if ($category -eq 'Registry-Werte') {
+            $match = [regex]::Match($text, '^(REG_[A-Z_]+) = (.*)$', [System.Text.RegularExpressions.RegexOptions]::Singleline)
+            if (-not $match.Success -or -not $setting.StartsWith('HKLM\', [System.StringComparison]::OrdinalIgnoreCase)) { return }
+            $type = $match.Groups[1].Value
+            $value = $match.Groups[2].Value
+            if ($type -in 'REG_DWORD', 'REG_QWORD') {
+                $value = ConvertTo-GPOBenchmarkNumber $value
+                if ($null -eq $value) { return }
+            }
+            New-GPOBenchmarkSetting -Key ('reg:' + $setting.ToLowerInvariant()) -Kind 'Registry' -Value $value -Display $setting
+            return
+        }
+        if ($category -ne 'Sicherheitseinstellungen') { return }
+
+        $pair = @(ConvertFrom-GPOSettingValue -Value $text)
+        $first = {
+            param($name)
+            $hit = @($pair | Where-Object { $_.Key -eq $name })
+            if ($hit.Count -gt 0) { $hit[$hit.Count - 1].Value } else { $null }
+        }
+        $number = & $first 'SettingNumber'
+        $boolean = & $first 'SettingBoolean'
+        $string = & $first 'SettingString'
+        $typed = if ($null -ne $number) { ConvertTo-GPOBenchmarkNumber $number } elseif ($null -ne $boolean) { ConvertTo-GPOBenchmarkNumber $boolean } else { $string }
+
+        $keyName = & $first 'KeyName'
+        if (-not $keyName -and $setting -match '^MACHINE\\') { $keyName = $setting }
+        if ($keyName) {
+            $path = 'hklm\' + ($keyName -replace '^MACHINE\\', '')
+            New-GPOBenchmarkSetting -Key ('reg:' + $path.ToLowerInvariant()) -Kind 'Registry' -Value $typed -Display $path
+            return
+        }
+        $accessName = & $first 'SystemAccessPolicyName'
+        if ($accessName) {
+            New-GPOBenchmarkSetting -Key ('sys:' + $accessName.ToLowerInvariant()) -Kind 'SysAccess' -Value $typed -Display $accessName
+            return
+        }
+        if ((& $first 'Type') -in 'Password', 'Account Lockout', 'Kerberos' -and $null -ne $typed) {
+            New-GPOBenchmarkSetting -Key ('account:' + $setting.ToLowerInvariant()) -Kind 'Account' -Value $typed -Display $setting
+            return
+        }
+        if ($setting -match '^Se[A-Za-z]+(Privilege|Right)$') {
+            $sid = @($pair | Where-Object { $_.Key -eq 'Member/SID' } | ForEach-Object { $_.Value })
+            $name = @($pair | Where-Object { $_.Key -eq 'Member/Name' } | ForEach-Object { $_.Value })
+            New-GPOBenchmarkSetting -Key ('right:' + $setting.ToLowerInvariant()) -Kind 'Right' -Value ($sid -join ',') -Member $sid -MemberName $name -Display $setting
+            return
+        }
+        if ($setting -like 'AuditSetting:*') {
+            $guid = & $first 'SubcategoryGuid'
+            $audit = ConvertTo-GPOBenchmarkNumber (& $first 'SettingValue')
+            if ($guid -and $null -ne $audit) {
+                New-GPOBenchmarkSetting -Key ('audit:' + $guid.ToLowerInvariant()) -Kind 'Audit' -Value $audit -Display $setting
+            }
+            return
+        }
+        $startup = & $first 'StartupMode'
+        if ($startup) {
+            New-GPOBenchmarkSetting -Key ('service:' + $setting.ToLowerInvariant()) -Kind 'Service' -Value $startup -Display $setting
+        }
+    }
+}
+
+function Get-GPOBenchmarkEffectiveSetting {
+    <#
+    .SYNOPSIS
+        Computes the effective value of every testable setting for one target from the GPOs that apply to it.
+    .DESCRIPTION
+        The GPOs are processed in precedence order (1 first); the first GPO that defines a setting wins and the
+        others are listed as overridden. A GPO with the state Conditional (WMI filter or security filtering not
+        evaluated) marks the setting as Conditional. Only the computer configuration is used.
+    .PARAMETER Policy
+        Rows of Get-GPOAppliedPolicy (GpoId, GpoName, Precedence, State, LinkedAt).
+    .PARAMETER SettingsByGpoId
+        Hashtable: GPO id (lower case) to the setting rows of the GPO.
+    .PARAMETER OnlyLinkedAt
+        Only consider GPOs linked at this distinguished name (account policies of a domain controller count only from the domain).
+    .OUTPUTS
+        System.Collections.Hashtable (key to setting)
+    #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Policy,
+        [Parameter(Mandatory)][hashtable]$SettingsByGpoId,
+        [string]$OnlyLinkedAt
+    )
+
+    $map = @{}
+    foreach ($row in @($Policy | Where-Object { $_.State -ne 'NotApplied' } | Sort-Object { [int]$_.Precedence })) {
+        if ($OnlyLinkedAt -and [string]$row.LinkedAt -ne $OnlyLinkedAt) { continue }
+        $id = ([string]$row.GpoId).ToLowerInvariant()
+        if (-not $SettingsByGpoId.ContainsKey($id)) { continue }
+        foreach ($setting in @($SettingsByGpoId[$id] | Where-Object { $_.Scope -eq 'Computer' } | ConvertTo-GPOBenchmarkSetting)) {
+            if ($map.ContainsKey($setting.Key)) {
+                [void]$map[$setting.Key].Overridden.Add([string]$row.GpoName)
+                continue
+            }
+            $map[$setting.Key] = [pscustomobject]@{
+                Key = $setting.Key; Kind = $setting.Kind; Value = $setting.Value; Members = $setting.Members; MemberNames = $setting.MemberNames
+                Display = $setting.Display; GpoId = $id; GpoName = [string]$row.GpoName; Precedence = [int]$row.Precedence
+                Conditional = [bool]($row.State -eq 'Conditional'); Overridden = [System.Collections.Generic.List[string]]::new()
+            }
+        }
+    }
+    $map
+}
+
+function Test-GPOBenchmarkEqual {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([AllowNull()]$Actual, [AllowNull()]$Expected)
+
+    $a = ConvertTo-GPOBenchmarkNumber $Actual
+    $e = ConvertTo-GPOBenchmarkNumber $Expected
+    if ($null -ne $a -and $null -ne $e) { return [bool]($a -eq $e) }
+    [string]::Equals(([string]$Actual).Trim(), ([string]$Expected).Trim(), [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-GPOBenchmarkAuditText {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([AllowNull()]$Value)
+
+    switch (ConvertTo-GPOBenchmarkNumber $Value) {
+        0 { 'No auditing' }
+        1 { 'Success' }
+        2 { 'Failure' }
+        3 { 'Success and Failure' }
+        default { [string]$Value }
+    }
+}
+
+function Test-GPOBenchmarkExpectation {
+    <#
+    .SYNOPSIS
+        Compares the effective setting of a target with the expectation of a check.
+    .DESCRIPTION
+        Operators: Equals, NotEquals, AtLeast (AllowZero: 0 also passes), AtMost (NotZero: 0 fails), Between (Min, Max),
+        OneOf (Values), NotEmpty, Empty, Contains (all Values appear in the text), MembersEmpty ("No one"), MembersOnly
+        (every member matches Allowed), MembersInclude (every Required entry is a member), MembersExact (members and
+        Allowed are the same set) and AuditFlags (the audit setting includes Success, Failure or SuccessAndFailure).
+        SID patterns may start with * to match any SID with that ending (for example *-512 for Domain Admins).
+    .PARAMETER Expect
+        Expectation with Operator, Value, Values, Min, Max, AllowZero, NotZero, Allowed and Required.
+    .PARAMETER Setting
+        Effective setting (Get-GPOBenchmarkEffectiveSetting).
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject with Pass, Expected and Actual (text)
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][pscustomobject]$Expect,
+        [Parameter(Mandatory)][pscustomobject]$Setting
+    )
+
+    $operator = [string]$Expect.Operator
+    $actual = $Setting.Value
+    $number = ConvertTo-GPOBenchmarkNumber $actual
+    $members = @($Setting.Members)
+    $memberText = {
+        param($sidList)
+        if (@($sidList).Count -eq 0) { 'No one' } else { (@($sidList | ForEach-Object { Get-GPOSidDisplayName -Sid $_ }) -join ', ') }
+    }
+    $allowedText = if (@($Expect.Allowed).Count -gt 0) { & $memberText @($Expect.Allowed) } else { '' }
+
+    $actualText = switch ($Setting.Kind) {
+        'Right' { & $memberText $members }
+        'Audit' { Get-GPOBenchmarkAuditText -Value $actual }
+        default { [string]$actual }
+    }
+    if ($actualText.Length -gt 300) { $actualText = $actualText.Substring(0, 300) + '...' }
+
+    $pass = $false
+    $expected = ''
+    switch ($operator) {
+        'Equals' {
+            $pass = Test-GPOBenchmarkEqual -Actual $actual -Expected $Expect.Value
+            $expected = '= {0}' -f $(if ($Setting.Kind -eq 'Audit') { Get-GPOBenchmarkAuditText -Value $Expect.Value } else { [string]$Expect.Value })
+        }
+        'NotEquals' {
+            $pass = -not (Test-GPOBenchmarkEqual -Actual $actual -Expected $Expect.Value)
+            $expected = '<> {0}' -f [string]$Expect.Value
+        }
+        'AtLeast' {
+            $pass = [bool]($null -ne $number -and ($number -ge (ConvertTo-GPOBenchmarkNumber $Expect.Value) -or ($Expect.AllowZero -and $number -le 0)))
+            $expected = '>= {0}{1}' -f [string]$Expect.Value, $(if ($Expect.AllowZero) { ' (or 0 = no limit)' } else { '' })
+        }
+        'AtMost' {
+            $pass = [bool]($null -ne $number -and $number -le (ConvertTo-GPOBenchmarkNumber $Expect.Value) -and -not ($Expect.NotZero -and $number -eq 0))
+            $expected = '<= {0}{1}' -f [string]$Expect.Value, $(if ($Expect.NotZero) { ' (not 0)' } else { '' })
+        }
+        'Between' {
+            $pass = [bool]($null -ne $number -and $number -ge (ConvertTo-GPOBenchmarkNumber $Expect.Min) -and $number -le (ConvertTo-GPOBenchmarkNumber $Expect.Max))
+            $expected = '{0} to {1}' -f [string]$Expect.Min, [string]$Expect.Max
+        }
+        'OneOf' {
+            $pass = [bool](@($Expect.Values | Where-Object { Test-GPOBenchmarkEqual -Actual $actual -Expected $_ }).Count -gt 0)
+            $expected = 'one of: {0}' -f (@($Expect.Values) -join ', ')
+        }
+        'NotEmpty' {
+            $pass = -not [string]::IsNullOrWhiteSpace([string]$actual)
+            $expected = 'not empty'
+        }
+        'Empty' {
+            $pass = [string]::IsNullOrWhiteSpace([string]$actual)
+            $expected = 'empty'
+        }
+        'Contains' {
+            $text = [string]$actual
+            $pass = [bool](@($Expect.Values | Where-Object { $text.IndexOf([string]$_, [System.StringComparison]::OrdinalIgnoreCase) -lt 0 }).Count -eq 0)
+            $expected = 'contains: {0}' -f (@($Expect.Values) -join ', ')
+        }
+        'MembersEmpty' {
+            $pass = $members.Count -eq 0
+            $expected = 'No one'
+        }
+        'MembersOnly' {
+            $pass = [bool](@($members | Where-Object { -not (Test-GPOSidMatch -Sid $_ -Pattern @($Expect.Allowed)) }).Count -eq 0)
+            $expected = 'only: {0}' -f $allowedText
+        }
+        'MembersInclude' {
+            $required = @($Expect.Required)
+            $pass = $true
+            foreach ($entry in $required) {
+                $found = $false
+                foreach ($member in $members) { if (Test-GPOSidMatch -Sid $member -Pattern @($entry)) { $found = $true } }
+                if (-not $found) { $pass = $false }
+            }
+            $expected = 'includes: {0}' -f (& $memberText $required)
+        }
+        'MembersExact' {
+            $pass = [bool](@($members | Where-Object { -not (Test-GPOSidMatch -Sid $_ -Pattern @($Expect.Allowed)) }).Count -eq 0)
+            foreach ($entry in @($Expect.Allowed)) {
+                $found = $false
+                foreach ($member in $members) { if (Test-GPOSidMatch -Sid $member -Pattern @($entry)) { $found = $true } }
+                if (-not $found) { $pass = $false }
+            }
+            $expected = 'exactly: {0}' -f $allowedText
+        }
+        'AuditFlags' {
+            $need = switch ([string]$Expect.Value) { 'Success' { 1 } 'Failure' { 2 } default { 3 } }
+            $pass = [bool]($null -ne $number -and (($number -band $need) -eq $need))
+            $expected = 'at least {0}' -f (Get-GPOBenchmarkAuditText -Value $need)
+        }
+        default { throw "Unknown benchmark operator '$operator'." }
+    }
+    [pscustomobject]@{ Pass = [bool]$pass; Expected = $expected; Actual = $actualText }
+}
+
+$script:BenchmarkFolder = Join-Path $PSScriptRoot 'Benchmarks'
+# A profile can fall back to the checks of a lower profile when the rule has no entry of its own (CIS Level 2 includes Level 1).
+$script:BenchmarkProfileParent = @{ 'CIS-L2' = 'CIS-L1' }
+
+function Get-GPOBenchmarkJsonValue {
+    [CmdletBinding()]
+    param([AllowNull()]$Object, [Parameter(Mandatory)][string]$Name, $Default = $null)
+
+    if ($null -ne $Object -and $Object.PSObject.Properties[$Name]) { return $Object.$Name }
+    $Default
+}
+
+function Get-GPOBenchmarkMatchKey {
+    # Normalized key of a setting, identical to the keys produced by ConvertTo-GPOBenchmarkSetting.
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)]$Match, [Parameter(Mandatory)][string]$RuleId)
+
+    $type = [string](Get-GPOBenchmarkJsonValue $Match 'Type')
+    if ($type -notin $script:BenchmarkMatchType) { throw "Rule '$RuleId': unknown Match.Type '$type' (allowed: $($script:BenchmarkMatchType -join ', '))." }
+    $name = [string](Get-GPOBenchmarkJsonValue $Match 'Name')
+    switch ($type) {
+        'Registry' {
+            $hive = [string](Get-GPOBenchmarkJsonValue $Match 'Hive' 'HKLM')
+            $key = [string](Get-GPOBenchmarkJsonValue $Match 'Key')
+            $valueName = [string](Get-GPOBenchmarkJsonValue $Match 'ValueName')
+            if (-not $key) { throw "Rule '$RuleId': Match.Key is required for Registry." }
+            $path = if ($valueName) { '{0}\{1}\{2}' -f $hive, $key, $valueName } else { '{0}\{1}' -f $hive, $key }
+            return 'reg:' + $path.ToLowerInvariant()
+        }
+        'Audit' {
+            $guid = [string](Get-GPOBenchmarkJsonValue $Match 'Guid')
+            if (-not $guid) { throw "Rule '$RuleId': Match.Guid is required for Audit." }
+            return 'audit:' + ('{' + $guid.Trim('{', '}') + '}').ToLowerInvariant()
+        }
+        default {
+            if (-not $name) { throw "Rule '$RuleId': Match.Name is required for $type." }
+            $prefix = @{ Account = 'account'; SysAccess = 'sys'; Right = 'right'; Service = 'service' }[$type]
+            return '{0}:{1}' -f $prefix, $name.ToLowerInvariant()
+        }
+    }
+}
+
+function ConvertTo-GPOBenchmarkExpectation {
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param([Parameter(Mandatory)]$Expect, [Parameter(Mandatory)][string]$RuleId)
+
+    $operator = [string](Get-GPOBenchmarkJsonValue $Expect 'Operator')
+    if ($operator -notin $script:BenchmarkOperator) { throw "Rule '$RuleId': unknown Operator '$operator' (allowed: $($script:BenchmarkOperator -join ', '))." }
+    $profiles = @(Get-GPOBenchmarkJsonValue $Expect 'Profiles' @())
+    if ($profiles.Count -eq 0) { throw "Rule '$RuleId': an Expect entry needs at least one profile." }
+    [pscustomobject]@{
+        Profiles = $profiles; Operator = $operator; Value = (Get-GPOBenchmarkJsonValue $Expect 'Value')
+        Values = @(Get-GPOBenchmarkJsonValue $Expect 'Values' @()); Min = (Get-GPOBenchmarkJsonValue $Expect 'Min'); Max = (Get-GPOBenchmarkJsonValue $Expect 'Max')
+        AllowZero = [bool](Get-GPOBenchmarkJsonValue $Expect 'AllowZero' $false); NotZero = [bool](Get-GPOBenchmarkJsonValue $Expect 'NotZero' $false)
+        Allowed = @(Get-GPOBenchmarkJsonValue $Expect 'Allowed' @()); Required = @(Get-GPOBenchmarkJsonValue $Expect 'Required' @())
+        Reference = [string](Get-GPOBenchmarkJsonValue $Expect 'Reference' '')
+    }
+}
+
+function Get-GPOBenchmarkCatalog {
+    <#
+    .SYNOPSIS
+        Loads benchmark catalogs (JSON) into rule objects.
+    .DESCRIPTION
+        Without -Path the catalogs that ship with the module (Benchmarks folder) are loaded. A catalog is a JSON file
+        with a Rules array; each rule has Id, Title, Category, Roles (DomainController, MemberServer), Severity (High, Medium, Low),
+        optional DomainLevelOnly, Match (Type Registry, Account, SysAccess, Right, Audit or Service with its keys), Expect
+        (entries with Profiles, Operator and the operand) and optional Remediation and Reference. Errors name the rule.
+    .PARAMETER Path
+        Catalog files or folders with *.json files.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param([string[]]$Path)
+
+    $files = [System.Collections.Generic.List[string]]::new()
+    $sources = if ($Path) { $Path } else { @($script:BenchmarkFolder) }
+    foreach ($source in $sources) {
+        if (-not (Test-Path -LiteralPath $source)) { throw "The catalog path '$source' does not exist." }
+        if ((Get-Item -LiteralPath $source).PSIsContainer) {
+            foreach ($file in (Get-ChildItem -LiteralPath $source -Filter '*.json' -File | Sort-Object Name)) { $files.Add($file.FullName) }
+        } else {
+            $files.Add((Resolve-Path -LiteralPath $source).ProviderPath)
+        }
+    }
+    foreach ($file in $files) {
+        try {
+            $document = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
+        } catch {
+            throw "The catalog '$file' is not valid JSON: $($_.Exception.Message)"
+        }
+        $origin = [string](Get-GPOBenchmarkJsonValue $document 'Name' (Split-Path -Path $file -Leaf))
+        foreach ($rule in @(Get-GPOBenchmarkJsonValue $document 'Rules' @())) {
+            $id = [string](Get-GPOBenchmarkJsonValue $rule 'Id')
+            if (-not $id) { throw "A rule in '$file' has no Id." }
+            $severity = [string](Get-GPOBenchmarkJsonValue $rule 'Severity' 'Medium')
+            if (-not $script:BenchmarkWeight.ContainsKey($severity)) { throw "Rule '$id': unknown Severity '$severity' (High, Medium, Low)." }
+            $roles = @(Get-GPOBenchmarkJsonValue $rule 'Roles' $script:BenchmarkRole)
+            foreach ($role in $roles) { if ($role -notin $script:BenchmarkRole) { throw "Rule '$id': unknown role '$role'." } }
+            $match = Get-GPOBenchmarkJsonValue $rule 'Match'
+            if (-not $match) { throw "Rule '$id' has no Match." }
+            $expect = @(foreach ($entry in @(Get-GPOBenchmarkJsonValue $rule 'Expect' @())) { ConvertTo-GPOBenchmarkExpectation -Expect $entry -RuleId $id })
+            if ($expect.Count -eq 0) { throw "Rule '$id' has no Expect entry." }
+            [pscustomobject]@{
+                Id = $id; Title = [string](Get-GPOBenchmarkJsonValue $rule 'Title' $id); Category = [string](Get-GPOBenchmarkJsonValue $rule 'Category' 'General')
+                Roles = $roles; Severity = $severity; DomainLevelOnly = [bool](Get-GPOBenchmarkJsonValue $rule 'DomainLevelOnly' $false)
+                MatchType = [string](Get-GPOBenchmarkJsonValue $match 'Type'); Key = (Get-GPOBenchmarkMatchKey -Match $match -RuleId $id)
+                Expect = $expect; Remediation = [string](Get-GPOBenchmarkJsonValue $rule 'Remediation' '')
+                Reference = [string](Get-GPOBenchmarkJsonValue $rule 'Reference' ''); Origin = $origin
+            }
+        }
+    }
+}
+
+function ConvertFrom-GPOBaseline {
+    <#
+    .SYNOPSIS
+        Turns GPO backups of a security baseline (for example the Microsoft Security Compliance Toolkit) into benchmark rules.
+    .DESCRIPTION
+        Every GPO backup (a folder with gpreport.xml, found recursively) is read like Compare-GPOReportFile reads it:
+        report XML plus registry.pol. Each computer setting that a benchmark can test becomes a rule that expects exactly the
+        value of the baseline (user rights: exactly the same members). The role follows the GPO name: "Domain Controller" applies to
+        domain controllers, "Member Server" to member servers, "Domain Security" to both (account policies count only from
+        the domain). All other GPOs of the baseline apply to both roles.
+    .PARAMETER Path
+        Folder with the baseline GPO backups.
+    .PARAMETER Name
+        Profile name of the baseline, for example MS-WS2022.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Name
+    )
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { throw "The baseline path '$Path' is not a folder." }
+    $reports = @(Get-ChildItem -LiteralPath $Path -Recurse -Filter 'gpreport.xml' -File)
+    if ($reports.Count -eq 0) { throw "'$Path' contains no GPO backups (no gpreport.xml). Point -BaselinePath to the extracted baseline (the folder with the GPO backups)." }
+    $category = @{ Registry = 'Registry policy'; Account = 'Account policy'; SysAccess = 'Security options'; Right = 'User rights'; Audit = 'Audit policy'; Service = 'System services' }
+    $used = @{}
+    foreach ($report in ($reports | Sort-Object FullName)) {
+        $source = Resolve-GPOReportSource -Path $report.Directory.FullName
+        $rows = @(Get-GPOSettingRow -XmlText $source.Xml)
+        if ($source.ContentFolder) { $rows += @(Get-GPORegistryFolderRow -Folder $source.ContentFolder) }
+        $roles = if ($source.Name -match 'Domain Controller') { @('DomainController') } elseif ($source.Name -match 'Member Server') { @('MemberServer') } else { $script:BenchmarkRole }
+        $domainLevel = [bool]($source.Name -match 'Domain Security')
+        $short = ($source.Name -replace '^MSFT\s+', '' -replace '\s+', ' ').Trim()
+        foreach ($setting in @($rows | Where-Object { $_.Scope -eq 'Computer' } | ConvertTo-GPOBenchmarkSetting)) {
+            # Binary blobs (certificates) are no hardening setting.
+            if ($setting.Kind -eq 'Registry' -and [string]$setting.Value -match '^([0-9A-F]{2}-)+[0-9A-F]{2}( \.\.\. \(\d+ bytes\))?$') { continue }
+            $id = '{0}:{1}:{2}' -f $Name, ($roles -join '+'), $setting.Key
+            if ($used.ContainsKey($id)) { continue }
+            $used[$id] = $true
+            $expect = switch ($setting.Kind) {
+                'Right' {
+                    if (@($setting.Members).Count -eq 0) { @{ Operator = 'MembersEmpty' } } else { @{ Operator = 'MembersExact'; Allowed = @($setting.Members) } }
+                }
+                default { @{ Operator = 'Equals'; Value = $setting.Value } }
+            }
+            $expect.Profiles = @($Name)
+            [pscustomobject]@{
+                Id = $id; Title = $setting.Display; Category = $category[$setting.Kind]; Roles = $roles; Severity = 'Medium'
+                DomainLevelOnly = [bool]($domainLevel -and $setting.Kind -eq 'Account'); MatchType = $setting.Kind; Key = $setting.Key
+                Expect = @(ConvertTo-GPOBenchmarkExpectation -Expect ([pscustomobject]$expect) -RuleId $id)
+                Remediation = ('Set the value of the baseline GPO "{0}".' -f $short); Reference = $short; Origin = ('Baseline import: {0}' -f $Name)
+            }
+        }
+    }
+}
+
+function Import-GPOBenchmarkDeviation {
+    <#
+    .SYNOPSIS
+        Reads the deviation register: documented, justified deviations from a benchmark.
+    .DESCRIPTION
+        CSV (semicolon or comma) with the columns RuleId and Reason and the optional columns Target (computer or OU name, default *),
+        Profile (default *), ApprovedBy and ExpiresOn (a date). A deviation whose ExpiresOn lies in the past is Expired and no longer
+        counts.
+    .PARAMETER Path
+        CSV file.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param([Parameter(Mandatory)][string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "The deviation file '$Path' does not exist." }
+    $firstLine = Get-Content -LiteralPath $Path -TotalCount 1 -Encoding UTF8
+    $delimiter = if ($firstLine -match ';') { ';' } else { ',' }
+    $rows = @(Import-Csv -LiteralPath $Path -Delimiter $delimiter -Encoding UTF8)
+    foreach ($column in 'RuleId', 'Reason') {
+        if ($rows.Count -gt 0 -and -not $rows[0].PSObject.Properties[$column]) { throw "The deviation file '$Path' needs the column '$column'." }
+    }
+    foreach ($row in $rows) {
+        $expires = $null
+        $text = [string](Get-GPOBenchmarkJsonValue $row 'ExpiresOn' '')
+        if ($text) {
+            $date = [datetime]::MinValue
+            if (-not [datetime]::TryParse($text, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$date) -and
+                -not [datetime]::TryParse($text, [System.Globalization.CultureInfo]::GetCultureInfo('de-DE'), [System.Globalization.DateTimeStyles]::None, [ref]$date)) {
+                throw "The deviation '$($row.RuleId)' has an unreadable ExpiresOn '$text'."
+            }
+            $expires = $date
+        }
+        [pscustomobject]@{
+            RuleId = [string]$row.RuleId; Target = [string](Get-GPOBenchmarkJsonValue $row 'Target' '*'); Profile = [string](Get-GPOBenchmarkJsonValue $row 'Profile' '*')
+            Reason = [string]$row.Reason; ApprovedBy = [string](Get-GPOBenchmarkJsonValue $row 'ApprovedBy' ''); ExpiresOn = $expires
+            Expired = [bool]($null -ne $expires -and $expires.Date -lt (Get-Date).Date)
+        }
+    }
+}
+
+function Select-GPOBenchmarkExpectation {
+    # The expectation of a rule for a profile; a profile falls back to its parent (CIS-L2 to CIS-L1). $null = the rule is not part of the profile.
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Rule, [Parameter(Mandatory)][string]$Profile)
+
+    $candidate = $Profile
+    while ($candidate) {
+        $hit = @($Rule.Expect | Where-Object { $_.Profiles -contains $candidate })
+        if ($hit.Count -gt 0) { return $hit[0] }
+        $candidate = $script:BenchmarkProfileParent[$candidate]
+    }
+    $null
+}
+
+function Invoke-GPOBenchmarkTarget {
+    <#
+    .SYNOPSIS
+        Evaluates all rules of the requested profiles for one computer or OU.
+    .DESCRIPTION
+        The effective settings come from the GPOs that apply to the target (Get-GPOAppliedPolicy), the first GPO in
+        precedence order wins. Rules of another server role are skipped. Account policy rules of a domain controller only
+        count settings from GPOs linked at the domain. A deviation of the register turns a Fail or NotConfigured into Accepted.
+        One result row per target, profile and rule.
+    .PARAMETER Target
+        Object with Name, Kind (Computer or OU) and Role (DomainController or MemberServer).
+    .PARAMETER Policy
+        Rows of Get-GPOAppliedPolicy for the target.
+    .PARAMETER SettingsByGpoId
+        Hashtable: GPO id (lower case) to the setting rows of the GPO.
+    .PARAMETER Rule
+        Rules (Get-GPOBenchmarkCatalog, ConvertFrom-GPOBaseline).
+    .PARAMETER Profile
+        Profiles to evaluate.
+    .PARAMETER DomainDn
+        Distinguished name of the domain (for the domain level rule of a domain controller).
+    .PARAMETER Deviation
+        Output of Import-GPOBenchmarkDeviation.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][pscustomobject]$Target,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Policy,
+        [Parameter(Mandatory)][hashtable]$SettingsByGpoId,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rule,
+        [Parameter(Mandatory)][string[]]$Profile,
+        [string]$DomainDn,
+        [AllowEmptyCollection()][object[]]$Deviation = @()
+    )
+
+    $all = Get-GPOBenchmarkEffectiveSetting -Policy $Policy -SettingsByGpoId $SettingsByGpoId
+    $domainOnly = if ($Target.Role -eq 'DomainController' -and $DomainDn) { Get-GPOBenchmarkEffectiveSetting -Policy $Policy -SettingsByGpoId $SettingsByGpoId -OnlyLinkedAt $DomainDn } else { $all }
+    foreach ($profileName in $Profile) {
+        foreach ($entry in $Rule) {
+            if ($Target.Role -notin $entry.Roles) { continue }
+            $expect = Select-GPOBenchmarkExpectation -Rule $entry -Profile $profileName
+            if (-not $expect) { continue }
+            $map = if ($entry.DomainLevelOnly) { $domainOnly } else { $all }
+            $setting = $map[$entry.Key]
+            $note = ''
+            if ($setting) {
+                $check = Test-GPOBenchmarkExpectation -Expect $expect -Setting $setting
+                $status = if ($check.Pass) { 'Pass' } else { 'Fail' }
+                $actualText = $check.Actual
+                $expected = $check.Expected
+                $source = $setting.GpoName
+                $overridden = @($setting.Overridden | Select-Object -Unique) -join '; '
+                $conditional = $setting.Conditional
+            } else {
+                $blank = [pscustomobject]@{ Key = $entry.Key; Kind = $entry.MatchType; Value = $null; Members = @(); MemberNames = @(); Display = '' }
+                $expected = (Test-GPOBenchmarkExpectation -Expect $expect -Setting $blank).Expected
+                $status = 'NotConfigured'
+                $actualText = '(not configured)'
+                $source = ''
+                $overridden = ''
+                $conditional = $false
+                if ($entry.DomainLevelOnly -and $all.ContainsKey($entry.Key)) {
+                    $note = 'Set only in a GPO of the domain controller OU: account policies of domain accounts count only from a GPO linked at the domain.'
+                }
+            }
+
+            $deviationReason = ''
+            if ($status -ne 'Pass') {
+                $hit = @($Deviation | Where-Object {
+                        $_.RuleId -eq $entry.Id -and $_.Target -in '*', $Target.Name -and $_.Profile -in '*', $profileName
+                    })
+                $active = @($hit | Where-Object { -not $_.Expired })
+                if ($active.Count -gt 0) {
+                    $status = 'Accepted'
+                    $deviationReason = $active[0].Reason + $(if ($active[0].ApprovedBy) { ' (' + $active[0].ApprovedBy + ')' } else { '' })
+                } elseif ($hit.Count -gt 0) {
+                    $note = (($note + ' The justified deviation has expired.').Trim())
+                }
+            }
+            [pscustomobject]@{
+                Target = $Target.Name; TargetType = $Target.Kind; Role = $Target.Role; Profile = $profileName; RuleId = $entry.Id
+                Category = $entry.Category; Title = $entry.Title; Severity = $entry.Severity; Weight = [int]$script:BenchmarkWeight[$entry.Severity]
+                Status = $status; Compliant = [int]($status -in 'Pass', 'Accepted'); Expected = $expected; Actual = $actualText
+                SourceGpo = $source; OverriddenGpo = $overridden; Conditional = [bool]$conditional; Reference = $(if ($expect.Reference) { $expect.Reference } else { $entry.Reference })
+                DeviationReason = $deviationReason; Note = $note; Setting = $entry.Key; Origin = $entry.Origin
+                Remediation = $(if ($entry.Remediation) { $entry.Remediation } else { 'Sollwert setzen: {0}' -f $expected })
+            }
+        }
+    }
+}
+
+function Get-GPOBenchmarkScore {
+    <#
+    .SYNOPSIS
+        Computes the score per target and profile, overall and per category.
+    .DESCRIPTION
+        Every check counts with its severity weight (High 3, Medium 2, Low 1). Score is the weighted share of Pass and Accepted
+        checks of all checks (NotConfigured counts against it); ScoreConfigured leaves the NotConfigured checks out and
+        measures only what the GPOs configure. Grade: A from 90, B from 75, C from 60, D from 40, otherwise E.
+    .PARAMETER Result
+        Rows of Invoke-GPOBenchmarkTarget.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Result)
+
+    $grade = {
+        param($score)
+        if ($null -eq $score) { return '-' }
+        if ($score -ge 90) { 'A' } elseif ($score -ge 75) { 'B' } elseif ($score -ge 60) { 'C' } elseif ($score -ge 40) { 'D' } else { 'E' }
+    }
+    $summarize = {
+        param($rows, $target, $profileName, $categoryName)
+        $rows = @($rows)
+        $weight = { param($status) $sum = 0; foreach ($r in @($rows | Where-Object { $_.Status -eq $status })) { $sum += [int]$r.Weight }; $sum }
+        $wPass = & $weight 'Pass'; $wAccepted = & $weight 'Accepted'; $wNot = & $weight 'NotConfigured'; $wFail = & $weight 'Fail'
+        $total = $wPass + $wAccepted + $wNot + $wFail
+        $configured = $total - $wNot
+        $score = if ($total -gt 0) { [math]::Round(100 * ($wPass + $wAccepted) / $total, 1) } else { $null }
+        $scoreConfigured = if ($configured -gt 0) { [math]::Round(100 * ($wPass + $wAccepted) / $configured, 1) } else { $null }
+        [pscustomobject]@{
+            Target = $target.Target; TargetType = $target.TargetType; Role = $target.Role; Profile = $profileName; Category = $categoryName
+            Checks = $rows.Count; Pass = @($rows | Where-Object Status -eq 'Pass').Count; Fail = @($rows | Where-Object Status -eq 'Fail').Count
+            NotConfigured = @($rows | Where-Object Status -eq 'NotConfigured').Count; Accepted = @($rows | Where-Object Status -eq 'Accepted').Count
+            Score = $score; ScoreConfigured = $scoreConfigured; Grade = (& $grade $score)
+        }
+    }
+    foreach ($group in ($Result | Group-Object Target, Profile)) {
+        $first = $group.Group[0]
+        & $summarize $group.Group $first $first.Profile '(All)'
+        foreach ($category in ($group.Group | Group-Object Category | Sort-Object Name)) {
+            & $summarize $category.Group $first $first.Profile $category.Name
+        }
+    }
+}
+
+function Get-GPOOuPolicy {
+    <#
+    .SYNOPSIS
+        GPOs that apply to the computers of an OU, without looking at a single computer.
+    .DESCRIPTION
+        Takes the effective order of the OU (links, Enforced, Block Inheritance) and marks what the OU model cannot decide:
+        a disabled computer configuration means NotApplied; a GPO filtered to groups other than Authenticated Users, Everyone,
+        Domain Computers (and, for domain controllers, Domain Controllers) and a GPO with a WMI filter are Conditional, because
+        they apply only to some computers of the OU. Precedence is numbered again among the GPOs that apply or may apply.
+    .PARAMETER TargetDn
+        Distinguished name of the domain or OU.
+    .PARAMETER EffectiveOrder
+        Get-GPOEffectiveOrder or EffectivePolicy.csv.
+    .PARAMETER Inventory
+        Inventory objects (live, with Permissions) or the rows of Inventory.csv.
+    .PARAMETER Role
+        DomainController or MemberServer; decides which group counts as "all computers".
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$TargetDn,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$EffectiveOrder,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Inventory,
+        [ValidateSet('DomainController', 'MemberServer')][string]$Role = 'MemberServer'
+    )
+
+    $byId = @{}
+    foreach ($gpo in $Inventory) {
+        $id = if ($gpo.PSObject.Properties['Id']) { [string]$gpo.Id } else { '' }
+        if ($id) { $byId[$id.ToLowerInvariant()] = $gpo }
+    }
+    $broad = @('S-1-5-11', 'S-1-1-0', '*-515')
+    if ($Role -eq 'DomainController') { $broad += @('*-516', 'S-1-5-9') }
+    $broadName = @('Authenticated Users', 'Authentifizierte Benutzer', 'Everyone', 'Jeder', 'Domain Computers', 'Dom' + [char]0xE4 + 'nencomputer')
+
+    $precedence = 0
+    foreach ($row in @($EffectiveOrder | Where-Object { $_.Target -eq $TargetDn } | Sort-Object { [int]$_.Precedence })) {
+        $gpo = $byId[([string]$row.GpoId).ToLowerInvariant()]
+        $state = 'Applied'
+        $reason = 'Linked at {0}' -f $row.LinkedAt
+        if ($gpo) {
+            $status = if ($gpo.PSObject.Properties['Status']) { [string]$gpo.Status } else { '' }
+            $permission = @(if ($gpo.PSObject.Properties['Permissions']) { $gpo.Permissions })
+            $apply = @(if ($gpo.PSObject.Properties['SecurityFiltering']) { $gpo.SecurityFiltering })
+            $filterName = if ($gpo.PSObject.Properties['WmiFilterName']) { [string]$gpo.WmiFilterName } else { '' }
+            if ($status -in 'AllSettingsDisabled', 'ComputerSettingsDisabled') {
+                $state = 'NotApplied'
+                $reason = 'The computer configuration of the GPO is disabled'
+            } else {
+                $filtered = $false
+                $groups = ''
+                if ($permission.Count -gt 0) {
+                    $applyAce = @($permission | Where-Object { -not $_.Denied -and $_.Permission -eq 'GpoApply' })
+                    $filtered = [bool](@($applyAce | Where-Object { $_.Sid -and (Test-GPOSidMatch -Sid $_.Sid -Pattern $broad) }).Count -eq 0)
+                    $groups = (@($applyAce | ForEach-Object { $_.Name }) -join ', ')
+                } elseif ($apply.Count -gt 0) {
+                    $text = if ($apply.Count -eq 1 -and $apply[0] -match ',') { @($apply[0] -split ',\s*') } else { $apply }
+                    $filtered = [bool](@($text | Where-Object { $_ -in $broadName }).Count -eq 0)
+                    $groups = ($text -join ', ')
+                }
+                if ($filtered) {
+                    $state = 'Conditional'
+                    $reason = 'Security filtering: the GPO applies only to members of {0}' -f $groups
+                }
+                if ($filterName) {
+                    $state = 'Conditional'
+                    $reason = '{0}WMI filter "{1}" not evaluated' -f $(if ($filtered) { $reason + '; ' } else { '' }), $filterName
+                }
+            }
+        }
+        if ($state -ne 'NotApplied') { $precedence++ }
+        [pscustomobject]@{
+            Computer = $TargetDn; Precedence = $(if ($state -eq 'NotApplied') { 0 } else { $precedence }); GpoId = [string]$row.GpoId
+            GpoName = [string]$row.GpoName; LinkedAt = [string]$row.LinkedAt; Enforced = [string]$row.Enforced; State = $state; Reason = $reason
+        }
+    }
+}
+
+function Assert-GPOBenchmarkProfile {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rule, [Parameter(Mandatory)][string[]]$Profile)
+
+    $known = @($Rule | ForEach-Object { $_.Expect } | ForEach-Object { $_.Profiles } | Select-Object -Unique | Sort-Object)
+    foreach ($name in $Profile) {
+        if ($name -notin $known) { throw "Unknown benchmark profile '$name'. Available: $($known -join ', ')." }
+    }
+}
+
+function Invoke-GPOBenchmarkAssessment {
+    <#
+    .SYNOPSIS
+        Resolves the applying GPOs of every target and evaluates the benchmark rules.
+    .DESCRIPTION
+        A target is either a computer (Get-GPOComputerContext object: full filter aware policy with
+        Get-GPOAppliedPolicy) or an OU (Get-GPOOuPolicy). The settings of the GPOs are fetched through the
+        -GetSetting script block, once per GPO, so a caller can read them from memory, from CSV files or live.
+    .PARAMETER Computer
+        Computer contexts (Get-GPOComputerContext).
+    .PARAMETER TargetOu
+        Distinguished names of OUs (or the domain) to evaluate as a whole.
+    .PARAMETER Role
+        Role of the OU targets (default: DomainController for OU=Domain Controllers, otherwise MemberServer) and, when
+        given, the role of every computer.
+    .PARAMETER GetSetting
+        Script block that receives a GPO id (lower case) and returns the setting rows of the GPO.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject with Result, Score and Target
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [AllowEmptyCollection()][object[]]$Computer = @(),
+        [AllowEmptyCollection()][string[]]$TargetOu = @(),
+        [ValidateSet('DomainController', 'MemberServer')][string]$Role,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Inventory,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$EffectiveOrder,
+        [Parameter(Mandatory)][string[]]$ContainerDn,
+        [Parameter(Mandatory)][string]$DomainDn,
+        [AllowEmptyCollection()][object[]]$WmiFilter = @(),
+        [switch]$EvaluateWmi,
+        [Parameter(Mandatory)][scriptblock]$GetSetting,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rule,
+        [Parameter(Mandatory)][string[]]$Profile,
+        [AllowEmptyCollection()][object[]]$Deviation = @()
+    )
+
+    Assert-GPOBenchmarkProfile -Rule $Rule -Profile $Profile
+    $targets = [System.Collections.Generic.List[object]]::new()
+    foreach ($context in $Computer) {
+        $computerRole = if ($Role) { $Role } elseif ($context.IsDomainController) { 'DomainController' } else { 'MemberServer' }
+        $policy = @(Get-GPOAppliedPolicy -Principal $context -EffectiveOrder $EffectiveOrder -ContainerDn $ContainerDn -Inventory $Inventory `
+                -WmiFilter $WmiFilter -EvaluateWmi:$EvaluateWmi)
+        $basis = if ($EvaluateWmi) { 'Computer: Modell aus dem AD mit Sicherheitsfilterung und WMI-Filter' } else { 'Computer: Modell aus dem AD mit Sicherheitsfilterung (WMI-Filter nicht ausgewertet)' }
+        $targets.Add([pscustomobject]@{ Target = [pscustomobject]@{ Name = $context.Name; Kind = 'Computer'; Role = $computerRole; Basis = $basis }; Policy = $policy })
+    }
+    foreach ($dn in $TargetOu) {
+        $ouRole = if ($Role) { $Role } elseif ($dn -match '^OU=Domain Controllers,') { 'DomainController' } else { 'MemberServer' }
+        $policy = @(Get-GPOOuPolicy -TargetDn $dn -EffectiveOrder $EffectiveOrder -Inventory $Inventory -Role $ouRole)
+        $name = ($dn -split '(?<!\\),')[0] -replace '^(OU|DC)=', ''
+        $targets.Add([pscustomobject]@{
+                Target = [pscustomobject]@{ Name = $name; Kind = 'OU'; Role = $ouRole; Basis = 'OU: Modell aus den Verkn&uuml;pfungen (GPOs mit Sicherheits- oder WMI-Filter z&auml;hlen als bedingt)' }
+                Policy = $policy
+            })
+    }
+
+    $cache = @{}
+    foreach ($entry in $targets) {
+        foreach ($row in @($entry.Policy | Where-Object { $_.State -ne 'NotApplied' })) {
+            $id = ([string]$row.GpoId).ToLowerInvariant()
+            if (-not $cache.ContainsKey($id)) { $cache[$id] = @(& $GetSetting $id) }
+        }
+    }
+    $result = @(foreach ($entry in $targets) {
+            Invoke-GPOBenchmarkTarget -Target $entry.Target -Policy $entry.Policy -SettingsByGpoId $cache -Rule $Rule -Profile $Profile -DomainDn $DomainDn -Deviation $Deviation
+        })
+    [pscustomobject]@{
+        Result = $result
+        Score  = @(Get-GPOBenchmarkScore -Result $result)
+        Target = @($targets | ForEach-Object { $_.Target })
+        Policy = @($targets | ForEach-Object { $p = $_.Policy; foreach ($r in $p) { [pscustomobject]@{ Target = $_.Target.Name; Precedence = $r.Precedence; GpoName = $r.GpoName; State = $r.State; Reason = $r.Reason; LinkedAt = $r.LinkedAt } } })
+    }
+}
+
+$script:BenchmarkCss = @'
+:root{--ink:#1f2933;--muted:#697586;--line:#dde3ea;--bg:#f4f6f9;--card:#fff;--ok:#2e7d32;--warn:#e69500;--bad:#c62828;--acc:#1565c0;--grey:#9aa5b1}
+*{box-sizing:border-box}
+body{font-family:'Segoe UI',Arial,sans-serif;margin:0;background:var(--bg);color:var(--ink);line-height:1.45}
+.wrap{max-width:1300px;margin:0 auto;padding:0 24px 56px}
+.hero{background:linear-gradient(135deg,#0b3d6e,#1565c0);color:#fff;padding:26px 0 22px;margin-bottom:22px}
+.hero .wrap{padding-bottom:0}
+.hero h1{margin:0 0 6px;font-size:28px;border:0;color:#fff}
+.hero .meta{opacity:.9;font-size:14px}
+h2{margin:34px 0 12px;font-size:20px;border-bottom:2px solid var(--line);padding-bottom:6px}
+.notice{background:#fff8e1;border-left:4px solid var(--warn);padding:10px 14px;border-radius:4px;font-size:14px;margin:12px 0}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;box-shadow:0 1px 2px rgba(0,0,0,.05)}
+.card h3{margin:0 0 2px;font-size:16px;border:0}
+.card .sub{color:var(--muted);font-size:13px;margin-bottom:12px}
+.score{display:flex;gap:16px;align-items:center;margin-bottom:12px}
+.ring{--p:0;--c:var(--grey);width:98px;height:98px;border-radius:50%;background:conic-gradient(var(--c) calc(var(--p) * 1%),#e6eaf0 0);display:grid;place-items:center;flex:none;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.ring span{background:var(--card);width:74px;height:74px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:21px}
+.grade{display:inline-block;min-width:1.9em;text-align:center;color:#fff;font-weight:700;border-radius:6px;padding:1px 8px}
+.gA{background:#2e7d32}.gB{background:#689f38}.gC{background:#f9a825;color:#1f2933}.gD{background:#ef6c00}.gE{background:#c62828}.gX{background:#9aa5b1}
+.bar{display:flex;height:10px;border-radius:5px;overflow:hidden;background:#e6eaf0}
+.bar i{display:block;height:100%}
+.bar .p{background:var(--ok)}.bar .a{background:var(--acc)}.bar .n{background:var(--grey)}.bar .f{background:var(--bad)}
+.legend{font-size:12.5px;color:var(--muted);margin-top:8px}
+.legend b{color:var(--ink)}
+table{border-collapse:collapse;width:100%;background:#fff;font-size:13.5px}
+th{background:#eef2f7;text-align:left;padding:7px 10px;border-bottom:2px solid var(--line);position:sticky;top:0}
+td{padding:6px 10px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+tr:hover td{background:#f8fafc}
+.matrix td.cell{text-align:center;font-weight:700;color:#fff;min-width:110px}
+.matrix td.cell.gC{color:#1f2933}
+.st{display:inline-block;padding:1px 9px;border-radius:10px;font-size:12px;font-weight:600;white-space:nowrap}
+.st-Pass{background:#e3f4e4;color:#1b5e20}.st-Fail{background:#fde7e9;color:#b71c1c}.st-NotConfigured{background:#eceff3;color:#44505c}.st-Accepted{background:#e3eefb;color:#0d47a1}
+.sev-High{color:#c62828;font-weight:700}.sev-Medium{color:#b26a00;font-weight:600}.sev-Low{color:#697586}
+.catrow{display:grid;grid-template-columns:minmax(150px,260px) 1fr 120px;gap:12px;align-items:center;margin:5px 0;font-size:13.5px}
+details{background:#fff;border:1px solid var(--line);border-radius:8px;margin:10px 0;padding:4px 14px 10px}
+details details{border:0;border-top:1px dashed var(--line);border-radius:0;margin:12px 0 0;padding:6px 0 0}
+summary{cursor:pointer;font-weight:600;padding:7px 0}
+.muted{color:var(--muted)}
+.small{font-size:12.5px}
+code{background:#eef2f7;padding:1px 5px;border-radius:4px;font-family:Consolas,monospace;font-size:12.5px}
+.tag{display:inline-block;background:#eef2f7;border-radius:4px;padding:0 6px;font-size:12px;margin-left:4px}
+.cond{color:#b26a00;font-weight:600}
+@media print{body{background:#fff}.hero{-webkit-print-color-adjust:exact;print-color-adjust:exact}details{break-inside:avoid}th{position:static}}
+'@
+
+function Format-GPOBenchmarkScore {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([AllowNull()]$Value, [switch]$Invariant)
+
+    if ($null -eq $Value) { return '-' }
+    $culture = if ($Invariant) { [cultureinfo]::InvariantCulture } else { [cultureinfo]::CurrentCulture }
+    ([double]$Value).ToString('0.0', $culture)
+}
+
+function New-GPOBenchmarkPage {
+    <#
+    .SYNOPSIS
+        Renders the security benchmark report (own HTML and CSS) from the results and scores.
+    .PARAMETER Result
+        Rows of Invoke-GPOBenchmarkTarget.
+    .PARAMETER Score
+        Rows of Get-GPOBenchmarkScore.
+    .PARAMETER Target
+        Targets (Name, Kind, Role, Basis) in report order.
+    .PARAMETER Info
+        Hashtable with Domain, CustomerName, Generated, Version and Origin.
+    .OUTPUTS
+        System.String
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Result,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Score,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Target,
+        [Parameter(Mandatory)][hashtable]$Info
+    )
+
+    $e = { param($t) ConvertTo-HtmlText $t }
+    $statusLabel = @{ Pass = 'Erf&uuml;llt'; Fail = 'Abweichung'; NotConfigured = 'Nicht konfiguriert'; Accepted = 'Begr&uuml;ndet akzeptiert' }
+    $severityLabel = @{ High = 'Hoch'; Medium = 'Mittel'; Low = 'Niedrig' }
+    $roleLabel = @{ DomainController = 'Domain Controller'; MemberServer = 'Member Server' }
+    $gradeClass = { param($g) if ($g -in 'A', 'B', 'C', 'D', 'E') { "g$g" } else { 'gX' } }
+    $overall = @($Score | Where-Object { $_.Category -eq '(All)' })
+    $profiles = @($overall | ForEach-Object { $_.Profile } | Select-Object -Unique)
+    $sb = [System.Text.StringBuilder]::new()
+
+    $title = 'Security Benchmark ' + [string]$Info.Domain
+    [void]$sb.AppendLine('<div class="hero"><div class="wrap">')
+    [void]$sb.AppendLine('<h1>' + (& $e $title) + '</h1>')
+    $meta = @('Erstellt: ' + (& $e $Info.Generated), 'GPODocumentation ' + (& $e $Info.Version))
+    if ($Info.CustomerName) { $meta = @('Kunde: ' + (& $e $Info.CustomerName)) + $meta }
+    [void]$sb.AppendLine('<div class="meta">' + ($meta -join ' &middot; ') + '</div>')
+    [void]$sb.AppendLine('</div></div><div class="wrap">')
+    [void]$sb.AppendLine('<div class="notice"><b>Hinweis:</b> Diese Auswertung pr&uuml;ft, was die auf das System wirkenden Gruppenrichtlinien konfigurieren. ' +
+        'Sie ist eine technische Vorpr&uuml;fung und kein zertifiziertes Audit (zum Beispiel CIS-CAT oder DISA-STIG-Pr&uuml;fung). ' +
+        '&bdquo;Nicht konfiguriert&ldquo; hei&szlig;t nur, dass keine GPO den Wert setzt: der Betriebssystem-Standard oder eine lokale Einstellung kann trotzdem sicher sein. ' +
+        'Den tats&auml;chlichen Ist-Zustand eines Systems zeigt diese Pr&uuml;fung nicht.</div>')
+
+    # Overview matrix
+    [void]$sb.AppendLine('<h2>Ergebnis auf einen Blick</h2>')
+    $head = '<tr><th>System</th><th>Rolle</th>' + (($profiles | ForEach-Object { '<th style="text-align:center">' + (& $e $_) + '</th>' }) -join '') + '</tr>'
+    [void]$sb.AppendLine('<table class="matrix">' + $head)
+    foreach ($t in $Target) {
+        $cells = foreach ($p in $profiles) {
+            $s = $overall | Where-Object { $_.Target -eq $t.Name -and $_.Profile -eq $p } | Select-Object -First 1
+            if ($s) { '<td class="cell {0}">{1} % &nbsp;{2}</td>' -f (& $gradeClass $s.Grade), (Format-GPOBenchmarkScore $s.Score), $s.Grade } else { '<td class="muted" style="text-align:center">-</td>' }
+        }
+        [void]$sb.AppendLine('<tr><td><b>' + (& $e $t.Name) + '</b> <span class="tag">' + (& $e $t.Kind) + '</span></td><td>' + $roleLabel[$t.Role] + '</td>' + ($cells -join '') + '</tr>')
+    }
+    [void]$sb.AppendLine('</table>')
+    [void]$sb.AppendLine('<p class="muted small">Score = gewichteter Anteil erf&uuml;llter (und begr&uuml;ndet akzeptierter) Pr&uuml;fungen an allen Pr&uuml;fungen; nicht konfigurierte z&auml;hlen als nicht erf&uuml;llt. Note: A ab 90, B ab 75, C ab 60, D ab 40, sonst E.</p>')
+
+    # Scorecards
+    [void]$sb.AppendLine('<h2>Bewertung je System und Profil</h2><div class="cards">')
+    foreach ($t in $Target) {
+        foreach ($p in $profiles) {
+            $s = $overall | Where-Object { $_.Target -eq $t.Name -and $_.Profile -eq $p } | Select-Object -First 1
+            if (-not $s) { continue }
+            $n = [math]::Max(1, [int]$s.Checks)
+            $pct = { param($c) [string]::Format([cultureinfo]::InvariantCulture, '{0:0.##}', (100.0 * $c / $n)) }
+            $conditional = @($Result | Where-Object { $_.Target -eq $t.Name -and $_.Profile -eq $p -and $_.Conditional }).Count
+            $ringValue = if ($null -ne $s.Score) { Format-GPOBenchmarkScore $s.Score -Invariant } else { '0' }
+            [void]$sb.AppendLine('<div class="card"><h3>' + (& $e $t.Name) + ' &ndash; ' + (& $e $p) + '</h3>')
+            [void]$sb.AppendLine('<div class="sub">' + $roleLabel[$t.Role] + ' &middot; ' + $t.Basis + '</div>')
+            [void]$sb.AppendLine('<div class="score"><div class="ring" style="--p:' + $ringValue + ';--c:' +
+                $(switch ($s.Grade) { 'A' { '#2e7d32' } 'B' { '#689f38' } 'C' { '#f9a825' } 'D' { '#ef6c00' } 'E' { '#c62828' } default { '#9aa5b1' } }) + '"><span>' +
+                (Format-GPOBenchmarkScore $s.Score) + '</span></div><div><span class="grade ' + (& $gradeClass $s.Grade) + '">' + $s.Grade + '</span>' +
+                '<div class="small muted" style="margin-top:6px">Nur Konfiguriertes: <b>' + (Format-GPOBenchmarkScore $s.ScoreConfigured) + ' %</b><br>' + $s.Checks + ' Pr&uuml;fungen</div></div></div>')
+            [void]$sb.AppendLine('<div class="bar"><i class="p" style="width:' + (& $pct $s.Pass) + '%"></i><i class="a" style="width:' + (& $pct $s.Accepted) + '%"></i><i class="n" style="width:' + (& $pct $s.NotConfigured) + '%"></i><i class="f" style="width:' + (& $pct $s.Fail) + '%"></i></div>')
+            $legend = '<b>' + $s.Pass + '</b> erf&uuml;llt &middot; <b>' + $s.Fail + '</b> Abweichung &middot; <b>' + $s.NotConfigured + '</b> nicht konfiguriert &middot; <b>' + $s.Accepted + '</b> begr&uuml;ndet'
+            if ($conditional -gt 0) { $legend += ' &middot; <span class="cond">' + $conditional + ' bedingt (GPO mit Filter)</span>' }
+            [void]$sb.AppendLine('<div class="legend">' + $legend + '</div></div>')
+        }
+    }
+    [void]$sb.AppendLine('</div>')
+
+    # Details per target and profile
+    [void]$sb.AppendLine('<h2>Details</h2>')
+    $first = $true
+    foreach ($t in $Target) {
+        foreach ($p in $profiles) {
+            $rows = @($Result | Where-Object { $_.Target -eq $t.Name -and $_.Profile -eq $p })
+            if ($rows.Count -eq 0) { continue }
+            $s = $overall | Where-Object { $_.Target -eq $t.Name -and $_.Profile -eq $p } | Select-Object -First 1
+            [void]$sb.AppendLine('<details' + $(if ($first) { ' open' } else { '' }) + '><summary>' + (& $e $t.Name) + ' &ndash; ' + (& $e $p) + ' &nbsp;<span class="grade ' + (& $gradeClass $s.Grade) + '">' + $s.Grade + '</span> ' + (Format-GPOBenchmarkScore $s.Score) + ' %</summary>')
+            $first = $false
+
+            [void]$sb.AppendLine('<h3>Kategorien</h3>')
+            foreach ($c in @($Score | Where-Object { $_.Target -eq $t.Name -and $_.Profile -eq $p -and $_.Category -ne '(All)' } | Sort-Object Score, Category)) {
+                $n = [math]::Max(1, [int]$c.Checks)
+                $w = { param($v) [string]::Format([cultureinfo]::InvariantCulture, '{0:0.##}', (100.0 * $v / $n)) }
+                [void]$sb.AppendLine('<div class="catrow"><div>' + (& $e $c.Category) + '</div><div class="bar"><i class="p" style="width:' + (& $w $c.Pass) + '%"></i><i class="a" style="width:' + (& $w $c.Accepted) +
+                    '%"></i><i class="n" style="width:' + (& $w $c.NotConfigured) + '%"></i><i class="f" style="width:' + (& $w $c.Fail) + '%"></i></div><div class="small"><b>' +
+                    (Format-GPOBenchmarkScore $c.Score) + ' %</b> <span class="muted">(' + $c.Pass + '/' + $c.Checks + ')</span></div></div>')
+            }
+
+            $rank = @{ Fail = 0; NotConfigured = 1; Accepted = 2; Pass = 3 }
+            $line = {
+                param($r)
+                $gpo = if ($r.SourceGpo) { & $e $r.SourceGpo } else { '<span class="muted">-</span>' }
+                if ($r.OverriddenGpo) { $gpo += '<div class="small muted">&uuml;berstimmt: ' + (& $e $r.OverriddenGpo) + '</div>' }
+                if ($r.Conditional) { $gpo += '<div class="small cond">bedingt: GPO mit Filter</div>' }
+                $hint = ''
+                if ($r.Remediation -and $r.Status -in 'Fail', 'NotConfigured') { $hint += & $e $r.Remediation }
+                if ($r.DeviationReason) { $hint += '<div class="small">Begr&uuml;ndung: ' + (& $e $r.DeviationReason) + '</div>' }
+                if ($r.Note) { $hint += '<div class="small muted">' + (& $e $r.Note) + '</div>' }
+                @(
+                    ('<b>' + (& $e $r.Title) + '</b><div class="small muted">' + (& $e $r.RuleId) + $(if ($r.Reference) { ' &middot; ' + (& $e $r.Reference) } else { '' }) + '</div>'),
+                    (& $e $r.Category), ('<span class="sev-' + $r.Severity + '">' + $severityLabel[$r.Severity] + '</span>'),
+                    ('<span class="st st-' + $r.Status + '">' + $statusLabel[$r.Status] + '</span>'),
+                    ('<code>' + (& $e $r.Expected) + '</code>'), ('<code>' + (& $e $r.Actual) + '</code>'), $gpo, $hint
+                )
+            }
+            $header = 'Pr&uuml;fung', 'Kategorie', 'Kritikalit&auml;t', 'Status', 'Soll', 'Ist', 'Wirksame GPO', 'Empfehlung'
+            $open = @($rows | Where-Object { $_.Status -in 'Fail', 'NotConfigured' } | Sort-Object @{ Expression = { $rank[$_.Status] } }, @{ Expression = { -$_.Weight } }, Category, Title)
+            $done = @($rows | Where-Object { $_.Status -in 'Pass', 'Accepted' } | Sort-Object Category, Title)
+            [void]$sb.AppendLine('<h3>Abweichungen und nicht konfigurierte Einstellungen (' + $open.Count + ')</h3>')
+            [void]$sb.AppendLine((ConvertTo-HtmlTable -Header $header -Row @($open | ForEach-Object { , (& $line $_) }) -EmptyText 'Keine Abweichungen.'))
+            [void]$sb.AppendLine('<details><summary>Erf&uuml;llte und begr&uuml;ndet akzeptierte Pr&uuml;fungen (' + $done.Count + ')</summary>')
+            [void]$sb.AppendLine((ConvertTo-HtmlTable -Header $header -Row @($done | ForEach-Object { , (& $line $_) }) -EmptyText 'Keine.'))
+            [void]$sb.AppendLine('</details></details>')
+        }
+    }
+
+    [void]$sb.AppendLine('<h2>Methodik und Grenzen</h2><ul class="small">' +
+        '<li><b>Grundlage:</b> ' + (& $e $Info.Origin) + '</li>' +
+        '<li><b>Wirksame Richtlinie:</b> Je System werden die GPOs nach Rangfolge ausgewertet; die erste GPO, die eine Einstellung setzt, gewinnt. Bei Computern flie&szlig;en Sicherheitsfilterung, deaktivierte Computerkonfiguration und (optional) WMI-Filter ein, bei OUs gelten gefilterte GPOs als bedingt. Site-Links werden nicht ber&uuml;cksichtigt.</li>' +
+        '<li><b>Kontorichtlinien</b> von Domain Controllern z&auml;hlen nur aus GPOs, die an der Dom&auml;ne verkn&uuml;pft sind.</li>' +
+        '<li><b>Gewichtung:</b> Hoch = 3, Mittel = 2, Niedrig = 1. Der Score z&auml;hlt nicht konfigurierte Pr&uuml;fungen als nicht erf&uuml;llt; &bdquo;Nur Konfiguriertes&ldquo; l&auml;sst sie weg.</li>' +
+        '<li><b>Begr&uuml;ndete Abweichungen</b> (Abweichungsregister) z&auml;hlen als erf&uuml;llt und stehen mit Begr&uuml;ndung im Bericht.</li>' +
+        '<li>Alle Ergebnisse stehen zus&auml;tzlich als CSV f&uuml;r Excel und Pivot-Tabellen bereit (BenchmarkResults.csv, BenchmarkScores.csv).</li></ul>')
+    [void]$sb.AppendLine('</div>')
+
+    @"
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>$(ConvertTo-HtmlText $title)</title>
+<style>
+$script:BenchmarkCss
+</style></head><body>
+$($sb.ToString())
+</body></html>
+"@
+}
+
+function Write-GPOBenchmarkFile {
+    <#
+    .SYNOPSIS
+        Writes SecurityBenchmark.html, BenchmarkResults.csv, BenchmarkScores.csv and BenchmarkRules.csv.
+    .DESCRIPTION
+        The CSV files (semicolon, UTF-8 with BOM) are flat so that Excel can import them and build pivot tables:
+        one row per system, profile and check with numeric columns Weight and Compliant (1 = Pass or Accepted); one row per
+        system, profile and category with the counts and scores. Scores use the number format of the current culture.
+    .PARAMETER Path
+        Output folder.
+    .PARAMETER Assessment
+        Output of Invoke-GPOBenchmarkAssessment.
+    .PARAMETER Rule
+        The rules that were evaluated.
+    .PARAMETER Info
+        Hashtable with Domain, CustomerName, Generated, Version and Origin.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject with the file paths
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][pscustomobject]$Assessment,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rule,
+        [Parameter(Mandatory)][hashtable]$Info
+    )
+
+    $null = New-Item -ItemType Directory -Path $Path -Force
+    $htmlPath = Join-Path $Path 'SecurityBenchmark.html'
+    $resultPath = Join-Path $Path 'BenchmarkResults.csv'
+    $scorePath = Join-Path $Path 'BenchmarkScores.csv'
+    $rulePath = Join-Path $Path 'BenchmarkRules.csv'
+    Write-Utf8File -Path $htmlPath -Content (New-GPOBenchmarkPage -Result $Assessment.Result -Score $Assessment.Score -Target $Assessment.Target -Info $Info)
+
+    $domain = [string]$Info.Domain
+    $generated = [string]$Info.Generated
+    Write-CsvFile -Path $resultPath -InputObject @(
+        $Assessment.Result | Select-Object @{ n = 'Domain'; e = { $domain } }, @{ n = 'Generated'; e = { $generated } }, Target, TargetType, Role, Profile,
+        RuleId, Category, Title, Severity, Weight, Status, Compliant, Expected, Actual, SourceGpo, OverriddenGpo, Conditional, Reference, DeviationReason, Note, Setting, Remediation, Origin
+    )
+    Write-CsvFile -Path $scorePath -InputObject @(
+        $Assessment.Score | Select-Object @{ n = 'Domain'; e = { $domain } }, @{ n = 'Generated'; e = { $generated } }, Target, TargetType, Role, Profile, Category, Checks, Pass, Fail,
+        NotConfigured, Accepted, @{ n = 'Score'; e = { if ($null -ne $_.Score) { Format-GPOBenchmarkScore $_.Score } else { '' } } },
+        @{ n = 'ScoreConfigured'; e = { if ($null -ne $_.ScoreConfigured) { Format-GPOBenchmarkScore $_.ScoreConfigured } else { '' } } }, Grade
+    )
+    Write-CsvFile -Path $rulePath -InputObject @(
+        foreach ($entry in $Rule) {
+            foreach ($expect in $entry.Expect) {
+                [pscustomobject]@{
+                    RuleId = $entry.Id; Title = $entry.Title; Category = $entry.Category; Severity = $entry.Severity; Roles = ($entry.Roles -join '+')
+                    DomainLevelOnly = $entry.DomainLevelOnly; Profiles = ($expect.Profiles -join '+'); Operator = $expect.Operator
+                    Value = $(if ($null -ne $expect.Value) { [string]$expect.Value } else { (@($expect.Values) + @($expect.Allowed) + @($expect.Required)) -join ', ' })
+                    Setting = $entry.Key; Reference = $(if ($expect.Reference) { $expect.Reference } else { $entry.Reference }); Origin = $entry.Origin
+                }
+            }
+        })
+    [pscustomobject]@{ Html = $htmlPath; Results = $resultPath; Scores = $scorePath; Rules = $rulePath }
+}
+
+function Get-GPOBenchmarkRuleSet {
+    # Rules of the curated catalogs plus the imported baseline; the default profile is the baseline when one is given.
+    [CmdletBinding()]
+    param([string]$BaselinePath, [string]$BaselineName, [string[]]$CatalogPath, [string[]]$Profile)
+
+    $rule = @(Get-GPOBenchmarkCatalog -Path $CatalogPath)
+    $name = $BaselineName
+    if ($BaselinePath) {
+        if (-not $name) { $name = Split-Path -Path (Resolve-Path -LiteralPath $BaselinePath).ProviderPath -Leaf }
+        $rule += @(ConvertFrom-GPOBaseline -Path $BaselinePath -Name $name)
+    }
+    $profileName = if ($Profile) { @($Profile) } elseif ($name) { @($name) } else { @('MS-Baseline') }
+    [pscustomobject]@{ Rule = $rule; Profile = $profileName; BaselineName = $name }
+}
+
+function Invoke-GPOSecurityBenchmark {
+    <#
+    .SYNOPSIS
+        Rates the hardening of the GPOs that apply to domain controllers and member servers against security benchmarks.
+    .DESCRIPTION
+        Evaluates the effective policy (the GPOs that really apply, in precedence order, with security filtering, disabled
+        sections and optional WMI filters) of computers or OUs against the benchmark profiles MS-Baseline, CIS-L1, CIS-L2 and STIG of the
+        built-in catalog and/or a Microsoft security baseline that you import from its GPO backups (-BaselinePath, for example from the
+        Microsoft Security Compliance Toolkit). The result is a score per system and profile with a grade, written as
+        SecurityBenchmark.html (own layout) and as CSV files for Excel and pivot tables (BenchmarkResults.csv, BenchmarkScores.csv,
+        BenchmarkRules.csv). Documented, justified deviations (-DeviationFile) count as met and appear with their justification.
+        Two sources: -RunPath evaluates a documentation run offline (OUs only: the computers' group membership is not known there),
+        otherwise the domain is queried live and computers can be evaluated one by one. The built-in catalog is a curated starter
+        set; it is not a certified CIS, STIG or BSI assessment.
+    .PARAMETER RunPath
+        Run folder of New-GPODocumentation (needs Settings.csv, Inventory.csv, EffectivePolicy.csv and LinkTargets.csv). Evaluates OUs, no domain access needed.
+    .PARAMETER Computer
+        Computers to evaluate (live): the GPOs are resolved with security filtering for each computer.
+    .PARAMETER TargetOu
+        Distinguished names of OUs (or the domain) to evaluate as a whole. Default without -Computer: the Domain Controllers OU.
+    .PARAMETER Role
+        DomainController or MemberServer. Default: found from the computer (primary group) or from the OU name.
+    .PARAMETER Profile
+        Profiles to evaluate: MS-Baseline (default), CIS-L1, CIS-L2, STIG or the name of the imported baseline.
+    .PARAMETER BaselinePath
+        Folder with the GPO backups of a security baseline. Each setting of the baseline becomes a check that expects exactly its value.
+    .PARAMETER BaselineName
+        Profile name of the imported baseline (default: name of the folder).
+    .PARAMETER CatalogPath
+        Own catalog files or folders (JSON) instead of the built-in catalog.
+    .PARAMETER DeviationFile
+        CSV with documented deviations (RuleId, Reason, optional Target, Profile, ApprovedBy, ExpiresOn).
+    .PARAMETER EvaluateWmiFilter
+        Evaluate the WMI filters on the computers (live, needs administrator rights on them).
+    .PARAMETER OutputPath
+        Folder for the report and CSV files. Default: a Benchmark_<timestamp> folder in the run folder or in the current folder.
+    .PARAMETER CustomerName
+        Customer or project name shown in the report.
+    .PARAMETER Domain
+        DNS name of the domain (live). Default: the domain of the local computer.
+    .PARAMETER Server
+        Domain controller to use (live).
+    .PARAMETER Credential
+        Account for the target domain (live), e.g. from an admin forest.
+    .PARAMETER Quiet
+        Suppress the console summary.
+    .EXAMPLE
+        Invoke-GPOSecurityBenchmark -RunPath .\GPODocumentation\corp.local\20261209-080000 -Profile MS-Baseline, CIS-L1
+    .EXAMPLE
+        Invoke-GPOSecurityBenchmark -Computer DC01, SRV01 -BaselinePath D:\Baselines\WS2022 -BaselineName MS-WS2022 -DeviationFile .\Deviations.csv
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [ValidateScript({ if (Test-Path -LiteralPath $_ -PathType Container) { $true } else { throw "The run folder '$_' does not exist." } })]
+        [string]$RunPath,
+
+        [ValidateNotNullOrEmpty()]
+        [string[]]$Computer,
+
+        [ValidateNotNullOrEmpty()]
+        [string[]]$TargetOu,
+
+        [ValidateSet('DomainController', 'MemberServer')]
+        [string]$Role,
+
+        [ValidateNotNullOrEmpty()]
+        [string[]]$Profile,
+
+        [ValidateScript({ if (Test-Path -LiteralPath $_ -PathType Container) { $true } else { throw "The baseline folder '$_' does not exist." } })]
+        [string]$BaselinePath,
+
+        [ValidateNotNullOrEmpty()]
+        [string]$BaselineName,
+
+        [string[]]$CatalogPath,
+
+        [ValidateScript({ if (Test-Path -LiteralPath $_ -PathType Leaf) { $true } else { throw "The deviation file '$_' does not exist." } })]
+        [string]$DeviationFile,
+
+        [switch]$EvaluateWmiFilter,
+
+        [ValidateScript({ Assert-FolderPath $_ })]
+        [string]$OutputPath,
+
+        [ValidateLength(0, 100)]
+        [string]$CustomerName,
+
+        [ValidateScript({ Assert-DnsHostName $_ 'domain name' })]
+        [string]$Domain,
+
+        [ValidateScript({ Assert-DnsHostName $_ 'server name' })]
+        [string]$Server,
+
+        [pscredential]$Credential,
+
+        [switch]$Quiet
+    )
+
+    if ($RunPath -and ($Computer -or $Domain -or $Server -or $Credential -or $EvaluateWmiFilter)) {
+        throw 'A run folder is evaluated offline: it cannot be combined with -Computer, -Domain, -Server, -Credential or -EvaluateWmiFilter. Evaluate computers live without -RunPath.'
+    }
+    Assert-ValidCredential -Credential $Credential
+    $set = Get-GPOBenchmarkRuleSet -BaselinePath $BaselinePath -BaselineName $BaselineName -CatalogPath $CatalogPath -Profile $Profile
+    $deviation = @(if ($DeviationFile) { Import-GPOBenchmarkDeviation -Path $DeviationFile })
+    if ($OutputPath) { $OutputPath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($OutputPath) }
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $origin = 'Curated starter catalog of the module' + $(if ($CatalogPath) { ' (replaced by your catalog files)' } else { '' }) +
+    $(if ($set.BaselineName) { '; imported baseline: ' + $set.BaselineName } else { '' }) + '. Not a certified CIS, DISA STIG or BSI assessment.'
+    $info = @{
+        Domain = ''; CustomerName = $CustomerName; Generated = (Get-Date).ToString('yyyy-MM-dd HH:mm'); Origin = $origin
+        Version = [string]$ExecutionContext.SessionState.Module.Version
+    }
+
+    if ($RunPath) {
+        $run = Import-GPORun -Path $RunPath
+        $info.Domain = $run.Domain
+        $effectiveFile = Join-Path $run.Path 'EffectivePolicy.csv'
+        if (-not (Test-Path -LiteralPath $effectiveFile)) { throw "'$($run.Path)' has no EffectivePolicy.csv." }
+        $effective = @(Import-Csv -LiteralPath $effectiveFile -Delimiter ';' -Encoding UTF8)
+        $permissions = @{}
+        $permissionFile = Join-Path $run.Path 'Permissions.csv'
+        if (Test-Path -LiteralPath $permissionFile) {
+            foreach ($row in (Import-Csv -LiteralPath $permissionFile -Delimiter ';' -Encoding UTF8)) {
+                $key = $row.GpoId.ToLowerInvariant()
+                if (-not $permissions.ContainsKey($key)) { $permissions[$key] = [System.Collections.Generic.List[object]]::new() }
+                $permissions[$key].Add([pscustomobject]@{ Sid = $row.Sid; Name = $row.Name; Permission = $row.Permission; Denied = ($row.Denied -eq 'True') })
+            }
+        }
+        $inventory = @(foreach ($gpo in $run.Inventory) {
+                $key = $gpo.Id.ToLowerInvariant()
+                $copy = [ordered]@{}
+                foreach ($property in $gpo.PSObject.Properties) { $copy[$property.Name] = $property.Value }
+                if ($permissions.ContainsKey($key)) { $copy['Permissions'] = $permissions[$key].ToArray() }
+                if ($gpo.PSObject.Properties['SecurityFiltering']) { $copy['SecurityFiltering'] = @($gpo.SecurityFiltering) }
+                [pscustomobject]$copy
+            })
+        $targetDn = @($run.LinkTargets | Where-Object { $_.Scope -ne 'Site' } | ForEach-Object { $_.DistinguishedName })
+        $domainDn = @($run.LinkTargets | Where-Object { $_.Scope -eq 'Domain' } | ForEach-Object { $_.DistinguishedName } | Select-Object -First 1)
+        if (-not $domainDn) { $domainDn = @($targetDn | Sort-Object Length | Select-Object -First 1) }
+        $ou = if ($TargetOu) { $TargetOu } else { @($targetDn | Where-Object { $_ -match '^OU=Domain Controllers,' } | Select-Object -First 1) }
+        if (-not $ou) { throw 'No OU to evaluate: specify -TargetOu (the Domain Controllers OU was not found in the run).' }
+        $settingsById = @{}
+        foreach ($row in $run.Settings) {
+            if (-not $settingsById.ContainsKey($row.GpoId)) { $settingsById[$row.GpoId] = [System.Collections.Generic.List[object]]::new() }
+            $settingsById[$row.GpoId].Add($row)
+        }
+        $reader = { param($id) if ($settingsById.ContainsKey($id)) { $settingsById[$id].ToArray() } else { @() } }.GetNewClosure()
+        $roleParameter = @{}
+        if ($Role) { $roleParameter.Role = $Role }
+        $assessment = Invoke-GPOBenchmarkAssessment -TargetOu $ou @roleParameter -Inventory $inventory -EffectiveOrder $effective -ContainerDn $targetDn -DomainDn ([string]$domainDn[0]) `
+            -GetSetting $reader -Rule $set.Rule -Profile $set.Profile -Deviation $deviation
+        if (-not $OutputPath) { $OutputPath = Join-Path $run.Path 'Benchmark' }
+    } else {
+        foreach ($required in 'GroupPolicy', 'ActiveDirectory') {
+            if (-not (Get-Module -ListAvailable -Name $required)) { throw "Module '$required' not found. Install the RSAT tools (Group Policy Management + AD PowerShell)." }
+            Import-Module $required -ErrorAction Stop
+        }
+        $target = Resolve-GPOTarget -Domain $Domain -Server $Server -Credential $Credential
+        $info.Domain = $target.Domain
+        $parameters = @{
+            Domain = $target.Domain; Server = $target.Server; Credential = $Credential; Computer = $Computer; TargetOu = $TargetOu; Role = $Role
+            EvaluateWmiFilter = $EvaluateWmiFilter; Rule = $set.Rule; Profile = $set.Profile; Deviation = $deviation
+        }
+        $assessment = Invoke-AsCredential -Credential $Credential -ArgumentList (, $parameters) -ScriptBlock {
+            param($p)
+            Invoke-GPOBenchmarkCore @p
+        }
+        if (-not $OutputPath) { $OutputPath = Join-Path (Join-Path (Get-Location).Path 'GPODocumentation') ('{0}\Benchmark_{1}' -f $target.Domain, $stamp) }
+    }
+
+    $files = Write-GPOBenchmarkFile -Path $OutputPath -Assessment $assessment -Rule $set.Rule -Info $info
+    if (-not $Quiet) { Show-GPOBenchmarkSummary -Assessment $assessment -Path $files.Html }
+    [pscustomobject]@{
+        Domain = $info.Domain; Profile = $set.Profile; ReportPath = $files.Html; ResultsPath = $files.Results; ScoresPath = $files.Scores; RulesPath = $files.Rules
+        Score = @($assessment.Score | Where-Object { $_.Category -eq '(All)' } | Select-Object Target, Role, Profile, Checks, Pass, Fail, NotConfigured, Accepted, Score, ScoreConfigured, Grade)
+        Result = $assessment.Result
+    }
+}
+
+function Invoke-GPOBenchmarkCore {
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$Domain,
+        [Parameter(Mandatory)][string]$Server,
+        [pscredential]$Credential,
+        [string[]]$Computer,
+        [string[]]$TargetOu,
+        [string]$Role,
+        [switch]$EvaluateWmiFilter,
+        [Parameter(Mandatory)][object[]]$Rule,
+        [Parameter(Mandatory)][string[]]$Profile,
+        [object[]]$Deviation = @()
+    )
+
+    $common = @{ Domain = $Domain; Server = $Server }
+    $adCredential = @{}
+    if ($Credential) { $adCredential.Credential = $Credential }
+    $inventory = @(Get-GPOInventory @common)
+    $containers = @(Get-GPOContainerInventory @common @adCredential)
+    $effective = @(Get-GPOEffectiveOrder -Container $containers)
+    $containerDn = @($containers | Where-Object { $_.Scope -ne 'Site' } | ForEach-Object { $_.DistinguishedName })
+    $domainDn = [string](@($containers | Where-Object { $_.Scope -eq 'Domain' } | ForEach-Object { $_.DistinguishedName } | Select-Object -First 1)[0])
+    $wmiFilter = @()
+    if (@($inventory | Where-Object { $_.WmiFilterName }).Count -gt 0) {
+        try { $wmiFilter = @(Get-GPOWmiFilterInventory @common) } catch { Write-Warning "The WMI filters could not be read: $($_.Exception.Message)" }
+    }
+    $context = @(foreach ($name in @($Computer | Where-Object { $_ })) { Get-GPOComputerContext -ComputerName $name @common })
+    $ou = @($TargetOu | Where-Object { $_ })
+    if ($context.Count -eq 0 -and $ou.Count -eq 0) {
+        $ou = @($containerDn | Where-Object { $_ -match '^OU=Domain Controllers,' } | Select-Object -First 1)
+        if ($ou.Count -eq 0) { throw 'No target: specify -Computer or -TargetOu (the Domain Controllers OU was not found).' }
+    }
+    $nameById = @{}
+    foreach ($gpo in $inventory) { $nameById[([string]$gpo.Id).ToLowerInvariant()] = $gpo.DisplayName }
+    $reader = {
+        param($id)
+        $applied = [pscustomobject]@{ GPOName = $nameById[$id]; GPOID = $id }
+        @(Get-GroupPolicySettings -AppliedGPOs @($applied) @common)
+    }
+    $roleParameter = @{}
+    if ($Role) { $roleParameter.Role = $Role }
+    Invoke-GPOBenchmarkAssessment -Computer $context -TargetOu $ou @roleParameter -Inventory $inventory -EffectiveOrder $effective -ContainerDn $containerDn -DomainDn $domainDn `
+        -WmiFilter $wmiFilter -EvaluateWmi:$EvaluateWmiFilter -GetSetting $reader -Rule $Rule -Profile $Profile -Deviation $Deviation
+}
+
+function Invoke-GPOBenchmarkForRun {
+    <#
+    .SYNOPSIS
+        Runs the benchmark with the data of a running documentation and writes the report files into the run folder.
+    .DESCRIPTION
+        Used by New-GPODocumentation -Benchmark. The GPO settings, inventory (with permissions), links and WMI filters are the
+        ones that were just read, so the benchmark costs no additional GPO report. Computers are resolved from AD; without computers and
+        OUs the Domain Controllers OU is evaluated.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject with Assessment, Files and Summary (one line for the index)
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$RunPath,
+        [Parameter(Mandatory)][string]$Domain,
+        [Parameter(Mandatory)][string]$Server,
+        [string]$CustomerName,
+        [Parameter(Mandatory)][object[]]$Inventory,
+        [Parameter(Mandatory)][object[]]$EffectiveOrder,
+        [Parameter(Mandatory)][object[]]$Container,
+        [Parameter(Mandatory)][hashtable]$SettingsById,
+        [AllowEmptyCollection()][object[]]$WmiFilter = @(),
+        [string[]]$Profile,
+        [string[]]$Computer,
+        [string[]]$TargetOu,
+        [string]$BaselinePath,
+        [string]$BaselineName,
+        [string]$DeviationFile,
+        [switch]$EvaluateWmi
+    )
+
+    $set = Get-GPOBenchmarkRuleSet -BaselinePath $BaselinePath -BaselineName $BaselineName -Profile $Profile
+    $deviation = @(if ($DeviationFile) { Import-GPOBenchmarkDeviation -Path $DeviationFile })
+    $containerDn = @($Container | Where-Object { $_.Scope -ne 'Site' } | ForEach-Object { $_.DistinguishedName })
+    $domainDn = [string](@($Container | Where-Object { $_.Scope -eq 'Domain' } | ForEach-Object { $_.DistinguishedName } | Select-Object -First 1)[0])
+    $common = @{ Domain = $Domain; Server = $Server }
+    $context = @(foreach ($name in @($Computer | Where-Object { $_ })) { Get-GPOComputerContext -ComputerName $name @common })
+    $ou = @($TargetOu | Where-Object { $_ })
+    if ($context.Count -eq 0 -and $ou.Count -eq 0) {
+        $ou = @($containerDn | Where-Object { $_ -match '^OU=Domain Controllers,' } | Select-Object -First 1)
+        if ($ou.Count -eq 0) { throw 'No benchmark target: specify -BenchmarkComputer or -BenchmarkTargetOu (the Domain Controllers OU was not found).' }
+    }
+    $lookup = @{}
+    foreach ($key in $SettingsById.Keys) { $lookup[([string]$key).ToLowerInvariant()] = $SettingsById[$key] }
+    $reader = { param($id) if ($lookup.ContainsKey($id)) { @($lookup[$id]) } else { @() } }.GetNewClosure()
+    $assessment = Invoke-GPOBenchmarkAssessment -Computer $context -TargetOu $ou -Inventory $Inventory -EffectiveOrder $EffectiveOrder -ContainerDn $containerDn -DomainDn $domainDn `
+        -WmiFilter $WmiFilter -EvaluateWmi:$EvaluateWmi -GetSetting $reader -Rule $set.Rule -Profile $set.Profile -Deviation $deviation
+    $origin = 'Curated starter catalog of the module' + $(if ($set.BaselineName) { '; imported baseline: ' + $set.BaselineName } else { '' }) + '. Not a certified CIS, DISA STIG or BSI assessment.'
+    $info = @{
+        Domain = $Domain; CustomerName = $CustomerName; Generated = (Get-Date).ToString('yyyy-MM-dd HH:mm'); Origin = $origin
+        Version = [string]$ExecutionContext.SessionState.Module.Version
+    }
+    $files = Write-GPOBenchmarkFile -Path $RunPath -Assessment $assessment -Rule $set.Rule -Info $info
+    $line = @($assessment.Score | Where-Object { $_.Category -eq '(All)' } | ForEach-Object { '{0} / {1}: {2} % ({3})' -f $_.Target, $_.Profile, (Format-GPOBenchmarkScore $_.Score), $_.Grade }) -join '; '
+    [pscustomobject]@{ Assessment = $assessment; Files = $files; Summary = $line }
+}
+
+function Show-GPOBenchmarkSummary {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][pscustomobject]$Assessment, [Parameter(Mandatory)][string]$Path)
+
+    Write-ConsoleSection -Title 'Security benchmark'
+    $overall = @($Assessment.Score | Where-Object { $_.Category -eq '(All)' })
+    $row = @($overall | ForEach-Object {
+            , @($_.Target, $_.Role, $_.Profile, ('{0} %' -f (Format-GPOBenchmarkScore $_.Score)), $_.Grade, $_.Pass, $_.Fail, $_.NotConfigured, $_.Accepted)
+        })
+    $color = @($overall | ForEach-Object { switch ($_.Grade) { 'A' { 'Green' } 'B' { 'Green' } 'C' { 'Yellow' } default { 'Red' } } })
+    Write-ConsoleTable -Column 'System', 'Role', 'Profile', 'Score', 'Grade', 'Pass', 'Fail', 'NotCfg', 'Accepted' -Row $row -RowColor $color
+    Write-ConsoleLine ''
+    Write-ConsoleLine ('  Report: {0}' -f $Path)
+}
+
+#endregion
+
 # Only the commands an administrator uses on their own are exported. Everything else is an internal building block
 # (listed in docs/reference.md); the tests reach it through GPODocumentation.TestHelper.ps1.
 Export-ModuleMember -Function @(
@@ -6681,7 +8262,7 @@ Export-ModuleMember -Function @(
     # compare
     'Compare-GPODocumentation', 'Compare-GPO', 'Compare-GPOReportFile', 'Compare-GroupPolicySettings',
     # analyze
-    'Get-EmptyGPO', 'Get-GPOCpassword', 'Get-GPORegistryPolicy', 'Get-GPOEffectivePolicy',
+    'Get-EmptyGPO', 'Get-GPOCpassword', 'Get-GPORegistryPolicy', 'Get-GPOEffectivePolicy', 'Invoke-GPOSecurityBenchmark',
     # integrity and housekeeping
     'Test-GPODocumentationIntegrity', 'Write-GPORunManifest', 'Remove-GPOOldRun',
     # console views of existing results

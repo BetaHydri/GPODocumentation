@@ -56,7 +56,7 @@ $null = New-Item -ItemType Directory -Path $moduleFolder -Force
 foreach ($file in "$moduleName.psm1", "$moduleName.psd1", 'LICENSE', 'README.md', 'README.de.md', 'CHANGELOG.md') {
     Copy-Item -LiteralPath (Join-Path $repositoryRoot $file) -Destination $moduleFolder
 }
-foreach ($folder in 'docs', 'Examples') {
+foreach ($folder in 'docs', 'Examples', 'Benchmarks') {
     Copy-Item -LiteralPath (Join-Path $repositoryRoot $folder) -Destination $moduleFolder -Recurse
 }
 

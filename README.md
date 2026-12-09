@@ -18,6 +18,10 @@ It can document another forest/domain from an admin forest account.
 - **Security and hygiene checks** (`cpassword`, delegation, dangling links) and setting conflicts
   ([Findings](docs/findings.md))
 - **Registry values** (key, value name, type, data) of administrative templates ([Settings](docs/settings.md))
+- **Effective policy** of a computer or user from AD: security filtering (groups, deny), WMI filters, disabled sections
+  ([Effective policy](docs/effective-policy.md))
+- **Security benchmark** of domain controllers and member servers (Microsoft baseline, CIS, STIG or your own baseline),
+  scored in an HTML report and CSV files for Excel ([Security benchmark](docs/benchmark.md))
 - **Another forest or domain** from an admin forest account ([Cross-forest](docs/cross-forest.md))
 - **Batch operation**: several domains and forests from one admin host with one JSON file
   ([Batch operation](docs/batch.md))
@@ -70,6 +74,8 @@ The documentation has one document per topic in [docs/](docs/README.md), each in
 | `GPOMetadata.csv` | [Manual fields](docs/metadata.md) |
 | Security checks and conflicts | [Findings](docs/findings.md) |
 | Registry values and comments | [Settings](docs/settings.md) |
+| Which GPOs apply to a computer or user (security filtering, WMI filters) | [Effective policy](docs/effective-policy.md) |
+| Security benchmark: score and report for hardening | [Security benchmark](docs/benchmark.md) |
 | `Summary.json`, manifest, clean-up | [Automation](docs/automation.md) |
 | Console output and input checks | [Console and validation](docs/console-and-validation.md) |
 | Commands, notes, tests | [Reference](docs/reference.md) |

@@ -75,6 +75,7 @@ flowchart TD
 | --- | --- |
 | [Vergleichen](compare.de.md) | Zwei Assessments, zwei GPOs, GPOs aus Dateien und Baselines, zwei Server, GPOs ohne Einstellungen |
 | [Wirksame Richtlinie](effective-policy.de.md) | Welche GPOs auf einen Computer oder Benutzer wirken: Sicherheitsfilterung (Gruppen), WMI-Filter, deaktivierte Bereiche |
+| [Security-Benchmark](benchmark.de.md) | Score und Bericht zur Härtung von Domain Controllern und Member Servern (Microsoft-Baseline, CIS, STIG, eigene Baseline), CSV-Dateien für Excel |
 
 ### Betrieb im großen Maßstab
 

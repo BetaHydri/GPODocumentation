@@ -19,6 +19,10 @@ Admin-Forest einen anderen Forest bzw. eine andere Domäne dokumentieren.
 - **Sicherheits- und Hygiene-Prüfungen** (`cpassword`, Delegation, hängende Links) und Einstellungskonflikte
   ([Prüfungen](docs/findings.de.md))
 - **Registry-Werte** (Schlüssel, Wertname, Typ, Daten) Administrativer Vorlagen ([Einstellungen](docs/settings.de.md))
+- **Wirksame Richtlinie** eines Computers oder Benutzers aus dem AD: Sicherheitsfilterung (Gruppen, Deny), WMI-Filter, deaktivierte Bereiche
+  ([Wirksame Richtlinie](docs/effective-policy.de.md))
+- **Security-Benchmark** für Domain Controller und Member Server (Microsoft-Baseline, CIS, STIG oder eigene Baseline), bewertet in einem
+  HTML-Bericht und CSV-Dateien für Excel ([Security-Benchmark](docs/benchmark.de.md))
 - **Anderer Forest oder andere Domäne** mit einem Admin-Forest-Konto ([Cross-Forest](docs/cross-forest.de.md))
 - **Batch-Betrieb**: mehrere Domänen und Forests von einem Admin-Host mit einer JSON-Datei
   ([Batch-Betrieb](docs/batch.de.md))
@@ -71,6 +75,8 @@ Die Dokumentation hat je Thema ein Dokument in [docs/](docs/README.de.md), jewei
 | `GPOMetadata.csv` | [Manuelle Felder](docs/metadata.de.md) |
 | Sicherheitsprüfungen und Konflikte | [Prüfungen](docs/findings.de.md) |
 | Registry-Werte und Kommentare | [Einstellungen](docs/settings.de.md) |
+| Welche GPOs auf einen Computer oder Benutzer wirken (Sicherheitsfilterung, WMI-Filter) | [Wirksame Richtlinie](docs/effective-policy.de.md) |
+| Security-Benchmark: Score und Bericht zur Härtung | [Security-Benchmark](docs/benchmark.de.md) |
 | `Summary.json`, Manifest, Aufräumen | [Automatisierung](docs/automation.de.md) |
 | Konsolenausgabe und Eingabeprüfung | [Konsole und Eingabeprüfung](docs/console-and-validation.de.md) |
 | Befehle, Hinweise, Tests | [Referenz](docs/reference.de.md) |

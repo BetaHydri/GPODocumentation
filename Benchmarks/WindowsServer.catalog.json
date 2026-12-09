@@ -1,0 +1,648 @@
+{
+    "Name": "Windows Server curated starter catalog",
+    "Description": "Own, short check definitions for domain controllers and member servers (Windows Server 2019, 2022 and 2025). The Profiles say which benchmark family recommends the value: MS-Baseline (Microsoft security baseline), CIS-L1 and CIS-L2 (CIS Benchmark levels, L2 includes L1) and STIG (DISA). Wording and values are the module's own summary; use -BaselinePath to test against the official Microsoft baseline GPO backups. Not a certified assessment.",
+    "Version": "1",
+    "Rules": [
+        {
+            "Id": "ACC-001", "Title": "Enforce password history", "Category": "Account policy", "DomainLevelOnly": true,
+            "Match": { "Type": "Account", "Name": "PasswordHistorySize" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AtLeast", "Value": 24 } ]
+        },
+        {
+            "Id": "ACC-002", "Title": "Maximum password age", "Category": "Account policy", "DomainLevelOnly": true,
+            "Match": { "Type": "Account", "Name": "MaximumPasswordAge" },
+            "Expect": [
+                { "Profiles": ["CIS-L1"], "Operator": "AtMost", "Value": 365, "NotZero": true },
+                { "Profiles": ["STIG"], "Operator": "AtMost", "Value": 60, "NotZero": true }
+            ]
+        },
+        {
+            "Id": "ACC-003", "Title": "Minimum password age", "Category": "Account policy", "Severity": "Low", "DomainLevelOnly": true,
+            "Match": { "Type": "Account", "Name": "MinimumPasswordAge" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AtLeast", "Value": 1 } ]
+        },
+        {
+            "Id": "ACC-004", "Title": "Minimum password length", "Category": "Account policy", "Severity": "High", "DomainLevelOnly": true,
+            "Match": { "Type": "Account", "Name": "MinimumPasswordLength" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AtLeast", "Value": 14 } ]
+        },
+        {
+            "Id": "ACC-005", "Title": "Password must meet complexity requirements", "Category": "Account policy", "Severity": "High", "DomainLevelOnly": true,
+            "Match": { "Type": "Account", "Name": "PasswordComplexity" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "ACC-006", "Title": "Store passwords using reversible encryption", "Category": "Account policy", "Severity": "High", "DomainLevelOnly": true,
+            "Match": { "Type": "Account", "Name": "ClearTextPassword" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 0 } ]
+        },
+        {
+            "Id": "ACC-007", "Title": "Account lockout duration", "Category": "Account policy", "DomainLevelOnly": true,
+            "Match": { "Type": "Account", "Name": "LockoutDuration" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "AtLeast", "Value": 15, "AllowZero": true } ]
+        },
+        {
+            "Id": "ACC-008", "Title": "Account lockout threshold", "Category": "Account policy", "DomainLevelOnly": true,
+            "Match": { "Type": "Account", "Name": "LockoutBadCount" },
+            "Expect": [
+                { "Profiles": ["CIS-L1"], "Operator": "AtMost", "Value": 5, "NotZero": true },
+                { "Profiles": ["STIG"], "Operator": "AtMost", "Value": 3, "NotZero": true }
+            ]
+        },
+        {
+            "Id": "ACC-009", "Title": "Reset account lockout counter after", "Category": "Account policy", "Severity": "Low", "DomainLevelOnly": true,
+            "Match": { "Type": "Account", "Name": "ResetLockoutCount" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "AtLeast", "Value": 15 } ]
+        },
+        {
+            "Id": "KRB-001", "Title": "Maximum lifetime for user ticket (hours)", "Category": "Kerberos policy", "Roles": ["DomainController"], "DomainLevelOnly": true,
+            "Match": { "Type": "Account", "Name": "MaxTicketAge" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "AtMost", "Value": 10, "NotZero": true } ]
+        },
+        {
+            "Id": "KRB-002", "Title": "Maximum lifetime for service ticket (minutes)", "Category": "Kerberos policy", "Roles": ["DomainController"], "DomainLevelOnly": true,
+            "Match": { "Type": "Account", "Name": "MaxServiceAge" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "AtMost", "Value": 600, "NotZero": true } ]
+        },
+        {
+            "Id": "KRB-003", "Title": "Maximum lifetime for user ticket renewal (days)", "Category": "Kerberos policy", "Severity": "Low", "Roles": ["DomainController"], "DomainLevelOnly": true,
+            "Match": { "Type": "Account", "Name": "MaxRenewAge" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "AtMost", "Value": 7, "NotZero": true } ]
+        },
+        {
+            "Id": "KRB-004", "Title": "Maximum tolerance for computer clock synchronization (minutes)", "Category": "Kerberos policy", "Severity": "Low", "Roles": ["DomainController"], "DomainLevelOnly": true,
+            "Match": { "Type": "Account", "Name": "MaxClockSkew" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "AtMost", "Value": 5, "NotZero": true } ]
+        },
+        {
+            "Id": "KRB-005", "Title": "Enforce user logon restrictions", "Category": "Kerberos policy", "Roles": ["DomainController"], "DomainLevelOnly": true,
+            "Match": { "Type": "Account", "Name": "TicketValidateClient" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "NET-001", "Title": "Do not store LAN Manager hash values", "Category": "Network security", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Control\\Lsa", "ValueName": "NoLMHash" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "NET-002", "Title": "LAN Manager authentication level: send NTLMv2 only, refuse LM and NTLM", "Category": "Network security", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Control\\Lsa", "ValueName": "LmCompatibilityLevel" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 5 } ]
+        },
+        {
+            "Id": "NET-003", "Title": "Do not allow anonymous enumeration of SAM accounts", "Category": "Network security",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Control\\Lsa", "ValueName": "RestrictAnonymousSAM" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "NET-004", "Title": "Do not allow anonymous enumeration of SAM accounts and shares", "Category": "Network security",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Control\\Lsa", "ValueName": "RestrictAnonymous" },
+            "Expect": [ { "Profiles": ["CIS-L2", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "NET-005", "Title": "Let Everyone permissions apply to anonymous users", "Category": "Network security",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Control\\Lsa", "ValueName": "EveryoneIncludesAnonymous" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "Equals", "Value": 0 } ]
+        },
+        {
+            "Id": "NET-006", "Title": "Limit local account use of blank passwords to console logon only", "Category": "Network security",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Control\\Lsa", "ValueName": "LimitBlankPasswordUse" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "NET-007", "Title": "Microsoft network server: digitally sign communications (always)", "Category": "SMB and LDAP signing", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\LanmanServer\\Parameters", "ValueName": "RequireSecuritySignature" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "NET-008", "Title": "Microsoft network client: digitally sign communications (always)", "Category": "SMB and LDAP signing", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\LanmanWorkstation\\Parameters", "ValueName": "RequireSecuritySignature" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "NET-009", "Title": "Send unencrypted password to third-party SMB servers", "Category": "SMB and LDAP signing", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\LanmanWorkstation\\Parameters", "ValueName": "EnablePlainTextPassword" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 0 } ]
+        },
+        {
+            "Id": "NET-010", "Title": "Domain controller: LDAP server signing requirements = Require signing", "Category": "SMB and LDAP signing", "Severity": "High", "Roles": ["DomainController"],
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\NTDS\\Parameters", "ValueName": "LDAPServerIntegrity" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 2 } ]
+        },
+        {
+            "Id": "NET-011", "Title": "Network security: LDAP client signing requirements = Negotiate signing or higher", "Category": "SMB and LDAP signing",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\LDAP", "ValueName": "LDAPClientIntegrity" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AtLeast", "Value": 1 } ]
+        },
+        {
+            "Id": "NET-012", "Title": "Domain member: digitally encrypt or sign secure channel data (always)", "Category": "Secure channel",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\Netlogon\\Parameters", "ValueName": "RequireSignOrSeal" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "NET-013", "Title": "Domain member: digitally encrypt secure channel data (when possible)", "Category": "Secure channel", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\Netlogon\\Parameters", "ValueName": "SealSecureChannel" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "NET-014", "Title": "Domain member: digitally sign secure channel data (when possible)", "Category": "Secure channel", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\Netlogon\\Parameters", "ValueName": "SignSecureChannel" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "NET-015", "Title": "Domain member: require strong (Windows 2000 or later) session key", "Category": "Secure channel",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\Netlogon\\Parameters", "ValueName": "RequireStrongKey" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "NET-016", "Title": "Domain member: disable machine account password changes", "Category": "Secure channel", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\Netlogon\\Parameters", "ValueName": "DisablePasswordChange" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "Equals", "Value": 0 } ]
+        },
+        {
+            "Id": "NET-017", "Title": "Domain member: maximum machine account password age (days)", "Category": "Secure channel", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\Netlogon\\Parameters", "ValueName": "MaximumPasswordAge" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "AtMost", "Value": 30, "NotZero": true } ]
+        },
+        {
+            "Id": "NET-018", "Title": "Minimum session security for NTLM SSP based clients", "Category": "Network security",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Control\\Lsa\\MSV1_0", "ValueName": "NTLMMinClientSec" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 537395200 } ]
+        },
+        {
+            "Id": "NET-019", "Title": "Minimum session security for NTLM SSP based servers", "Category": "Network security",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Control\\Lsa\\MSV1_0", "ValueName": "NTLMMinServerSec" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 537395200 } ]
+        },
+        {
+            "Id": "NET-020", "Title": "Allow PKU2U authentication requests to use online identities", "Category": "Network security", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Control\\Lsa\\pku2u", "ValueName": "AllowOnlineID" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "Equals", "Value": 0 } ]
+        },
+        {
+            "Id": "NET-021", "Title": "Kerberos: encryption types allowed (AES128, AES256, future types)", "Category": "Network security",
+            "Match": { "Type": "Registry", "Key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Kerberos\\Parameters", "ValueName": "SupportedEncryptionTypes" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "Equals", "Value": 2147483640 } ]
+        },
+        {
+            "Id": "NET-022", "Title": "Restrict anonymous access to named pipes and shares", "Category": "Network security",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\LanmanServer\\Parameters", "ValueName": "RestrictNullSessAccess" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "NET-023", "Title": "Allow Local System to use computer identity for NTLM", "Category": "Network security", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Control\\Lsa", "ValueName": "UseMachineId" },
+            "Expect": [ { "Profiles": ["CIS-L1"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "NET-024", "Title": "SMB 1.0 server disabled", "Category": "Legacy protocols", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\LanmanServer\\Parameters", "ValueName": "SMB1" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 0 } ]
+        },
+        {
+            "Id": "NET-025", "Title": "SMB 1.0 client driver disabled (mrxsmb10 start = 4)", "Category": "Legacy protocols", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\mrxsmb10", "ValueName": "Start" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 4 } ]
+        },
+        {
+            "Id": "NET-026", "Title": "WDigest authentication disabled (no clear-text credentials in memory)", "Category": "Legacy protocols", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Control\\SecurityProviders\\WDigest", "ValueName": "UseLogonCredential" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 0 } ]
+        },
+        {
+            "Id": "NET-027", "Title": "Enable insecure guest logons disabled", "Category": "Legacy protocols",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows\\LanmanWorkstation", "ValueName": "AllowInsecureGuestAuth" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 0 } ]
+        },
+        {
+            "Id": "NET-028", "Title": "Turn off multicast name resolution (LLMNR)", "Category": "Legacy protocols", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows NT\\DNSClient", "ValueName": "EnableMulticast" },
+            "Expect": [ { "Profiles": ["CIS-L1"], "Operator": "Equals", "Value": 0 } ]
+        },
+        {
+            "Id": "NET-029", "Title": "UNC hardening for \\\\*\\NETLOGON (mutual authentication and integrity)", "Category": "Network security", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows\\NetworkProvider\\HardenedPaths", "ValueName": "\\\\*\\NETLOGON" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Contains", "Values": ["RequireMutualAuthentication=1", "RequireIntegrity=1"] } ]
+        },
+        {
+            "Id": "NET-030", "Title": "UNC hardening for \\\\*\\SYSVOL (mutual authentication and integrity)", "Category": "Network security", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows\\NetworkProvider\\HardenedPaths", "ValueName": "\\\\*\\SYSVOL" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Contains", "Values": ["RequireMutualAuthentication=1", "RequireIntegrity=1"] } ]
+        },
+        {
+            "Id": "NET-031", "Title": "Allow Print Spooler to accept client connections disabled", "Category": "Print spooler", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows NT\\Printers", "ValueName": "RegisterSpoolerRemoteRpcEndPoint" },
+            "Expect": [ { "Profiles": ["CIS-L1"], "Operator": "Equals", "Value": 2 } ]
+        },
+        {
+            "Id": "NET-032", "Title": "Print Spooler service disabled on domain controllers", "Category": "Print spooler", "Severity": "High", "Roles": ["DomainController"],
+            "Match": { "Type": "Service", "Name": "Spooler" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "Equals", "Value": "Disabled" } ]
+        },
+        {
+            "Id": "SEC-001", "Title": "Force audit policy subcategory settings to override category settings", "Category": "Security options",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Control\\Lsa", "ValueName": "SCENoApplyLegacyAuditPolicy" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "SEC-002", "Title": "User Account Control: run all administrators in Admin Approval Mode", "Category": "User Account Control", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "ValueName": "EnableLUA" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "SEC-003", "Title": "User Account Control: elevation prompt for administrators = consent on the secure desktop", "Category": "User Account Control",
+            "Match": { "Type": "Registry", "Key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "ValueName": "ConsentPromptBehaviorAdmin" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 2 } ]
+        },
+        {
+            "Id": "SEC-004", "Title": "User Account Control: Admin Approval Mode for the built-in Administrator account", "Category": "User Account Control",
+            "Match": { "Type": "Registry", "Key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "ValueName": "FilterAdministratorToken" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "SEC-005", "Title": "User Account Control: switch to the secure desktop when prompting for elevation", "Category": "User Account Control",
+            "Match": { "Type": "Registry", "Key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "ValueName": "PromptOnSecureDesktop" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "SEC-006", "Title": "User Account Control: elevation prompt for standard users = automatically deny", "Category": "User Account Control", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "ValueName": "ConsentPromptBehaviorUser" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "Equals", "Value": 0 } ]
+        },
+        {
+            "Id": "SEC-007", "Title": "Interactive logon: machine inactivity limit (seconds)", "Category": "Security options", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "ValueName": "InactivityTimeoutSecs" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "AtMost", "Value": 900, "NotZero": true } ]
+        },
+        {
+            "Id": "SEC-008", "Title": "Interactive logon: do not display last signed-in user name", "Category": "Security options", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "ValueName": "DontDisplayLastUserName" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "SEC-009", "Title": "Interactive logon: do not require CTRL+ALT+DEL disabled", "Category": "Security options", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "ValueName": "DisableCAD" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 0 } ]
+        },
+        {
+            "Id": "SEC-010", "Title": "Interactive logon: message text for users attempting to log on", "Category": "Security options", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "ValueName": "LegalNoticeText" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "NotEmpty" } ]
+        },
+        {
+            "Id": "SEC-011", "Title": "Interactive logon: message title for users attempting to log on", "Category": "Security options", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "ValueName": "LegalNoticeCaption" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "NotEmpty" } ]
+        },
+        {
+            "Id": "SEC-012", "Title": "Enable Structured Exception Handling Overwrite Protection (SEHOP)", "Category": "Security options",
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Control\\Session Manager\\kernel", "ValueName": "DisableExceptionChainValidation" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 0 } ]
+        },
+        {
+            "Id": "WIN-001", "Title": "Default AutoRun behavior: do not execute any autorun commands", "Category": "Windows components",
+            "Match": { "Type": "Registry", "Key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", "ValueName": "NoAutorun" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "WIN-002", "Title": "Turn off AutoPlay on all drives", "Category": "Windows components",
+            "Match": { "Type": "Registry", "Key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", "ValueName": "NoDriveTypeAutoRun" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 255 } ]
+        },
+        {
+            "Id": "WIN-003", "Title": "Always install with elevated privileges disabled", "Category": "Windows components", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows\\Installer", "ValueName": "AlwaysInstallElevated" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 0 } ]
+        },
+        {
+            "Id": "WIN-004", "Title": "Turn on PowerShell script block logging", "Category": "Logging",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows\\PowerShell\\ScriptBlockLogging", "ValueName": "EnableScriptBlockLogging" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "WIN-005", "Title": "Include command line in process creation events", "Category": "Logging",
+            "Match": { "Type": "Registry", "Key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Audit", "ValueName": "ProcessCreationIncludeCmdLine_Enabled" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "WIN-006", "Title": "Security event log maximum size (KB)", "Category": "Logging",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows\\EventLog\\Security", "ValueName": "MaxSize" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AtLeast", "Value": 196608 } ]
+        },
+        {
+            "Id": "WIN-007", "Title": "Application event log maximum size (KB)", "Category": "Logging", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows\\EventLog\\Application", "ValueName": "MaxSize" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "AtLeast", "Value": 32768 } ]
+        },
+        {
+            "Id": "WIN-008", "Title": "System event log maximum size (KB)", "Category": "Logging", "Severity": "Low",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows\\EventLog\\System", "ValueName": "MaxSize" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "AtLeast", "Value": 32768 } ]
+        },
+        {
+            "Id": "REM-001", "Title": "WinRM client: allow Basic authentication disabled", "Category": "Remote access", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows\\WinRM\\Client", "ValueName": "AllowBasic" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 0 } ]
+        },
+        {
+            "Id": "REM-002", "Title": "WinRM service: allow Basic authentication disabled", "Category": "Remote access", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows\\WinRM\\Service", "ValueName": "AllowBasic" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 0 } ]
+        },
+        {
+            "Id": "REM-003", "Title": "WinRM client: allow unencrypted traffic disabled", "Category": "Remote access", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows\\WinRM\\Client", "ValueName": "AllowUnencryptedTraffic" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 0 } ]
+        },
+        {
+            "Id": "REM-004", "Title": "WinRM service: allow unencrypted traffic disabled", "Category": "Remote access", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows\\WinRM\\Service", "ValueName": "AllowUnencryptedTraffic" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 0 } ]
+        },
+        {
+            "Id": "REM-005", "Title": "Remote Desktop: require Network Level Authentication", "Category": "Remote access", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows NT\\Terminal Services", "ValueName": "UserAuthentication" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "REM-006", "Title": "Remote Desktop: set client connection encryption level to High", "Category": "Remote access",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\Windows NT\\Terminal Services", "ValueName": "MinEncryptionLevel" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "Equals", "Value": 3 } ]
+        },
+        {
+            "Id": "FW-001", "Title": "Windows Firewall: domain profile enabled", "Category": "Windows Firewall", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\WindowsFirewall\\DomainProfile", "ValueName": "EnableFirewall" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "FW-002", "Title": "Windows Firewall: private profile enabled", "Category": "Windows Firewall", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\WindowsFirewall\\PrivateProfile", "ValueName": "EnableFirewall" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "FW-003", "Title": "Windows Firewall: public profile enabled", "Category": "Windows Firewall", "Severity": "High",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\WindowsFirewall\\PublicProfile", "ValueName": "EnableFirewall" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "FW-004", "Title": "Windows Firewall: domain profile blocks inbound connections by default", "Category": "Windows Firewall",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\WindowsFirewall\\DomainProfile", "ValueName": "DefaultInboundAction" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "FW-005", "Title": "Windows Firewall: private profile blocks inbound connections by default", "Category": "Windows Firewall",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\WindowsFirewall\\PrivateProfile", "ValueName": "DefaultInboundAction" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "FW-006", "Title": "Windows Firewall: public profile blocks inbound connections by default", "Category": "Windows Firewall",
+            "Match": { "Type": "Registry", "Key": "Software\\Policies\\Microsoft\\WindowsFirewall\\PublicProfile", "ValueName": "DefaultInboundAction" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "Equals", "Value": 1 } ]
+        },
+        {
+            "Id": "UR-001", "Title": "Access this computer from the network (domain controller)", "Category": "User rights", "Severity": "High", "Roles": ["DomainController"],
+            "Match": { "Type": "Right", "Name": "SeNetworkLogonRight" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "MembersOnly", "Allowed": ["S-1-5-32-544", "S-1-5-11", "S-1-5-9"] } ]
+        },
+        {
+            "Id": "UR-002", "Title": "Access this computer from the network (member server)", "Category": "User rights", "Severity": "High", "Roles": ["MemberServer"],
+            "Match": { "Type": "Right", "Name": "SeNetworkLogonRight" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "MembersOnly", "Allowed": ["S-1-5-32-544", "S-1-5-11"] } ]
+        },
+        {
+            "Id": "UR-003", "Title": "Deny access to this computer from the network includes Guests", "Category": "User rights",
+            "Match": { "Type": "Right", "Name": "SeDenyNetworkLogonRight" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "MembersInclude", "Required": ["S-1-5-32-546"] } ]
+        },
+        {
+            "Id": "UR-004", "Title": "Deny log on locally includes Guests", "Category": "User rights", "Severity": "Low",
+            "Match": { "Type": "Right", "Name": "SeDenyInteractiveLogonRight" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "MembersInclude", "Required": ["S-1-5-32-546"] } ]
+        },
+        {
+            "Id": "UR-005", "Title": "Deny log on through Remote Desktop Services includes Guests", "Category": "User rights", "Severity": "Low",
+            "Match": { "Type": "Right", "Name": "SeDenyRemoteInteractiveLogonRight" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "MembersInclude", "Required": ["S-1-5-32-546"] } ]
+        },
+        {
+            "Id": "UR-006", "Title": "Deny log on as a batch job includes Guests", "Category": "User rights", "Severity": "Low",
+            "Match": { "Type": "Right", "Name": "SeDenyBatchLogonRight" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "MembersInclude", "Required": ["S-1-5-32-546"] } ]
+        },
+        {
+            "Id": "UR-007", "Title": "Deny log on as a service includes Guests", "Category": "User rights", "Severity": "Low",
+            "Match": { "Type": "Right", "Name": "SeDenyServiceLogonRight" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "MembersInclude", "Required": ["S-1-5-32-546"] } ]
+        },
+        {
+            "Id": "UR-008", "Title": "Access Credential Manager as a trusted caller: No One", "Category": "User rights", "Severity": "High",
+            "Match": { "Type": "Right", "Name": "SeTrustedCredManAccessPrivilege" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "MembersEmpty" } ]
+        },
+        {
+            "Id": "UR-009", "Title": "Act as part of the operating system: No One", "Category": "User rights", "Severity": "High",
+            "Match": { "Type": "Right", "Name": "SeTcbPrivilege" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "MembersEmpty" } ]
+        },
+        {
+            "Id": "UR-010", "Title": "Create a token object: No One", "Category": "User rights", "Severity": "High",
+            "Match": { "Type": "Right", "Name": "SeCreateTokenPrivilege" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "MembersEmpty" } ]
+        },
+        {
+            "Id": "UR-011", "Title": "Create permanent shared objects: No One", "Category": "User rights", "Severity": "Low",
+            "Match": { "Type": "Right", "Name": "SeCreatePermanentPrivilege" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "MembersEmpty" } ]
+        },
+        {
+            "Id": "UR-012", "Title": "Lock pages in memory: No One", "Category": "User rights",
+            "Match": { "Type": "Right", "Name": "SeLockMemoryPrivilege" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "MembersEmpty" } ]
+        },
+        {
+            "Id": "UR-013", "Title": "Modify an object label: No One", "Category": "User rights", "Severity": "Low",
+            "Match": { "Type": "Right", "Name": "SeRelabelPrivilege" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "MembersEmpty" } ]
+        },
+        {
+            "Id": "UR-014", "Title": "Debug programs: Administrators only", "Category": "User rights", "Severity": "High",
+            "Match": { "Type": "Right", "Name": "SeDebugPrivilege" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "MembersOnly", "Allowed": ["S-1-5-32-544"] } ]
+        },
+        {
+            "Id": "UR-015", "Title": "Take ownership of files or other objects: Administrators only", "Category": "User rights",
+            "Match": { "Type": "Right", "Name": "SeTakeOwnershipPrivilege" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "MembersOnly", "Allowed": ["S-1-5-32-544"] } ]
+        },
+        {
+            "Id": "UR-016", "Title": "Load and unload device drivers: Administrators only", "Category": "User rights",
+            "Match": { "Type": "Right", "Name": "SeLoadDriverPrivilege" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "MembersOnly", "Allowed": ["S-1-5-32-544"] } ]
+        },
+        {
+            "Id": "UR-017", "Title": "Enable computer and user accounts to be trusted for delegation (domain controller): Administrators only", "Category": "User rights", "Severity": "High", "Roles": ["DomainController"],
+            "Match": { "Type": "Right", "Name": "SeEnableDelegationPrivilege" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "MembersOnly", "Allowed": ["S-1-5-32-544"] } ]
+        },
+        {
+            "Id": "UR-018", "Title": "Enable computer and user accounts to be trusted for delegation (member server): No One", "Category": "User rights", "Severity": "High", "Roles": ["MemberServer"],
+            "Match": { "Type": "Right", "Name": "SeEnableDelegationPrivilege" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "MembersEmpty" } ]
+        },
+        {
+            "Id": "UR-019", "Title": "Synchronize directory service data: No One", "Category": "User rights", "Severity": "High", "Roles": ["DomainController"],
+            "Match": { "Type": "Right", "Name": "SeSyncAgentPrivilege" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "MembersEmpty" } ]
+        },
+        {
+            "Id": "UR-020", "Title": "Force shutdown from a remote system: Administrators only", "Category": "User rights", "Severity": "Low",
+            "Match": { "Type": "Right", "Name": "SeRemoteShutdownPrivilege" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "MembersOnly", "Allowed": ["S-1-5-32-544"] } ]
+        },
+        {
+            "Id": "UR-021", "Title": "Impersonate a client after authentication (domain controller)", "Category": "User rights", "Roles": ["DomainController"],
+            "Match": { "Type": "Right", "Name": "SeImpersonatePrivilege" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "MembersOnly", "Allowed": ["S-1-5-32-544", "S-1-5-6", "S-1-5-19", "S-1-5-20"] } ]
+        },
+        {
+            "Id": "UR-022", "Title": "Replace a process level token (domain controller)", "Category": "User rights", "Roles": ["DomainController"],
+            "Match": { "Type": "Right", "Name": "SeAssignPrimaryTokenPrivilege" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "MembersOnly", "Allowed": ["S-1-5-19", "S-1-5-20"] } ]
+        },
+        {
+            "Id": "UR-023", "Title": "Allow log on through Remote Desktop Services (domain controller): Administrators only", "Category": "User rights", "Roles": ["DomainController"],
+            "Match": { "Type": "Right", "Name": "SeRemoteInteractiveLogonRight" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "MembersOnly", "Allowed": ["S-1-5-32-544"] } ]
+        },
+        {
+            "Id": "AUD-001", "Title": "Audit Credential Validation", "Category": "Audit policy",
+            "Match": { "Type": "Audit", "Guid": "0CCE923F-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "SuccessAndFailure" } ]
+        },
+        {
+            "Id": "AUD-002", "Title": "Audit Kerberos Authentication Service", "Category": "Audit policy", "Roles": ["DomainController"],
+            "Match": { "Type": "Audit", "Guid": "0CCE9242-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "SuccessAndFailure" } ]
+        },
+        {
+            "Id": "AUD-003", "Title": "Audit Kerberos Service Ticket Operations", "Category": "Audit policy", "Roles": ["DomainController"],
+            "Match": { "Type": "Audit", "Guid": "0CCE9240-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "SuccessAndFailure" } ]
+        },
+        {
+            "Id": "AUD-004", "Title": "Audit Computer Account Management", "Category": "Audit policy",
+            "Match": { "Type": "Audit", "Guid": "0CCE9236-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "Success" } ]
+        },
+        {
+            "Id": "AUD-005", "Title": "Audit Directory Service Access", "Category": "Audit policy", "Roles": ["DomainController"],
+            "Match": { "Type": "Audit", "Guid": "0CCE923B-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "Failure" } ]
+        },
+        {
+            "Id": "AUD-006", "Title": "Audit Directory Service Changes", "Category": "Audit policy", "Roles": ["DomainController"],
+            "Match": { "Type": "Audit", "Guid": "0CCE923C-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "Success" } ]
+        },
+        {
+            "Id": "AUD-007", "Title": "Audit Security Group Management", "Category": "Audit policy",
+            "Match": { "Type": "Audit", "Guid": "0CCE9237-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "Success" } ]
+        },
+        {
+            "Id": "AUD-008", "Title": "Audit User Account Management", "Category": "Audit policy",
+            "Match": { "Type": "Audit", "Guid": "0CCE9235-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "SuccessAndFailure" } ]
+        },
+        {
+            "Id": "AUD-009", "Title": "Audit Process Creation", "Category": "Audit policy",
+            "Match": { "Type": "Audit", "Guid": "0CCE922B-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "Success" } ]
+        },
+        {
+            "Id": "AUD-010", "Title": "Audit Account Lockout", "Category": "Audit policy",
+            "Match": { "Type": "Audit", "Guid": "0CCE9217-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "Failure" } ]
+        },
+        {
+            "Id": "AUD-011", "Title": "Audit Logoff", "Category": "Audit policy", "Severity": "Low",
+            "Match": { "Type": "Audit", "Guid": "0CCE9216-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "Success" } ]
+        },
+        {
+            "Id": "AUD-012", "Title": "Audit Logon", "Category": "Audit policy",
+            "Match": { "Type": "Audit", "Guid": "0CCE9215-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "SuccessAndFailure" } ]
+        },
+        {
+            "Id": "AUD-013", "Title": "Audit Special Logon", "Category": "Audit policy",
+            "Match": { "Type": "Audit", "Guid": "0CCE921B-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "Success" } ]
+        },
+        {
+            "Id": "AUD-014", "Title": "Audit Audit Policy Change", "Category": "Audit policy",
+            "Match": { "Type": "Audit", "Guid": "0CCE922F-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "Success" } ]
+        },
+        {
+            "Id": "AUD-015", "Title": "Audit Authentication Policy Change", "Category": "Audit policy",
+            "Match": { "Type": "Audit", "Guid": "0CCE9230-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "Success" } ]
+        },
+        {
+            "Id": "AUD-016", "Title": "Audit Sensitive Privilege Use", "Category": "Audit policy",
+            "Match": { "Type": "Audit", "Guid": "0CCE9228-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "SuccessAndFailure" } ]
+        },
+        {
+            "Id": "AUD-017", "Title": "Audit IPsec Driver", "Category": "Audit policy", "Severity": "Low",
+            "Match": { "Type": "Audit", "Guid": "0CCE9213-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "SuccessAndFailure" } ]
+        },
+        {
+            "Id": "AUD-018", "Title": "Audit Security State Change", "Category": "Audit policy",
+            "Match": { "Type": "Audit", "Guid": "0CCE9210-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "Success" } ]
+        },
+        {
+            "Id": "AUD-019", "Title": "Audit Security System Extension", "Category": "Audit policy",
+            "Match": { "Type": "Audit", "Guid": "0CCE9211-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "Success" } ]
+        },
+        {
+            "Id": "AUD-020", "Title": "Audit System Integrity", "Category": "Audit policy",
+            "Match": { "Type": "Audit", "Guid": "0CCE9212-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "SuccessAndFailure" } ]
+        },
+        {
+            "Id": "AUD-021", "Title": "Audit Other Logon/Logoff Events", "Category": "Audit policy", "Severity": "Low",
+            "Match": { "Type": "Audit", "Guid": "0CCE921C-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "SuccessAndFailure" } ]
+        },
+        {
+            "Id": "AUD-022", "Title": "Audit Removable Storage", "Category": "Audit policy", "Severity": "Low",
+            "Match": { "Type": "Audit", "Guid": "0CCE9245-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "SuccessAndFailure" } ]
+        },
+        {
+            "Id": "AUD-023", "Title": "Audit MPSSVC Rule-Level Policy Change", "Category": "Audit policy", "Severity": "Low",
+            "Match": { "Type": "Audit", "Guid": "0CCE9232-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "SuccessAndFailure" } ]
+        },
+        {
+            "Id": "AUD-024", "Title": "Audit Other Policy Change Events", "Category": "Audit policy", "Severity": "Low",
+            "Match": { "Type": "Audit", "Guid": "0CCE9234-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "Failure" } ]
+        },
+        {
+            "Id": "AUD-025", "Title": "Audit Plug and Play Events", "Category": "Audit policy", "Severity": "Low",
+            "Match": { "Type": "Audit", "Guid": "0CCE9248-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "Success" } ]
+        },
+        {
+            "Id": "AUD-026", "Title": "Audit Other Account Management Events", "Category": "Audit policy", "Severity": "Low",
+            "Match": { "Type": "Audit", "Guid": "0CCE923A-69AE-11D9-BED3-505054503030" },
+            "Expect": [ { "Profiles": ["CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "Success" } ]
+        }
+    ]
+}

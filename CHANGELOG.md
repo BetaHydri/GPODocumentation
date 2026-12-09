@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Security benchmark.** `Invoke-GPOSecurityBenchmark` and `New-GPODocumentation -Benchmark` rate the hardening of domain controllers
+  and member servers against the profiles `MS-Baseline`, `CIS-L1`, `CIS-L2` and `STIG` of a curated starter catalog
+  (`Benchmarks\WindowsServer.catalog.json`, about 120 checks) and/or a Microsoft security baseline imported from its GPO backups
+  (`-BaselinePath`, expects exactly the baseline values). The effective policy decides: precedence, security filtering of the computer,
+  disabled sections, optional WMI filters; account policies of a domain controller count only from the domain GPO. Statuses `Pass`, `Fail`,
+  `NotConfigured`, `Accepted`; severity weighted score with grade, plus a score of only the configured checks. Documented, justified
+  deviations (`-DeviationFile`, with approver and expiry) count as met. Output: `SecurityBenchmark.html` (own layout), `BenchmarkResults.csv`,
+  `BenchmarkScores.csv` and `BenchmarkRules.csv` (flat, with numeric `Weight` and `Compliant` for Excel pivot tables); the run index links
+  the report and `Summary.json` has a `Benchmark` section. Own catalogs with `-CatalogPath`.
+  See [docs/benchmark.md](docs/benchmark.md). Not yet passed through by `Invoke-GPODocumentationBatch`.
 - **`Get-GPOEffectivePolicy`**: shows which GPOs apply to computers or users and why a linked GPO does not apply, from
   Active Directory alone. It evaluates **security filtering** (apply and read permission against the token groups of
   the computer or user, nested groups and deny entries included; edit rights alone do not apply a GPO), a disabled

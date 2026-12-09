@@ -8,7 +8,7 @@ Alle exportierten Befehle mit dem Dokument, das sie erklärt, die allgemeinen Hi
 
 ## Befehlsübersicht
 
-Das Modul exportiert 19 Befehle, nämlich die, die ein Administrator sinnvoll einzeln nutzt. Alle haben Hilfe im
+Das Modul exportiert 20 Befehle, nämlich die, die ein Administrator sinnvoll einzeln nutzt. Alle haben Hilfe im
 Quelltext mit Beschreibung, Beispielen und Parameterbeschreibungen (`Get-Help <Befehl> -Full`; ein Test erzwingt das).
 Einstellungskonflikte sind Teil jedes Laufs (`Conflicts.csv`, siehe [Prüfungen](findings.de.md)) und kein eigener
 Befehl.
@@ -31,6 +31,7 @@ arbeiten nur mit lokalen Dateien und brauchen keine Domäne. Details zu den Verg
 | `Get-GPOCpassword` | SYSVOL-Scan auf GPP-`cpassword` (MS14-025) | [Prüfungen](findings.de.md) |
 | `Get-GPORegistryPolicy` | Liest eine `registry.pol` (Schlüssel, Wertname, Typ, Daten) | [Einstellungen](settings.de.md) |
 | `Get-GPOEffectivePolicy` | Zeigt, welche GPOs auf Computer oder Benutzer wirken, mit Sicherheitsfilterung (Gruppen, Deny), deaktivierten Bereichen und WMI-Filtern; aus dem AD, ohne Zugriff auf den Client | [Wirksame Richtlinie](effective-policy.de.md) |
+| `Invoke-GPOSecurityBenchmark` | Bewertet die Härtung von Domain Controllern und Member Servern gegen Microsoft-Baseline, CIS, STIG oder eine importierte Baseline; Score und Note, HTML-Bericht, CSV-Dateien für Excel | [Security-Benchmark](benchmark.de.md) |
 | `Test-GPODocumentationIntegrity`, `Write-GPORunManifest` | SHA-256-Manifest eines Laufs prüfen bzw. schreiben | [Automatisierung](automation.de.md) |
 | `Remove-GPOOldRun` | Löscht alte Läufe, behält die neuesten n | [Automatisierung](automation.de.md) |
 | `Send-GPODocumentationNotification` | Sendet Änderungen und neue kritische Findings an Teams, Slack, ServiceNow, Jira, PagerDuty, Opsgenie, Splunk oder einen beliebigen JSON-Webhook | [Benachrichtigungen](notifications.de.md) |
@@ -47,6 +48,7 @@ Befehle oben. Sie sind für Entwickler gedacht; die Tests erreichen sie über `G
 | --- | --- | --- |
 | Datenerfassung | `Get-GPOInventory`, `Get-GPOContainerInventory`, `Get-GPOSiteContainerInventory`, `ConvertFrom-GPLink`, `ConvertTo-GPOLinkRow`, `Get-GPOEffectiveOrder`, `Get-GPOWmiFilterInventory`, `ConvertFrom-GPOWmiFilterRule` | GPOs, Verknüpfungen, Verknüpfungsziele (Domäne, OUs, Sites) und WMI-Filter lesen; effektive Reihenfolge berechnen |
 | Wirksame Richtlinie | `Get-GPOComputerContext`, `Get-GPOUserContext`, `Test-GPOSecurityFilter`, `Test-GPOWmiFilter`, `Get-GPOAppliedPolicy`, `Invoke-GPOEffectivePolicyCore` | Token-Gruppen eines Computers oder Benutzers, Sicherheitsfilterung, Auswertung von WMI-Filtern, GPOs, die auf einen Computer oder Benutzer wirken |
+| Security-Benchmark | `Get-GPOBenchmarkCatalog`, `ConvertFrom-GPOBaseline`, `Import-GPOBenchmarkDeviation`, `ConvertTo-GPOBenchmarkSetting`, `Get-GPOBenchmarkEffectiveSetting`, `Test-GPOBenchmarkExpectation`, `Get-GPOOuPolicy`, `Invoke-GPOBenchmarkTarget`, `Invoke-GPOBenchmarkAssessment`, `Invoke-GPOBenchmarkCore`, `Invoke-GPOBenchmarkForRun`, `Get-GPOBenchmarkScore`, `New-GPOBenchmarkPage`, `Write-GPOBenchmarkFile` | Katalog- und Baseline-Import, normalisierte Einstellungen, Auswertung, Scores, Bericht und CSV-Dateien |
 | Reports und Backup | `Export-GPOReportSet`, `ConvertFrom-GPOReportXml`, `Backup-GPOSet` | Native HTML-/XML-Reports, Report-Parsing, GPO-Backup |
 | Einstellungen | `Get-GPOSettingRow`, `Compare-GPOSettingRow`, `Get-GPORegistrySettingRow`, `Get-GPOReportRegistryRow`, `Get-GPORegistryRowBatch`, `Get-GroupPolicySettings`, `Get-AppliedGroupPolicies` | Einstellungen abflachen und vergleichen, Registry-Werte lesen (auch parallel), Remote-RSoP: welche GPOs auf einen Server wirken |
 | Analyse | `Get-GPOFinding`, `Get-GPOSettingConflict` | Sicherheits-Findings und Einstellungskonflikte |

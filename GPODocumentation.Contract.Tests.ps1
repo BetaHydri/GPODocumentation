@@ -451,6 +451,25 @@ Describe 'End to end with contract-enforcing mocks' {
                 ForEach-Object { "$($_.MessageData)" }) -join "`n"
     }
 
+    It 'rates the hardening with -Benchmark, links the report in the index and never breaks the documentation' {
+        $out = Join-Path $TestDrive 'bench'
+        $warnings = $null
+        $result = New-GPODocumentation -OutputPath $out -Domain 'f.local' -Quiet -SkipSysvolScan -Benchmark -BenchmarkTargetOu 'OU=Clients,DC=f,DC=local' -BenchmarkProfile CIS-L1 -WarningVariable warnings
+        $warnings | Should -BeNullOrEmpty -Because (($warnings | ForEach-Object { "$_" }) -join '; ')
+        foreach ($file in 'SecurityBenchmark.html', 'BenchmarkResults.csv', 'BenchmarkScores.csv', 'BenchmarkRules.csv') { Test-Path (Join-Path $result.RunPath $file) | Should -BeTrue -Because $file }
+        (Get-Content -LiteralPath (Join-Path $result.RunPath 'index.html') -Raw) | Should -Match 'href="SecurityBenchmark.html"'
+        $summary = Get-Content -LiteralPath (Join-Path $result.RunPath 'Summary.json') -Raw | ConvertFrom-Json
+        @($summary.Benchmark).Count | Should -Be 1
+        $summary.Benchmark[0].Profile | Should -Be 'CIS-L1'
+        (Test-GPODocumentationIntegrity -RunPath $result.RunPath -Quiet) | Should -BeTrue
+
+        $broken = New-GPODocumentation -OutputPath $out -Domain 'f.local' -Quiet -SkipSysvolScan -Benchmark -BenchmarkTargetOu 'OU=Clients,DC=f,DC=local' -BenchmarkProfile Nope -WarningVariable brokenWarning 3>$null
+        $brokenWarning | Should -Match 'security benchmark failed.*Unknown benchmark profile'
+        Test-Path (Join-Path $broken.RunPath 'index.html') | Should -BeTrue
+        Test-Path (Join-Path $broken.RunPath 'SecurityBenchmark.html') | Should -BeFalse
+        { New-GPODocumentation -OutputPath $out -Domain 'f.local' -Quiet -BenchmarkProfile CIS-L1 } | Should -Throw '*need -Benchmark*'
+    }
+
     It 'documents without any warning (warnings would hide failing cmdlet calls)' {
         $script:Warnings | Should -BeNullOrEmpty -Because (($script:Warnings | ForEach-Object { "$_" }) -join '; ')
     }

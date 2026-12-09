@@ -18,6 +18,7 @@
         'Get-GPOCpassword'
         'Get-GPORegistryPolicy'
         'Get-GPOEffectivePolicy'
+        'Invoke-GPOSecurityBenchmark'
         'Test-GPODocumentationIntegrity'
         'Write-GPORunManifest'
         'Remove-GPOOldRun'

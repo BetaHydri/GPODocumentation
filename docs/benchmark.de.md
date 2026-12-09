@@ -1,0 +1,145 @@
+# Security-Benchmark: Härtung von Domain Controllern und Member Servern bewerten
+
+[English](benchmark.md) | Deutsch
+
+[Dokumentationsindex](README.de.md) > Security-Benchmark
+
+`Invoke-GPOSecurityBenchmark` (und `New-GPODocumentation -Benchmark`) bewertet, was die Gruppenrichtlinien, **die wirklich
+wirken**, auf Domain Controllern und Member Servern konfigurieren, gegen Benchmark-Profile. Das Ergebnis ist ein Score mit Note je
+System und Profil, ein eigener Bericht (`SecurityBenchmark.html`) und flache CSV-Dateien für Excel und Pivot-Tabellen.
+
+> Der eingebaute Katalog ist ein **kuratierter Startersatz** mit eigenen Formulierungen. Er ist eine technische Vorprüfung und kein
+> zertifiziertes Audit nach CIS, DISA STIG oder BSI. „Nicht konfiguriert“ heißt nur, dass keine GPO den Wert setzt; der
+> Betriebssystem-Standard oder eine lokale Einstellung kann trotzdem sicher sein. Der tatsächliche Zustand eines Systems
+> (Registry, `secedit`, `auditpol`) wird nicht gelesen.
+
+## Schnellstart
+
+```powershell
+# Offline: die Domain-Controller-OU eines vorhandenen Dokumentationslaufs bewerten
+Invoke-GPOSecurityBenchmark -RunPath D:\Docs\corp.local\20261209-080000 -Profile MS-Baseline, CIS-L1
+
+# Live: Computer einzeln bewerten (Sicherheitsfilterung jedes Computers wird berücksichtigt)
+Invoke-GPOSecurityBenchmark -Computer DC01, SRV01 -Profile MS-Baseline, CIS-L1, STIG
+
+# Gegen die offizielle Microsoft-Baseline testen (GPO-Backups des Security Compliance Toolkit)
+Invoke-GPOSecurityBenchmark -Computer DC01 -BaselinePath D:\Baselines\WS2022 -BaselineName MS-WS2022
+
+# Als Teil jedes Dokumentationslaufs
+New-GPODocumentation -OutputPath D:\Docs -Benchmark -BenchmarkProfile MS-Baseline, CIS-L1 `
+    -BenchmarkTargetOu 'OU=Domain Controllers,DC=corp,DC=local', 'OU=Server,DC=corp,DC=local'
+```
+
+Ohne `-Computer` und `-TargetOu` wird die Domain-Controller-OU bewertet. Schlägt der Benchmark in `New-GPODocumentation` fehl,
+erscheint nur eine Warnung; die Dokumentation wird nie abgebrochen.
+
+## Profile und Quellen
+
+| Profil | Bedeutung |
+| --- | --- |
+| `MS-Baseline` (Standard) | Einstellungen, die die Microsoft Security Baseline für Windows Server empfiehlt (kuratierter Katalog) |
+| `CIS-L1`, `CIS-L2` | CIS-Benchmark-Stufen; Level 2 enthält Level 1 |
+| `STIG` | DISA-STIG-Werte (teils strenger als CIS, zum Beispiel Kennwortalter 60 Tage, Sperre nach 3 Versuchen) |
+| Name einer importierten Baseline | `-BaselinePath`: **jede** Computereinstellung der Baseline-GPO-Backups wird zu einer Prüfung, die genau den Wert der Baseline erwartet |
+
+Als Referenz empfiehlt sich die Microsoft-Baseline, weil sie maßgeblich und je Betriebssystem verfügbar ist: Baseline der eigenen
+Windows-Server-Version aus dem Microsoft Security Compliance Toolkit laden, entpacken und `-BaselinePath` auf den Ordner mit den
+GPO-Backups zeigen lassen. Der GPO-Name bestimmt die Rolle: „Domain Controller“ gilt für Domain Controller, „Member Server“ für Member
+Server, „Domain Security“ (Kontorichtlinien) und alle übrigen Baseline-GPOs für beide. Eine importierte Baseline erwartet den exakten
+Wert und ist damit strenger als eine CIS-Regel wie „mindestens 14“. Die Baselines liefert das Modul nicht mit.
+
+## Wie ein System bewertet wird
+
+1. **Wirksame Richtlinie:** Die GPOs, die auf das System wirken, werden wie in [Wirksame Richtlinie](effective-policy.de.md) ermittelt:
+   Verknüpfungen, Enforced, Block Inheritance, **Sicherheitsfilterung des Computers** (mit verschachtelten Gruppen), deaktivierte
+   Computerkonfiguration und mit `-EvaluateWmiFilter` WMI-Filter. Bei einem OU-Ziel (`-TargetOu` oder `-RunPath`) sind die Computer nicht
+   bekannt, deshalb gilt eine auf Gruppen gefilterte GPO oder eine GPO mit WMI-Filter als *bedingt* und ist im Bericht markiert.
+2. **Rangfolge:** Die erste GPO in der Rangfolge, die eine Einstellung setzt, gewinnt; überstimmte GPOs stehen im Bericht.
+3. **Domain Controller:** Kontorichtlinien (Kennwort- und Sperrrichtlinie, Kerberos) zählen nur, wenn sie in einer GPO stehen, die an der
+   **Domäne** verknüpft ist. Steht der Wert nur in einer GPO der Domain-Controller-OU, ist die Prüfung „nicht konfiguriert“ und sagt warum.
+4. **Rolle:** Jede Prüfung gilt für Domain Controller, Member Server oder beide. Eine Prüfung der anderen Rolle wird nicht bewertet.
+
+Geprüft werden Registry-Werte (registry.pol und Sicherheitsoptionen), Konto- und Kerberos-Richtlinie, Benutzerrechte (mit den
+Mitglieds-SIDs), erweiterte Überwachungsrichtlinie (über die GUID der Unterkategorie, unabhängig von der GPMC-Sprache) und der Starttyp
+von Systemdiensten. Administrative Vorlagen werden über ihren Registry-Wert zugeordnet, die Anzeigesprache spielt also auch dort keine Rolle.
+
+## Status und Score
+
+| Status | Bedeutung |
+| --- | --- |
+| `Pass` | Eine GPO setzt den Wert wie erwartet |
+| `Fail` | Eine GPO setzt den Wert, aber nicht wie erwartet |
+| `NotConfigured` | Keine wirksame GPO setzt den Wert |
+| `Accepted` | `Fail` oder `NotConfigured`, aber eine dokumentierte, begründete Abweichung liegt vor (zählt als erfüllt) |
+
+Jede Prüfung hat eine Kritikalität (Hoch 3, Mittel 2, Niedrig 1). **Score** ist der gewichtete Anteil von `Pass` und `Accepted` an
+allen Prüfungen (`NotConfigured` zählt dagegen). **ScoreConfigured** lässt die `NotConfigured`-Prüfungen weg und misst nur, was die
+GPOs konfigurieren. Note: A ab 90, B ab 75, C ab 60, D ab 40, sonst E.
+
+## Abweichungsregister
+
+Kunden bauen ihre Härtung auf einer Baseline auf und weichen bewusst ab. Das wird in einer CSV dokumentiert (siehe
+[Examples/benchmark-deviations.sample.csv](../Examples/benchmark-deviations.sample.csv)) und mit `-DeviationFile` übergeben:
+
+| Spalte | Bedeutung |
+| --- | --- |
+| `RuleId` | Id der Prüfung (Spalte `RuleId` in `BenchmarkResults.csv`) |
+| `Reason` | Begründung (Pflicht) |
+| `Target` | Computer- oder OU-Name; `*` oder leer = alle |
+| `Profile` | Profil; `*` oder leer = alle |
+| `ApprovedBy` | Optional: wer es freigegeben hat |
+| `ExpiresOn` | Optional: Datum; eine abgelaufene Abweichung zählt nicht mehr und der Bericht sagt das |
+
+## Ausgabe
+
+| Datei | Inhalt |
+| --- | --- |
+| `SecurityBenchmark.html` | Eigenes Layout: Übersichtsmatrix, Scorecards, Kategorien, Abweichungen mit Soll und Ist, wirksamer GPO und Empfehlung, Methodik |
+| `BenchmarkResults.csv` | Eine Zeile je System, Profil und Prüfung |
+| `BenchmarkScores.csv` | Eine Zeile je System, Profil und Kategorie (und `(All)`) |
+| `BenchmarkRules.csv` | Die bewerteten Prüfungen (Id, Profil, Operator, Sollwert, Einstellung) |
+
+Die CSV-Dateien verwenden Semikolon und UTF-8 mit BOM, Excel öffnet sie direkt. `BenchmarkResults.csv` ist für Pivot-Tabellen gebaut:
+`Domain`, `Generated`, `Target`, `TargetType`, `Role`, `Profile`, `RuleId`, `Category`, `Title`, `Severity`, `Weight` (Zahl), `Status`,
+`Compliant` (1 = `Pass` oder `Accepted`, sonst 0), `Expected`, `Actual`, `SourceGpo`, `OverriddenGpo`, `Conditional`, `Reference`,
+`DeviationReason`, `Note`, `Setting`, `Remediation`, `Origin`. Beispiele: Zeilen = `Category`, Spalten = `Status`, Werte = Anzahl von
+`RuleId`; oder Zeilen = `Target`, Spalten = `Profile`, Werte = Mittelwert von `Compliant`. Die Score-Spalten in `BenchmarkScores.csv` verwenden
+das Dezimaltrennzeichen des Rechners, der die Datei geschrieben hat.
+
+In einem Dokumentationslauf landen die Dateien im Lauf-Ordner, `index.html` verlinkt den Bericht und `Summary.json` hat einen Abschnitt `Benchmark`.
+
+## Eigene Kataloge
+
+`-CatalogPath` lädt eigene JSON-Dateien statt des eingebauten Katalogs. Das Format entspricht
+[Benchmarks/WindowsServer.catalog.json](../Benchmarks/WindowsServer.catalog.json):
+
+```json
+{
+    "Name": "Meine Härtung",
+    "Rules": [
+        {
+            "Id": "MY-001", "Title": "SMB-Signierung erforderlich", "Category": "SMB", "Severity": "High",
+            "Roles": ["DomainController", "MemberServer"],
+            "Match": { "Type": "Registry", "Key": "System\\CurrentControlSet\\Services\\LanmanServer\\Parameters", "ValueName": "RequireSecuritySignature" },
+            "Expect": [ { "Profiles": ["Corp"], "Operator": "Equals", "Value": 1 } ]
+        }
+    ]
+}
+```
+
+`Match.Type`: `Registry` (`Key`, `ValueName`, optional `Hive`), `Account` (`Name`, zum Beispiel `MinimumPasswordLength`), `SysAccess`
+(`Name`), `Right` (`Name`, zum Beispiel `SeDebugPrivilege`), `Audit` (`Guid` der Unterkategorie) oder `Service` (`Name`).
+`Operator`: `Equals`, `NotEquals`, `AtLeast` (`AllowZero`), `AtMost` (`NotZero`), `Between` (`Min`, `Max`), `OneOf` (`Values`), `NotEmpty`,
+`Empty`, `Contains` (`Values`), `MembersEmpty`, `MembersOnly` (`Allowed`), `MembersInclude` (`Required`), `MembersExact` (`Allowed`) und
+`AuditFlags` (`Success`, `Failure` oder `SuccessAndFailure`). SID-Einträge dürfen mit `*` beginnen (`*-512` = Domain Admins jeder Domäne).
+Ein Fehler in einem Katalog nennt die Regel.
+
+## Grenzen
+
+- Der kuratierte Katalog ist ein Startersatz; die Werte folgen den öffentlichen Empfehlungen, sind aber keine Kopie eines Benchmarks.
+  Bitte gegen die Version des Benchmarks prüfen, gegenüber der Sie nachweisen müssen. IDs von CIS- oder STIG-Regeln sind bewusst nicht enthalten.
+- BSI IT-Grundschutz (SYS.1.2.3, APP.2.2) ist anforderungsbasiert und kennt keine Einstellungswerte; eine Zuordnungssicht ist geplant,
+  aber nicht Teil dieser Version.
+- Site-Links werden nicht modelliert. Das Ergebnis ist ein Modell aus dem Active Directory und keine Messung des Clients (siehe
+  [Wirksame Richtlinie](effective-policy.de.md)).
+- Der Batch-Betrieb (`Invoke-GPODocumentationBatch`) reicht die Benchmark-Parameter noch nicht weiter.

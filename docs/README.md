@@ -75,6 +75,7 @@ flowchart TD
 | --- | --- |
 | [Comparing](compare.md) | Two assessments, two GPOs, GPOs from files and baselines, two servers, GPOs without settings |
 | [Effective policy](effective-policy.md) | Which GPOs apply to a computer or user: security filtering (groups), WMI filters, disabled sections |
+| [Security benchmark](benchmark.md) | Score and report of the hardening of domain controllers and member servers (Microsoft baseline, CIS, STIG, own baseline), CSV files for Excel |
 
 ### Operating at scale
 

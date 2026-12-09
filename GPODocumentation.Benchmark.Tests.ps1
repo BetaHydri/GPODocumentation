@@ -1,0 +1,443 @@
+BeforeAll {
+    . (Join-Path $PSScriptRoot 'GPODocumentation.TestHelper.ps1')
+    $null = Import-GPODocumentationForTest -Root $PSScriptRoot
+
+    function New-TestSettingRow {
+        param($Setting, $Value, $Category = 'Sicherheitseinstellungen', $Scope = 'Computer', $Extension = 'Security')
+        [pscustomobject]@{ Scope = $Scope; Category = $Category; Extension = $Extension; Setting = $Setting; Value = $Value; Comment = '' }
+    }
+    function New-TestEffective {
+        param($Kind = 'Registry', $Value = $null, $Members = @())
+        [pscustomobject]@{ Key = 'k'; Kind = $Kind; Value = $Value; Members = @($Members); MemberNames = @(); Display = ''; Overridden = [System.Collections.Generic.List[string]]::new() }
+    }
+    function New-TestExpect {
+        param($Operator, $Value = $null, $Values = @(), $Min = $null, $Max = $null, [bool]$AllowZero = $false, [bool]$NotZero = $false, $Allowed = @(), $Required = @())
+        [pscustomobject]@{ Profiles = @('P'); Operator = $Operator; Value = $Value; Values = @($Values); Min = $Min; Max = $Max; AllowZero = $AllowZero; NotZero = $NotZero; Allowed = @($Allowed); Required = @($Required); Reference = '' }
+    }
+    function New-TestRule {
+        param($Id, $Key, $Expect, $Roles = @('DomainController', 'MemberServer'), $Severity = 'Medium', [bool]$DomainLevelOnly = $false, $Category = 'Cat', $MatchType = 'Registry')
+        [pscustomobject]@{
+            Id = $Id; Title = "Title $Id"; Category = $Category; Roles = $Roles; Severity = $Severity; DomainLevelOnly = $DomainLevelOnly
+            MatchType = $MatchType; Key = $Key; Expect = @($Expect); Remediation = ''; Reference = ''; Origin = 'test'
+        }
+    }
+    function New-TestPolicyRow {
+        param($Id, $Name, $Precedence, $State = 'Applied', $LinkedAt = 'OU=Domain Controllers,DC=f,DC=local')
+        [pscustomobject]@{ Computer = 'x'; Precedence = $Precedence; GpoId = $Id; GpoName = $Name; LinkedAt = $LinkedAt; Enforced = 'False'; State = $State; Reason = '' }
+    }
+}
+
+Describe 'ConvertTo-GPOBenchmarkSetting' {
+    It 'reads registry.pol rows (DWORD as number, HKLM only) and ignores delete actions' {
+        $dword = New-TestSettingRow -Setting 'HKLM\System\CurrentControlSet\Control\Lsa\NoLMHash' -Value 'REG_DWORD = 1' -Category 'Registry-Werte' -Extension 'registry.pol'
+        $item = @($dword | ConvertTo-GPOBenchmarkSetting)
+        $item.Count | Should -Be 1
+        $item[0].Key | Should -Be 'reg:hklm\system\currentcontrolset\control\lsa\nolmhash'
+        $item[0].Value | Should -Be 1
+        $item[0].Value | Should -BeOfType [long]
+        @(New-TestSettingRow -Setting 'HKCU\Software\X\Y' -Value 'REG_DWORD = 1' -Category 'Registry-Werte' | ConvertTo-GPOBenchmarkSetting).Count | Should -Be 0
+        @(New-TestSettingRow -Setting 'HKLM\Software\X\Y' -Value 'Delete value' -Category 'Registry-Werte' | ConvertTo-GPOBenchmarkSetting).Count | Should -Be 0
+    }
+
+    It 'normalizes security options with a registry key, with and without a localized display name' {
+        $plain = New-TestSettingRow -Setting 'MACHINE\System\CurrentControlSet\Control\Lsa\NoLMHash' -Value 'SettingNumber=1; Display/DisplayBoolean=true'
+        ($plain | ConvertTo-GPOBenchmarkSetting).Key | Should -Be 'reg:hklm\system\currentcontrolset\control\lsa\nolmhash'
+        $localized = New-TestSettingRow -Setting 'Netzwerksicherheit: LAN Manager' -Value 'KeyName=MACHINE\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel; SettingNumber=5; Display/Name=Netzwerksicherheit'
+        $item = $localized | ConvertTo-GPOBenchmarkSetting
+        $item.Key | Should -Be 'reg:hklm\system\currentcontrolset\control\lsa\lmcompatibilitylevel'
+        $item.Value | Should -Be 5
+    }
+
+    It 'normalizes account policy, system access settings, user rights, audit policy and services' {
+        (New-TestSettingRow -Setting 'MinimumPasswordLength' -Value 'SettingNumber=14; Type=Password' | ConvertTo-GPOBenchmarkSetting).Key | Should -Be 'account:minimumpasswordlength'
+        (New-TestSettingRow -Setting 'PasswordComplexity' -Value 'SettingBoolean=true; Type=Password' | ConvertTo-GPOBenchmarkSetting).Value | Should -Be 1
+        $sys = New-TestSettingRow -Setting 'SecurityOptions: EnableGuestAccount' -Value 'SystemAccessPolicyName=EnableGuestAccount; SettingNumber=0' | ConvertTo-GPOBenchmarkSetting
+        $sys.Key | Should -Be 'sys:enableguestaccount'
+        $right = New-TestSettingRow -Setting 'SeDebugPrivilege' -Value 'Member/SID=S-1-5-32-544; Member/Name=BUILTIN\Administrators; Member/SID=S-1-5-11; Member/Name=NT AUTHORITY\Authenticated Users' | ConvertTo-GPOBenchmarkSetting
+        $right.Key | Should -Be 'right:sedebugprivilege'
+        $right.Members | Should -Be @('S-1-5-32-544', 'S-1-5-11')
+        (New-TestSettingRow -Setting 'SeTcbPrivilege' -Value '' | ConvertTo-GPOBenchmarkSetting).Members.Count | Should -Be 0
+        $audit = New-TestSettingRow -Setting 'AuditSetting: System/Audit Logon' -Value 'SubcategoryGuid={0CCE9215-69AE-11D9-BED3-505054503030}; SettingValue=3; PolicyTarget=System' | ConvertTo-GPOBenchmarkSetting
+        $audit.Key | Should -Be 'audit:{0cce9215-69ae-11d9-bed3-505054503030}'
+        $audit.Value | Should -Be 3
+        $service = New-TestSettingRow -Setting 'Spooler' -Value 'StartupMode=Disabled' | ConvertTo-GPOBenchmarkSetting
+        $service.Key | Should -Be 'service:spooler'
+        $service.Value | Should -Be 'Disabled'
+    }
+
+    It 'ignores settings a benchmark cannot test and user scope is the caller''s business' {
+        @(New-TestSettingRow -Setting 'Turn off X' -Value 'State=Enabled' -Category 'Administrative Vorlagen' | ConvertTo-GPOBenchmarkSetting).Count | Should -Be 0
+    }
+}
+
+Describe 'Test-GPOBenchmarkExpectation' {
+    It 'compares numbers, booleans and text' {
+        (Test-GPOBenchmarkExpectation -Expect (New-TestExpect Equals 1) -Setting (New-TestEffective -Value 1)).Pass | Should -BeTrue
+        (Test-GPOBenchmarkExpectation -Expect (New-TestExpect Equals $true) -Setting (New-TestEffective -Value 1)).Pass | Should -BeTrue
+        (Test-GPOBenchmarkExpectation -Expect (New-TestExpect Equals 'Disabled') -Setting (New-TestEffective -Value 'disabled')).Pass | Should -BeTrue
+        (Test-GPOBenchmarkExpectation -Expect (New-TestExpect NotEquals 0) -Setting (New-TestEffective -Value 0)).Pass | Should -BeFalse
+        (Test-GPOBenchmarkExpectation -Expect (New-TestExpect OneOf -Values 1, 2) -Setting (New-TestEffective -Value 2)).Pass | Should -BeTrue
+        (Test-GPOBenchmarkExpectation -Expect (New-TestExpect Between -Min 1 -Max 5) -Setting (New-TestEffective -Value 6)).Pass | Should -BeFalse
+    }
+
+    It 'handles AtLeast with AllowZero and AtMost with NotZero (0 means unlimited or off)' {
+        $atLeast = New-TestExpect AtLeast 15 -AllowZero $true
+        (Test-GPOBenchmarkExpectation -Expect $atLeast -Setting (New-TestEffective -Value 0)).Pass | Should -BeTrue
+        (Test-GPOBenchmarkExpectation -Expect $atLeast -Setting (New-TestEffective -Value 10)).Pass | Should -BeFalse
+        $atMost = New-TestExpect AtMost 365 -NotZero $true
+        (Test-GPOBenchmarkExpectation -Expect $atMost -Setting (New-TestEffective -Value 0)).Pass | Should -BeFalse
+        (Test-GPOBenchmarkExpectation -Expect $atMost -Setting (New-TestEffective -Value 42)).Pass | Should -BeTrue
+        (Test-GPOBenchmarkExpectation -Expect $atMost -Setting (New-TestEffective -Value 42)).Expected | Should -Be '<= 365 (not 0)'
+    }
+
+    It 'checks user right members: only, include, empty, exact and SID patterns' {
+        $admins = 'S-1-5-32-544'
+        $domainAdmins = 'S-1-5-21-1-2-3-512'
+        (Test-GPOBenchmarkExpectation -Expect (New-TestExpect MembersOnly -Allowed $admins, '*-512') -Setting (New-TestEffective Right -Members $admins, $domainAdmins)).Pass | Should -BeTrue
+        $tooMany = Test-GPOBenchmarkExpectation -Expect (New-TestExpect MembersOnly -Allowed $admins) -Setting (New-TestEffective Right -Members $admins, 'S-1-5-32-550')
+        $tooMany.Pass | Should -BeFalse
+        $tooMany.Actual | Should -Be 'Administrators, Print Operators'
+        (Test-GPOBenchmarkExpectation -Expect (New-TestExpect MembersInclude -Required 'S-1-5-32-546') -Setting (New-TestEffective Right -Members 'S-1-5-32-546', $admins)).Pass | Should -BeTrue
+        (Test-GPOBenchmarkExpectation -Expect (New-TestExpect MembersInclude -Required 'S-1-5-32-546') -Setting (New-TestEffective Right -Members $admins)).Pass | Should -BeFalse
+        (Test-GPOBenchmarkExpectation -Expect (New-TestExpect MembersEmpty) -Setting (New-TestEffective Right)).Pass | Should -BeTrue
+        (Test-GPOBenchmarkExpectation -Expect (New-TestExpect MembersEmpty) -Setting (New-TestEffective Right -Members $admins)).Pass | Should -BeFalse
+        (Test-GPOBenchmarkExpectation -Expect (New-TestExpect MembersExact -Allowed $admins, 'S-1-5-11') -Setting (New-TestEffective Right -Members $admins)).Pass | Should -BeFalse
+        (Test-GPOBenchmarkExpectation -Expect (New-TestExpect MembersExact -Allowed $admins, 'S-1-5-11') -Setting (New-TestEffective Right -Members 'S-1-5-11', $admins)).Pass | Should -BeTrue
+    }
+
+    It 'checks audit flags as a minimum and reads text values' {
+        $success = New-TestExpect AuditFlags 'Success'
+        (Test-GPOBenchmarkExpectation -Expect $success -Setting (New-TestEffective Audit -Value 3)).Pass | Should -BeTrue
+        (Test-GPOBenchmarkExpectation -Expect $success -Setting (New-TestEffective Audit -Value 2)).Pass | Should -BeFalse
+        (Test-GPOBenchmarkExpectation -Expect (New-TestExpect AuditFlags 'SuccessAndFailure') -Setting (New-TestEffective Audit -Value 1)).Actual | Should -Be 'Success'
+        (Test-GPOBenchmarkExpectation -Expect (New-TestExpect Contains -Values 'RequireMutualAuthentication=1', 'RequireIntegrity=1') -Setting (New-TestEffective -Value 'RequireMutualAuthentication=1,RequireIntegrity=1')).Pass | Should -BeTrue
+        (Test-GPOBenchmarkExpectation -Expect (New-TestExpect NotEmpty) -Setting (New-TestEffective -Value '  ')).Pass | Should -BeFalse
+    }
+}
+
+Describe 'Get-GPOBenchmarkEffectiveSetting' {
+    BeforeAll {
+        $script:Settings = @{
+            'a' = @((New-TestSettingRow 'HKLM\Software\X\V' 'REG_DWORD = 1' 'Registry-Werte' -Extension 'registry.pol'), (New-TestSettingRow 'MinimumPasswordLength' 'SettingNumber=14; Type=Password'))
+            'b' = @((New-TestSettingRow 'HKLM\Software\X\V' 'REG_DWORD = 0' 'Registry-Werte' -Extension 'registry.pol'), (New-TestSettingRow 'MinimumPasswordLength' 'SettingNumber=7; Type=Password'))
+            'u' = @((New-TestSettingRow 'HKLM\Software\X\U' 'REG_DWORD = 9' 'Registry-Werte' -Scope 'User' -Extension 'registry.pol'))
+        }
+    }
+
+    It 'lets the GPO with the lowest precedence number win and lists the overridden ones' {
+        $policy = @((New-TestPolicyRow 'b' 'Second' 2), (New-TestPolicyRow 'a' 'First' 1), (New-TestPolicyRow 'u' 'User only' 3))
+        $map = Get-GPOBenchmarkEffectiveSetting -Policy $policy -SettingsByGpoId $script:Settings
+        $map['reg:hklm\software\x\v'].Value | Should -Be 1
+        $map['reg:hklm\software\x\v'].GpoName | Should -Be 'First'
+        $map['reg:hklm\software\x\v'].Overridden | Should -Contain 'Second'
+        $map.ContainsKey('reg:hklm\software\x\u') | Should -BeFalse -Because 'only the computer configuration counts'
+    }
+
+    It 'ignores GPOs that do not apply, flags conditional GPOs and can restrict to the domain level' {
+        $policy = @((New-TestPolicyRow 'a' 'First' 1 -State 'NotApplied'), (New-TestPolicyRow 'b' 'Second' 2 -State 'Conditional' -LinkedAt 'DC=f,DC=local'))
+        $map = Get-GPOBenchmarkEffectiveSetting -Policy $policy -SettingsByGpoId $script:Settings
+        $map['reg:hklm\software\x\v'].GpoName | Should -Be 'Second'
+        $map['reg:hklm\software\x\v'].Conditional | Should -BeTrue
+        $domain = Get-GPOBenchmarkEffectiveSetting -Policy @((New-TestPolicyRow 'a' 'First' 1), (New-TestPolicyRow 'b' 'Second' 2 -LinkedAt 'DC=f,DC=local')) -SettingsByGpoId $script:Settings -OnlyLinkedAt 'DC=f,DC=local'
+        $domain['account:minimumpasswordlength'].Value | Should -Be 7
+    }
+}
+
+Describe 'Benchmark catalog' {
+    It 'ships a valid catalog: unique ids, known operators, every rule has an expectation' {
+        $rule = @(Get-GPOBenchmarkCatalog)
+        $rule.Count | Should -BeGreaterThan 100
+        @($rule | Group-Object Id | Where-Object Count -gt 1).Count | Should -Be 0
+        foreach ($entry in $rule) { $entry.Key | Should -Match '^(reg|account|sys|right|audit|service):' }
+        $profiles = @($rule | ForEach-Object { $_.Expect } | ForEach-Object { $_.Profiles } | Select-Object -Unique)
+        $profiles | Should -Contain 'MS-Baseline'
+        $profiles | Should -Contain 'CIS-L1'
+        $profiles | Should -Contain 'STIG'
+    }
+
+    It 'builds the same keys as the setting normalization (UNC hardened paths with a backslash value name)' {
+        $rule = @(Get-GPOBenchmarkCatalog) | Where-Object Id -eq 'NET-029'
+        $rule.Key | Should -Be 'reg:hklm\software\policies\microsoft\windows\networkprovider\hardenedpaths\\\*\netlogon'
+        $row = New-TestSettingRow 'HKLM\Software\Policies\Microsoft\Windows\NetworkProvider\HardenedPaths\\\*\NETLOGON' 'REG_SZ = RequireMutualAuthentication=1,RequireIntegrity=1' 'Registry-Werte'
+        ($row | ConvertTo-GPOBenchmarkSetting).Key | Should -Be $rule.Key
+    }
+
+    It 'names the rule when a catalog is invalid' {
+        $path = Join-Path $TestDrive 'bad.json'
+        '{ "Rules": [ { "Id": "X-1", "Title": "t", "Match": { "Type": "Registry", "Key": "A", "ValueName": "B" }, "Expect": [ { "Profiles": ["P"], "Operator": "Bogus" } ] } ] }' | Set-Content -LiteralPath $path
+        { Get-GPOBenchmarkCatalog -Path $path } | Should -Throw "*Rule 'X-1': unknown Operator 'Bogus'*"
+        '{ "Rules": [ { "Id": "X-2", "Match": { "Type": "Nope" }, "Expect": [ { "Profiles": ["P"], "Operator": "Equals", "Value": 1 } ] } ] }' | Set-Content -LiteralPath $path
+        { Get-GPOBenchmarkCatalog -Path $path } | Should -Throw "*Rule 'X-2': unknown Match.Type*"
+        'not json' | Set-Content -LiteralPath $path
+        { Get-GPOBenchmarkCatalog -Path $path } | Should -Throw '*not valid JSON*'
+    }
+
+    It 'lets CIS-L2 fall back to the CIS-L1 expectation and rejects unknown profiles' {
+        $rule = New-TestRule 'R' 'reg:x' (New-TestExpect Equals 1)
+        $rule.Expect[0].Profiles = @('CIS-L1')
+        (Select-GPOBenchmarkExpectation -Rule $rule -Profile 'CIS-L2').Operator | Should -Be 'Equals'
+        Select-GPOBenchmarkExpectation -Rule $rule -Profile 'STIG' | Should -BeNullOrEmpty
+        { Assert-GPOBenchmarkProfile -Rule @($rule) -Profile 'Nope' } | Should -Throw "*Unknown benchmark profile 'Nope'. Available: CIS-L1*"
+    }
+}
+
+Describe 'ConvertFrom-GPOBaseline' {
+    BeforeAll {
+        function New-TestBaselineFolder {
+            param($Root, $Name, $Id)
+            $folder = Join-Path $Root "{$Id}"
+            $null = New-Item -ItemType Directory -Path $folder -Force
+            @"
+<?xml version="1.0" encoding="utf-16"?>
+<GPO xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://www.microsoft.com/GroupPolicy/Settings">
+  <Name>$Name</Name>
+  <Computer><Enabled>true</Enabled>
+    <ExtensionData>
+      <Extension xmlns:q1="http://www.microsoft.com/GroupPolicy/Settings/Security" xsi:type="q1:SecuritySettings">
+        <q1:Account><q1:Name>MinimumPasswordLength</q1:Name><q1:SettingNumber>14</q1:SettingNumber><q1:Type>Password</q1:Type></q1:Account>
+        <q1:SecurityOptions><q1:KeyName>MACHINE\System\CurrentControlSet\Control\Lsa\NoLMHash</q1:KeyName><q1:SettingNumber>1</q1:SettingNumber><q1:Display><q1:Name /><q1:Units /><q1:DisplayBoolean>true</q1:DisplayBoolean></q1:Display></q1:SecurityOptions>
+        <q1:UserRightsAssignment><q1:Name>SeDebugPrivilege</q1:Name><q1:Member><q1:SID>S-1-5-32-544</q1:SID><q1:Name>BUILTIN\Administrators</q1:Name></q1:Member></q1:UserRightsAssignment>
+        <q1:UserRightsAssignment><q1:Name>SeTcbPrivilege</q1:Name></q1:UserRightsAssignment>
+      </Extension>
+      <Name>Security</Name>
+    </ExtensionData>
+  </Computer>
+  <User><Enabled>true</Enabled></User>
+</GPO>
+"@ | Set-Content -LiteralPath (Join-Path $folder 'gpreport.xml') -Encoding Unicode
+        }
+        $script:BaselineRoot = Join-Path $TestDrive 'baseline'
+        New-TestBaselineFolder -Root (Join-Path $script:BaselineRoot 'GPOs') -Name 'MSFT Windows Server 2022 - Domain Controller' -Id 'AAAAAAAA-0000-0000-0000-000000000001'
+        New-TestBaselineFolder -Root (Join-Path $script:BaselineRoot 'GPOs') -Name 'MSFT Windows Server 2022 - Domain Security' -Id 'AAAAAAAA-0000-0000-0000-000000000002'
+    }
+
+    It 'turns every testable computer setting into a rule that expects exactly the baseline value, by role' {
+        $rule = @(ConvertFrom-GPOBaseline -Path $script:BaselineRoot -Name 'MS-WS2022')
+        $rule.Count | Should -Be 8
+        $dc = @($rule | Where-Object { $_.Roles -contains 'DomainController' -and $_.Roles.Count -eq 1 })
+        $dc.Count | Should -Be 4
+        ($dc | Where-Object Key -eq 'right:sedebugprivilege').Expect[0].Operator | Should -Be 'MembersExact'
+        ($dc | Where-Object Key -eq 'right:setcbprivilege').Expect[0].Operator | Should -Be 'MembersEmpty'
+        ($dc | Where-Object Key -eq 'reg:hklm\system\currentcontrolset\control\lsa\nolmhash').Expect[0].Value | Should -Be 1
+        $domain = @($rule | Where-Object { $_.Roles.Count -eq 2 -and $_.Key -eq 'account:minimumpasswordlength' })
+        $domain.Count | Should -Be 1
+        $domain[0].DomainLevelOnly | Should -BeTrue
+        $rule[0].Expect[0].Profiles | Should -Be 'MS-WS2022'
+    }
+
+    It 'explains an empty or wrong folder' {
+        $empty = Join-Path $TestDrive 'empty'
+        $null = New-Item -ItemType Directory -Path $empty
+        { ConvertFrom-GPOBaseline -Path $empty -Name 'X' } | Should -Throw '*contains no GPO backups*'
+        { ConvertFrom-GPOBaseline -Path (Join-Path $TestDrive 'missing') -Name 'X' } | Should -Throw '*is not a folder*'
+    }
+}
+
+Describe 'Import-GPOBenchmarkDeviation' {
+    It 'reads semicolon and comma files and marks expired deviations' {
+        $path = Join-Path $TestDrive 'dev.csv'
+        "RuleId;Reason;Target;ApprovedBy;ExpiresOn`nNET-001;Legacy app;DC01;J. Doe;2999-12-31`nNET-002;Old;*;;2000-01-01" | Set-Content -LiteralPath $path
+        $row = @(Import-GPOBenchmarkDeviation -Path $path)
+        $row.Count | Should -Be 2
+        $row[0].Target | Should -Be 'DC01'
+        $row[0].Expired | Should -BeFalse
+        $row[1].Expired | Should -BeTrue
+        "RuleId,Reason`nX-1,Because" | Set-Content -LiteralPath $path
+        @(Import-GPOBenchmarkDeviation -Path $path)[0].Profile | Should -Be '*'
+        "Rule;Why`nX;Y" | Set-Content -LiteralPath $path
+        { Import-GPOBenchmarkDeviation -Path $path } | Should -Throw "*needs the column 'RuleId'*"
+    }
+}
+
+Describe 'Invoke-GPOBenchmarkTarget and Get-GPOBenchmarkScore' {
+    BeforeAll {
+        $script:Rules = @(
+            (New-TestRule 'R-PASS' 'reg:hklm\software\x\pass' (New-TestExpect Equals 1) -Severity High)
+            (New-TestRule 'R-FAIL' 'reg:hklm\software\x\fail' (New-TestExpect Equals 1) -Severity High)
+            (New-TestRule 'R-NONE' 'reg:hklm\software\x\none' (New-TestExpect Equals 1) -Severity Medium)
+            (New-TestRule 'R-ACC' 'account:minimumpasswordlength' (New-TestExpect AtLeast 14) -Severity Low -DomainLevelOnly $true -MatchType 'Account')
+            (New-TestRule 'R-MSONLY' 'reg:hklm\software\x\ms' (New-TestExpect Equals 1) -Roles @('MemberServer'))
+        )
+        $script:Settings = @{
+            'a' = @(
+                (New-TestSettingRow 'HKLM\Software\X\Pass' 'REG_DWORD = 1' 'Registry-Werte' -Extension 'registry.pol'),
+                (New-TestSettingRow 'HKLM\Software\X\Fail' 'REG_DWORD = 0' 'Registry-Werte' -Extension 'registry.pol'),
+                (New-TestSettingRow 'MinimumPasswordLength' 'SettingNumber=7; Type=Password')
+            )
+        }
+        $script:Target = [pscustomobject]@{ Name = 'DC01'; Kind = 'Computer'; Role = 'DomainController'; Basis = 'b' }
+    }
+
+    It 'reports Pass, Fail and NotConfigured and skips rules of the other role' {
+        $result = @(Invoke-GPOBenchmarkTarget -Target $script:Target -Policy @(New-TestPolicyRow 'a' 'GPO A' 1) -SettingsByGpoId $script:Settings -Rule $script:Rules -Profile 'P' -DomainDn 'DC=f,DC=local')
+        ($result | Where-Object RuleId -eq 'R-PASS').Status | Should -Be 'Pass'
+        ($result | Where-Object RuleId -eq 'R-FAIL').Status | Should -Be 'Fail'
+        ($result | Where-Object RuleId -eq 'R-NONE').Status | Should -Be 'NotConfigured'
+        ($result | Where-Object RuleId -eq 'R-NONE').Actual | Should -Be '(not configured)'
+        ($result | Where-Object RuleId -eq 'R-PASS').SourceGpo | Should -Be 'GPO A'
+        ($result | Where-Object RuleId -eq 'R-PASS').Compliant | Should -Be 1
+        ($result | Where-Object RuleId -eq 'R-FAIL').Weight | Should -Be 3
+        $result.RuleId | Should -Not -Contain 'R-MSONLY'
+    }
+
+    It 'counts account policy of a domain controller only from a GPO linked at the domain' {
+        $dcLinked = @(Invoke-GPOBenchmarkTarget -Target $script:Target -Policy @(New-TestPolicyRow 'a' 'GPO A' 1) -SettingsByGpoId $script:Settings -Rule $script:Rules -Profile 'P' -DomainDn 'DC=f,DC=local')
+        $row = $dcLinked | Where-Object RuleId -eq 'R-ACC'
+        $row.Status | Should -Be 'NotConfigured'
+        $row.Note | Should -Match 'linked at the domain'
+        $domainLinked = @(Invoke-GPOBenchmarkTarget -Target $script:Target -Policy @(New-TestPolicyRow 'a' 'GPO A' 1 -LinkedAt 'DC=f,DC=local') -SettingsByGpoId $script:Settings -Rule $script:Rules -Profile 'P' -DomainDn 'DC=f,DC=local')
+        ($domainLinked | Where-Object RuleId -eq 'R-ACC').Status | Should -Be 'Fail'
+    }
+
+    It 'turns a deviation with justification into Accepted and ignores an expired one' {
+        $deviation = @(
+            [pscustomobject]@{ RuleId = 'R-FAIL'; Target = 'DC01'; Profile = '*'; Reason = 'Legacy app'; ApprovedBy = 'CISO'; ExpiresOn = $null; Expired = $false }
+            [pscustomobject]@{ RuleId = 'R-NONE'; Target = '*'; Profile = '*'; Reason = 'Old'; ApprovedBy = ''; ExpiresOn = (Get-Date).AddDays(-5); Expired = $true }
+        )
+        $result = @(Invoke-GPOBenchmarkTarget -Target $script:Target -Policy @(New-TestPolicyRow 'a' 'GPO A' 1) -SettingsByGpoId $script:Settings -Rule $script:Rules -Profile 'P' -DomainDn 'DC=f,DC=local' -Deviation $deviation)
+        $accepted = $result | Where-Object RuleId -eq 'R-FAIL'
+        $accepted.Status | Should -Be 'Accepted'
+        $accepted.DeviationReason | Should -Be 'Legacy app (CISO)'
+        $accepted.Compliant | Should -Be 1
+        $expired = $result | Where-Object RuleId -eq 'R-NONE'
+        $expired.Status | Should -Be 'NotConfigured'
+        $expired.Note | Should -Match 'expired'
+    }
+
+    It 'weights the score by severity and offers a score without the not configured checks' {
+        $result = @(Invoke-GPOBenchmarkTarget -Target $script:Target -Policy @(New-TestPolicyRow 'a' 'GPO A' 1 -LinkedAt 'DC=f,DC=local') -SettingsByGpoId $script:Settings -Rule $script:Rules -Profile 'P' -DomainDn 'DC=f,DC=local')
+        $score = @(Get-GPOBenchmarkScore -Result $result)
+        $all = $score | Where-Object Category -eq '(All)'
+        # High pass 3, High fail 3, Medium not configured 2, Low fail 1 => 3 / 9
+        $all.Checks | Should -Be 4
+        $all.Pass | Should -Be 1
+        $all.Fail | Should -Be 2
+        $all.NotConfigured | Should -Be 1
+        $all.Score | Should -Be 33.3
+        $all.ScoreConfigured | Should -Be 42.9
+        $all.Grade | Should -Be 'E'
+        @($score | Where-Object Category -eq 'Cat').Count | Should -Be 1
+    }
+}
+
+Describe 'Get-GPOOuPolicy' {
+    It 'marks GPOs filtered to groups or with a WMI filter as Conditional and drops disabled ones' {
+        $order = @(
+            [pscustomobject]@{ Target = 'OU=S,DC=f,DC=local'; Precedence = 1; GpoId = 'a'; GpoName = 'All'; LinkedAt = 'OU=S,DC=f,DC=local'; Enforced = 'False' }
+            [pscustomobject]@{ Target = 'OU=S,DC=f,DC=local'; Precedence = 2; GpoId = 'b'; GpoName = 'Filtered'; LinkedAt = 'OU=S,DC=f,DC=local'; Enforced = 'False' }
+            [pscustomobject]@{ Target = 'OU=S,DC=f,DC=local'; Precedence = 3; GpoId = 'c'; GpoName = 'Off'; LinkedAt = 'OU=S,DC=f,DC=local'; Enforced = 'False' }
+            [pscustomobject]@{ Target = 'OU=S,DC=f,DC=local'; Precedence = 4; GpoId = 'd'; GpoName = 'Wmi'; LinkedAt = 'OU=S,DC=f,DC=local'; Enforced = 'False' }
+        )
+        $inventory = @(
+            [pscustomobject]@{ Id = 'a'; Status = 'AllSettingsEnabled'; SecurityFiltering = 'Authenticated Users'; WmiFilterName = '' }
+            [pscustomobject]@{ Id = 'b'; Status = 'AllSettingsEnabled'; SecurityFiltering = 'Server Group'; WmiFilterName = '' }
+            [pscustomobject]@{ Id = 'c'; Status = 'AllSettingsDisabled'; SecurityFiltering = 'Authenticated Users'; WmiFilterName = '' }
+            [pscustomobject]@{ Id = 'd'; Status = 'AllSettingsEnabled'; SecurityFiltering = 'Domain Computers'; WmiFilterName = 'Servers' }
+        )
+        $result = @(Get-GPOOuPolicy -TargetDn 'OU=S,DC=f,DC=local' -EffectiveOrder $order -Inventory $inventory)
+        ($result | Where-Object GpoId -eq 'a').State | Should -Be 'Applied'
+        ($result | Where-Object GpoId -eq 'b').State | Should -Be 'Conditional'
+        ($result | Where-Object GpoId -eq 'b').Reason | Should -Match 'Server Group'
+        ($result | Where-Object GpoId -eq 'c').State | Should -Be 'NotApplied'
+        ($result | Where-Object GpoId -eq 'd').Reason | Should -Match 'WMI filter "Servers"'
+        ($result | Where-Object GpoId -eq 'd').Precedence | Should -Be 3
+    }
+}
+
+Describe 'Benchmark report and CSV files' {
+    BeforeAll {
+        $rules = @(
+            (New-TestRule 'R-1' 'reg:hklm\software\x\a' (New-TestExpect Equals 1) -Severity High -Category 'Cat <A>')
+            (New-TestRule 'R-2' 'reg:hklm\software\x\b' (New-TestExpect Equals 1) -Category 'Cat B')
+        )
+        $settings = @{ 'a' = @((New-TestSettingRow 'HKLM\Software\X\A' 'REG_SZ = <script>alert(1)</script>' 'Registry-Werte' -Extension 'registry.pol')) }
+        $target = [pscustomobject]@{ Name = 'DC<01>'; Kind = 'Computer'; Role = 'DomainController'; Basis = 'Basis' }
+        $result = @(Invoke-GPOBenchmarkTarget -Target $target -Policy @(New-TestPolicyRow 'a' 'GPO <A>' 1) -SettingsByGpoId $settings -Rule $rules -Profile 'P')
+        $script:Assessment = [pscustomobject]@{ Result = $result; Score = @(Get-GPOBenchmarkScore -Result $result); Target = @($target) }
+        $script:Rules2 = $rules
+        $script:Files = Write-GPOBenchmarkFile -Path (Join-Path $TestDrive 'bench') -Assessment $script:Assessment -Rule $rules -Info @{ Domain = 'f.local'; CustomerName = 'Cust <X>'; Generated = '2026-12-09 10:00'; Version = '1.0'; Origin = 'Test origin' }
+    }
+
+    It 'writes the report with its own CSS and escapes every value' {
+        $html = Get-Content -LiteralPath $script:Files.Html -Raw
+        $html | Should -Match '<style>'
+        $html | Should -Match 'Security Benchmark f\.local'
+        $html | Should -Match 'DC&lt;01&gt;'
+        $html | Should -Match 'Cust &lt;X&gt;'
+        $html | Should -Not -Match '<script>alert'
+        $html | Should -Match '&lt;script&gt;alert\(1\)&lt;/script&gt;'
+        $html | Should -Match 'class="st st-Fail"'
+        $html | Should -Match 'Methodik und Grenzen'
+    }
+
+    It 'writes flat CSV files with numeric columns for Excel pivot tables' {
+        $result = @(Import-Csv -LiteralPath $script:Files.Results -Delimiter ';')
+        $result.Count | Should -Be 2
+        @('Domain', 'Target', 'Role', 'Profile', 'RuleId', 'Category', 'Severity', 'Weight', 'Status', 'Compliant', 'Expected', 'Actual', 'SourceGpo') | ForEach-Object { $result[0].PSObject.Properties.Name | Should -Contain $_ }
+        ($result | Where-Object RuleId -eq 'R-1').Weight | Should -Be '3'
+        ($result | Where-Object RuleId -eq 'R-1').Compliant | Should -Be '0'
+        $scores = @(Import-Csv -LiteralPath $script:Files.Scores -Delimiter ';')
+        ($scores | Where-Object Category -eq '(All)').Score | Should -Match '^\d+[.,]\d$'
+        @(Import-Csv -LiteralPath $script:Files.Rules -Delimiter ';').Count | Should -Be 2
+        [System.IO.File]::ReadAllBytes($script:Files.Results)[0..2] | Should -Be @(0xEF, 0xBB, 0xBF)
+    }
+}
+
+Describe 'Invoke-GPOSecurityBenchmark with a documentation run (offline)' {
+    BeforeAll {
+        $run = Join-Path $TestDrive 'corp.local\20261209-080000'
+        $null = New-Item -ItemType Directory -Path $run -Force
+        $dc = 'OU=Domain Controllers,DC=corp,DC=local'
+        Write-CsvFile -Path (Join-Path $run 'Inventory.csv') -InputObject @(
+            [pscustomobject]@{ Id = 'aaaaaaaa-0000-0000-0000-000000000001'; DisplayName = 'DC Policy'; Status = 'AllSettingsEnabled'; WmiFilterName = ''; SecurityFiltering = 'Authenticated Users' }
+        )
+        Write-CsvFile -Path (Join-Path $run 'Links.csv') -InputObject @(
+            [pscustomobject]@{ Scope = 'OU'; TargetName = 'Domain Controllers'; Target = $dc; InheritanceBlocked = 'False'; Order = '1'; GpoId = 'aaaaaaaa-0000-0000-0000-000000000001'; GpoName = 'DC Policy'; Enabled = 'True'; Enforced = 'False' }
+        )
+        Write-CsvFile -Path (Join-Path $run 'LinkTargets.csv') -InputObject @(
+            [pscustomobject]@{ Scope = 'Domain'; Name = 'corp.local'; DistinguishedName = 'DC=corp,DC=local'; BlockInheritance = 'False'; LinkCount = '0' }
+            [pscustomobject]@{ Scope = 'OU'; Name = 'Domain Controllers'; DistinguishedName = $dc; BlockInheritance = 'False'; LinkCount = '1' }
+        )
+        Write-CsvFile -Path (Join-Path $run 'EffectivePolicy.csv') -InputObject @(
+            [pscustomobject]@{ Target = $dc; TargetName = 'Domain Controllers'; Precedence = '1'; GpoId = 'aaaaaaaa-0000-0000-0000-000000000001'; GpoName = 'DC Policy'; LinkedAt = $dc; LinkOrder = '1'; Enforced = 'False' }
+        )
+        Write-CsvFile -Path (Join-Path $run 'Settings.csv') -InputObject @(
+            [pscustomobject]@{ GpoId = 'aaaaaaaa-0000-0000-0000-000000000001'; GpoName = 'DC Policy'; Scope = 'Computer'; Category = 'Registry-Werte'; Extension = 'registry.pol'; Setting = 'HKLM\System\CurrentControlSet\Control\Lsa\NoLMHash'; Value = 'REG_DWORD = 1'; Comment = '' }
+            [pscustomobject]@{ GpoId = 'aaaaaaaa-0000-0000-0000-000000000001'; GpoName = 'DC Policy'; Scope = 'Computer'; Category = 'Sicherheitseinstellungen'; Extension = 'Security'; Setting = 'SeDebugPrivilege'; Value = 'Member/SID=S-1-5-32-544; Member/Name=BUILTIN\Administrators; Member/SID=S-1-5-32-550; Member/Name=BUILTIN\Print Operators' }
+        )
+        $script:Run = $run
+    }
+
+    It 'evaluates the Domain Controllers OU of the run and writes report and CSV files' {
+        $out = Join-Path $TestDrive 'out'
+        $result = Invoke-GPOSecurityBenchmark -RunPath $script:Run -Profile CIS-L1, STIG -OutputPath $out -Quiet
+        $result.Domain | Should -Be 'corp.local'
+        @($result.Score).Count | Should -Be 2
+        $cis = $result.Score | Where-Object Profile -eq 'CIS-L1'
+        $cis.Role | Should -Be 'DomainController'
+        $cis.Pass | Should -BeGreaterThan 0
+        ($result.Result | Where-Object { $_.RuleId -eq 'NET-001' -and $_.Profile -eq 'CIS-L1' }).Status | Should -Be 'Pass'
+        ($result.Result | Where-Object { $_.RuleId -eq 'UR-014' -and $_.Profile -eq 'CIS-L1' }).Status | Should -Be 'Fail'
+        Test-Path (Join-Path $out 'SecurityBenchmark.html') | Should -BeTrue
+        Test-Path $result.ResultsPath | Should -BeTrue
+    }
+
+    It 'applies the deviation register and uses the imported baseline as default profile' {
+        $deviation = Join-Path $TestDrive 'deviation.csv'
+        "RuleId;Reason`nUR-014;Print operators need debug rights for the vendor tool" | Set-Content -LiteralPath $deviation
+        $result = Invoke-GPOSecurityBenchmark -RunPath $script:Run -Profile CIS-L1 -DeviationFile $deviation -OutputPath (Join-Path $TestDrive 'out2') -Quiet
+        ($result.Result | Where-Object RuleId -eq 'UR-014').Status | Should -Be 'Accepted'
+        ($result.Result | Where-Object RuleId -eq 'UR-014').DeviationReason | Should -Match 'vendor tool'
+    }
+
+    It 'fails clearly for unknown profiles, a wrong folder and unsupported combinations' {
+        { Invoke-GPOSecurityBenchmark -RunPath $script:Run -Profile Nope -Quiet } | Should -Throw "*Unknown benchmark profile 'Nope'*"
+        { Invoke-GPOSecurityBenchmark -RunPath $TestDrive -Quiet } | Should -Throw '*not a GPODocumentation run folder*'
+        $partial = Join-Path $TestDrive 'partial'
+        $null = New-Item -ItemType Directory -Path $partial
+        foreach ($file in 'Inventory.csv', 'Links.csv', 'Settings.csv', 'LinkTargets.csv') { Copy-Item -LiteralPath (Join-Path $script:Run $file) -Destination $partial }
+        { Invoke-GPOSecurityBenchmark -RunPath $partial -Quiet } | Should -Throw '*has no EffectivePolicy.csv*'
+        { Invoke-GPOSecurityBenchmark -RunPath $script:Run -Computer SRV1 -Quiet } | Should -Throw '*offline*'
+        { Invoke-GPOSecurityBenchmark -RunPath (Join-Path $TestDrive 'missing') -Quiet } | Should -Throw '*does not exist*'
+    }
+}
