@@ -1,6 +1,6 @@
 BeforeAll {
     . (Join-Path $PSScriptRoot 'GPODocumentation.TestHelper.ps1')
-    $null = Import-GPODocumentationForTest -Root $PSScriptRoot
+    $null = Import-GPODocumentationForTest -Root (Split-Path -Path $PSScriptRoot -Parent)
 
     $script:SampleXml = @'
 <?xml version="1.0" encoding="utf-16"?>

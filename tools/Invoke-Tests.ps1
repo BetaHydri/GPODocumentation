@@ -4,7 +4,7 @@
     Runs all Pester tests of GPODocumentation (also used by the GitHub Actions workflow).
 .DESCRIPTION
     Installs Pester 5.7.1 and PSScriptAnalyzer for the current user when they are missing (skip with -SkipInstall),
-    runs every *.Tests.ps1 file of the repository, writes an NUnit result file and ends the process with a non-zero exit
+    runs every *.Tests.ps1 file of the Tests folder, writes an NUnit result file and ends the process with a non-zero exit
     code when a test fails. Works in Windows PowerShell 5.1 and PowerShell 7. The tests need neither RSAT nor a domain.
 .PARAMETER SkipInstall
     Do not install missing modules (use what is available).
@@ -39,7 +39,7 @@ Import-Module -Name Pester -RequiredVersion $pesterVersion -Force
 $null = New-Item -ItemType Directory -Path $ResultPath -Force
 
 $configuration = New-PesterConfiguration
-$configuration.Run.Path = $repository
+$configuration.Run.Path = Join-Path $repository 'Tests'
 $configuration.Run.Exit = $true
 $configuration.Output.Verbosity = 'Normal'
 $configuration.TestResult.Enabled = $true

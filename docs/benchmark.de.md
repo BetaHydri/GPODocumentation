@@ -33,6 +33,76 @@ New-GPODocumentation -OutputPath D:\Docs -Benchmark -BenchmarkProfile MS-Baselin
 Ohne `-Computer` und `-TargetOu` wird die Domain-Controller-OU bewertet. Schlägt der Benchmark in `New-GPODocumentation` fehl,
 erscheint nur eine Warnung; die Dokumentation wird nie abgebrochen.
 
+## Member Server: Beispiele
+
+Es gibt drei Wege, die zu bewertenden Server anzugeben. Für den ersten brauchst du keine OU.
+
+| Du gibst an | Das wird bewertet |
+| --- | --- |
+| `-Computer SRV01, SRV02` | Die genannten Server. Sie werden in der **ganzen Domäne** (alle OUs) nach Name oder DNS-Name gesucht. Die Sicherheitsfilterung jedes Servers zählt. |
+| `-TargetOu 'OU=Server,...' -Recurse` | **Alle Windows-Server** in der OU **und in allen OUs darunter**, jeder Server einzeln (aus dem AD gelesen, Sicherheitsfilterung jedes Servers zählt). |
+| `-TargetOu 'OU=Server,...'` | Die OU **als Ganzes** (die GPOs, die auf die OU wirken, ein Score für die OU). Es werden keine Server gelesen; GPOs mit Gruppen- oder WMI-Filter zählen als bedingt. |
+
+Die Rolle wird automatisch erkannt: Ein Computer mit der Primärgruppe eines Domain Controllers gilt als `DomainController`, jeder andere Computer und
+jede OU außer „Domain Controllers“ als `MemberServer`. `-Role MemberServer` erzwingt sie; zusammen mit `-Recurse` bleiben nur die Member Server übrig
+(Domain Controller unterhalb der OU werden übersprungen). `-Recurse` bewertet keine Client-Computer, sondern nur Computer, deren Betriebssystem mit
+„Windows Server“ beginnt. Prüfungen, die nur auf einem Domain Controller sinnvoll sind (zum Beispiel Kerberos-Richtlinie oder LDAP-Server-Signierung), werden für Member Server nicht ausgewertet.
+
+```powershell
+# Ein Member Server gegen alle Profile auf einmal (ein Score je Profil, ein Bericht)
+Invoke-GPOSecurityBenchmark -Computer SRV01 -Profile MS-Baseline, CIS-L1, CIS-L2, STIG, BSI
+
+# Mehrere Member Server mit Namen, egal wo sie in der Domäne liegen
+Invoke-GPOSecurityBenchmark -Computer SRV01, SRV02, SQL01 -Profile MS-Baseline, CIS-L1 -OutputPath D:\Reports\Server
+
+# Jeder Windows-Server in der OU Server und in allen OUs darunter, jeder einzeln bewertet
+Invoke-GPOSecurityBenchmark -TargetOu 'OU=Server,DC=corp,DC=local' -Recurse -Role MemberServer -Profile MS-Baseline, CIS-L1 -CustomerName 'Contoso'
+
+# Mehrere OUs auf einmal, dazu einzelne Server mit Namen
+Invoke-GPOSecurityBenchmark -TargetOu 'OU=Server,DC=corp,DC=local', 'OU=Datacenter,DC=corp,DC=local' -Recurse -Computer SRV-EXTRA01 -Profile MS-Baseline
+
+# Ohne die Server anzufassen: die OU Server und jede OU darunter aus einem vorhandenen Dokumentationslauf bewerten (offline).
+# Ein Lauf enthält keine Computer, deshalb ist jede OU ein eigenes Ziel.
+Invoke-GPOSecurityBenchmark -RunPath D:\Docs\corp.local\20261209-080000 -TargetOu 'OU=Server,DC=corp,DC=local' -Recurse -Profile MS-Baseline, CIS-L1, STIG
+
+# Gegen die offizielle Microsoft-Baseline für Member Server; der GPO-Name „Member Server“ der Backups bestimmt die Rolle
+Invoke-GPOSecurityBenchmark -Computer SRV01 -BaselinePath D:\Baselines\WS2022 -BaselineName MS-WS2022
+
+# Mit den dokumentierten Abweichungen des Kunden (sie zählen als erfüllt und stehen mit Begründung im Bericht)
+Invoke-GPOSecurityBenchmark -Computer SRV01 -Profile CIS-L1, CIS-L2 -DeviationFile .\Deviations.csv
+
+# Ein Server in einer anderen Domäne oder einem anderen Forest, mit einem Admin-Konto
+Invoke-GPOSecurityBenchmark -Domain child.corp.local -Credential (Get-Credential) -Computer SRV10 -Profile MS-Baseline
+
+# Ergebnis in PowerShell lesen: Score und Note je Profil
+$result = Invoke-GPOSecurityBenchmark -Computer SRV01 -Profile MS-Baseline, CIS-L1, CIS-L2, STIG -Quiet
+$result.Score | Format-Table Target, Role, Profile, Score, ScoreConfigured, Grade, Pass, Fail, NotConfigured
+$result.Result | Where-Object Status -eq 'Fail' | Format-Table Profile, RuleId, Title, Severity
+```
+
+Welches Profil für welche Frage:
+
+| Frage | Profil |
+| --- | --- |
+| Was empfiehlt der Hersteller? Ausgangsbasis für die eigene Härtung | `MS-Baseline` |
+| Praxisnahe zusätzliche Härtung, die selten etwas bricht | `CIS-L1` |
+| Höhere Sicherheitsanforderungen; erst testen, es kann die Kompatibilität beeinflussen | `CIS-L2` (enthält `CIS-L1`) |
+| Vergleich mit sehr strengen Anforderungen | `STIG` |
+| Deutsche Anforderungen (SYS.1.2.3, APP.2.2) mit Anforderungssicht | `BSI` |
+
+Ohne `-Profile` wird nur `MS-Baseline` bewertet. Der Score eines Profils ist nicht mit dem eines anderen Profils vergleichbar: Jedes Profil hat eigene
+Prüfungen. Vergleiche die Profile eines Systems untereinander oder dasselbe Profil mehrerer Systeme (`BenchmarkScores.csv` ist für eine Pivot-Tabelle in
+Excel gedacht: Zeilen = `Target`, Spalten = `Profile`, Werte = `Score`).
+
+`-Recurse` liest jeden Server der OUs und löst dessen GPOs auf; in großen OUs dauert es deshalb länger, die GPO-Einstellungen selbst werden aber nur einmal je GPO gelesen.
+In einem Dokumentationslauf geht dasselbe mit `-BenchmarkRecurse`, im Batch-Betrieb mit den Schlüsseln `benchmark`, `benchmarkProfile`, `benchmarkTargetOu` und
+`benchmarkRecurse` (siehe [Batch-Betrieb](batch.de.md)):
+
+```powershell
+New-GPODocumentation -OutputPath D:\Docs -Benchmark -BenchmarkProfile MS-Baseline, CIS-L1, BSI `
+    -BenchmarkTargetOu 'OU=Server,DC=corp,DC=local' -BenchmarkRecurse
+```
+
 ## Profile und Quellen
 
 | Profil | Bedeutung |

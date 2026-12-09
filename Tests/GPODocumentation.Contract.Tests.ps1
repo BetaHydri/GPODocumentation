@@ -9,10 +9,10 @@ BeforeDiscovery {
 }
 
 BeforeAll {
-    $script:ModuleRoot = $PSScriptRoot
-    $script:ModulePath = Join-Path $PSScriptRoot 'GPODocumentation.psm1'
+    $script:ModuleRoot = Split-Path -Path $PSScriptRoot -Parent
+    $script:ModulePath = Join-Path $script:ModuleRoot 'GPODocumentation.psm1'
     . (Join-Path $PSScriptRoot 'GPODocumentation.TestHelper.ps1')
-    $null = Import-GPODocumentationForTest -Root $PSScriptRoot
+    $null = Import-GPODocumentationForTest -Root $script:ModuleRoot
 
     # Parameters of the external commands as documented on Microsoft Learn (GroupPolicy) and as installed (AD).
     # A real cmdlet on the machine always wins over this table.
@@ -464,7 +464,7 @@ Describe 'End to end with contract-enforcing mocks' {
         $summary.Benchmark[0].Profile | Should -Be 'CIS-L1'
         (Test-GPODocumentationIntegrity -RunPath $result.RunPath -Quiet) | Should -BeTrue
 
-        $broken = New-GPODocumentation -OutputPath $out -Domain 'f.local' -Quiet -SkipSysvolScan -Benchmark -BenchmarkTargetOu 'OU=Clients,DC=f,DC=local' -BenchmarkProfile Nope -WarningVariable brokenWarning 3>$null
+        $broken = New-GPODocumentation -OutputPath (Join-Path $TestDrive 'bench-broken') -Domain 'f.local' -Quiet -SkipSysvolScan -Benchmark -BenchmarkTargetOu 'OU=Clients,DC=f,DC=local' -BenchmarkProfile Nope -WarningVariable brokenWarning 3>$null
         $brokenWarning | Should -Match 'security benchmark failed.*Unknown benchmark profile'
         Test-Path (Join-Path $broken.RunPath 'index.html') | Should -BeTrue
         Test-Path (Join-Path $broken.RunPath 'SecurityBenchmark.html') | Should -BeFalse

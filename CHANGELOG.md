@@ -5,25 +5,31 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.14.1] - 2026-12-10
+## [1.14.2] - 2026-12-10
+
+Version 1.14.1 was tagged on GitHub but never published to the PowerShell Gallery (its CI run failed on Windows PowerShell 5.1); its changes ship with 1.14.2.
 
 ### Added
 
+- The test scripts moved into the `Tests` folder (`Tests/GPODocumentation*.Tests.ps1` and `Tests/GPODocumentation.TestHelper.ps1`); `tools/Invoke-Tests.ps1` and the CI workflow run them from there. The module package is unchanged.
 - The BSI section of the benchmark report explains the ids: a legend of the building blocks (SYS.1.2.3 Windows Server, APP.2.2 Active Directory Domain Services
   with layer and subject), a note on how to read ids such as SYS.1.2.3.A3, and the requirements grouped per building block. The texts come from `Benchmarks\BSI.requirements.json` (`Blocks`).
+- A `-Benchmark` run documents hardening of member servers: `-Recurse` (`-BenchmarkRecurse` in `New-GPODocumentation`, `benchmarkRecurse` in the batch file) rates **all Windows servers** in a `-TargetOu` and in all OUs below it, each server on its own with its security filtering. Offline (`-RunPath`) the OUs below the given OUs are rated as targets of their own. Named servers (`-Computer`) are searched in the whole domain, no OU is needed. With `-Role MemberServer` domain controllers below the OU are skipped. See "Member servers: examples" in [docs/benchmark.md](docs/benchmark.md).
 - Tab completion for `-Profile` of `Invoke-GPOSecurityBenchmark` and `-BenchmarkProfile` of `New-GPODocumentation` (`MS-Baseline`, `CIS-L1`, `CIS-L2`, `STIG`, `BSI`; the profiles of
   `-CatalogPath` are offered too). Several profiles are comma separated, for example `-Profile MS-Baseline, CIS-L1, BSI`; completion works after each comma. Other profile names stay allowed.
 
 ### Fixed
 
+- `Get-GPOComputerContext` and `Get-GPOUserContext` failed against a real domain with "The requested search operation is only supported for base searches", so `Invoke-GPOSecurityBenchmark -Computer` and `Get-GPOEffectivePolicy` did not work. `tokenGroups` is a constructed attribute that AD only returns for a base search; the object is now found first and `tokenGroups` is read by identity.
 - `-Profile CIS-L2` was rejected as unknown although it is documented (Level 2 includes Level 1 and has no tags of its own). It is accepted now.
 - A run from an older module version (no `LinkTargets.csv` or without the `Scope` column) now gives a clear message instead of a property error when it is evaluated offline.
+- The offline benchmark failed on Windows PowerShell 5.1 ("The attribute cannot be added because variable Computer ...", `GetNewClosure`). The settings reader is now built in its own scope.
 - Security filtering: a trustee whose permission level `Get-GPPermission` reports as `GpoCustom` (for example Edit plus Apply) is no longer treated as "not in the filtering".
   The GPO is rated `Conditional` with the reason "Custom permissions ...", because the Apply right cannot be read from that level.
 
 ## [1.14.0] - 2026-12-10
 
-Version 1.14.0 was never tagged or published; its changes ship with 1.14.1.
+Version 1.14.0 was never tagged or published; its changes ship with 1.14.2.
 
 ### Added
 

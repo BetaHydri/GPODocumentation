@@ -128,7 +128,7 @@ A complete example is in [Examples/batch-config.sample.json](../Examples/batch-c
 | `customerName`, `enabled` | target | Customer name in the reports (default: `name`); `false` skips the target unless it is named with `-Target` |
 | `skipBackup`, `skipSites`, `skipSysvolScan`, `skipRegistryPol`, `skipHtmlReports`, `skipChangeOrigin`, `resolveChangedBy`, `requireComment` | defaults or target | true / false, same meaning as the parameters of `New-GPODocumentation` |
 | `staleAfterDays`, `keepRuns`, `throttleLimit` | defaults or target | Numbers, same meaning as the parameters |
-| `benchmark`, `evaluateWmiFilter` | defaults or target | true / false: rate the hardening against security benchmarks ([Security benchmark](benchmark.md)); `"benchmark": false` on a target switches it off even when the defaults enable it |
+| `benchmark`, `evaluateWmiFilter`, `benchmarkRecurse` | defaults or target | true / false: rate the hardening against security benchmarks ([Security benchmark](benchmark.md)); `"benchmark": false` on a target switches it off even when the defaults enable it; `benchmarkRecurse` rates all Windows servers below each `benchmarkTargetOu` one by one |
 | `benchmarkProfile`, `benchmarkComputer`, `benchmarkTargetOu` | defaults or target | Lists of texts (profiles, computers, OU distinguished names); need `"benchmark": true` |
 | `baselinePath`, `baselineName`, `deviationFile` | defaults or target | Texts (`%ENV%` is expanded): folder with the baseline GPO backups, its profile name, CSV with justified deviations; the paths must exist (also checked by `-ValidateOnly`) |
 | `failOnFinding` | defaults or target | Finding codes that mark the target as failed (`FindingsExceeded`) for `-FailOnError`; the documentation is still written |

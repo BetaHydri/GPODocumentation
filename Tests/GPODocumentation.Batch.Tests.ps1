@@ -4,9 +4,10 @@
 # New-GPODocumentation and the HTTP call are mocked, no domain and no network are needed.
 
 BeforeAll {
+    $repositoryRoot = Split-Path -Path $PSScriptRoot -Parent
     . (Join-Path $PSScriptRoot 'GPODocumentation.TestHelper.ps1')
-    $null = Import-GPODocumentationForTest -Root $PSScriptRoot
-    $script:SampleConfig = Join-Path $PSScriptRoot 'Examples\batch-config.sample.json'
+    $null = Import-GPODocumentationForTest -Root $repositoryRoot
+    $script:SampleConfig = Join-Path $repositoryRoot 'Examples\batch-config.sample.json'
 
     $script:StubbedSecret = $false
     if (-not (Get-Command Get-Secret -ErrorAction SilentlyContinue)) {
@@ -106,7 +107,7 @@ Describe 'Batch configuration' {
                 outputPath = 'X:\out'
                 defaults   = @{ benchmark = $true; benchmarkProfile = @('MS-Baseline', 'CIS-L1'); baselinePath = '%GPODOC_TEST_BASELINE%'; baselineName = 'MS-WS2022' }
                 targets    = @(
-                    @{ name = 'A'; benchmarkTargetOu = @('OU=Server,DC=a,DC=local'); evaluateWmiFilter = $true }
+                    @{ name = 'A'; benchmarkTargetOu = @('OU=Server,DC=a,DC=local'); benchmarkRecurse = $true; evaluateWmiFilter = $true }
                     @{ name = 'B'; benchmark = $false }
                     @{ name = 'C'; benchmarkProfile = @('STIG') }
                 )
@@ -119,6 +120,7 @@ Describe 'Batch configuration' {
         $a.Parameters.Benchmark | Should -BeTrue
         $a.Parameters.BenchmarkProfile | Should -Be @('MS-Baseline', 'CIS-L1')
         $a.Parameters.BenchmarkTargetOu | Should -Be 'OU=Server,DC=a,DC=local'
+        $a.Parameters.BenchmarkRecurse | Should -BeTrue
         $a.Parameters.BaselinePath | Should -Be $baseline
         $a.Parameters.BaselineName | Should -Be 'MS-WS2022'
         $a.Parameters.EvaluateWmiFilter | Should -BeTrue

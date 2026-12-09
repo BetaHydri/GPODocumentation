@@ -2021,9 +2021,10 @@ function Get-GPOComputerContext {
     $short = ($ComputerName.Trim() -split '\.')[0]
     $escape = { param($text) [regex]::Replace($text, '[\\*()\x00]', { param($m) '\{0:x2}' -f [int][char]$m.Value }) }
     $filter = '(&(objectCategory=computer)(|(name={0})(dNSHostName={1})))' -f (& $escape $short), (& $escape $ComputerName.Trim())
-    $computer = @(Get-ADComputer -LDAPFilter $filter -Properties tokenGroups, DNSHostName, OperatingSystem, PrimaryGroupID @adc -ErrorAction Stop) |
-        Select-Object -First 1
-    if (-not $computer) { throw "Computer '$ComputerName' was not found in Active Directory." }
+    # tokenGroups is a constructed attribute that AD only returns for a base search: find the object first, then read it by identity.
+    $found = @(Get-ADComputer -LDAPFilter $filter -Properties DNSHostName, OperatingSystem, PrimaryGroupID @adc -ErrorAction Stop) | Select-Object -First 1
+    if (-not $found) { throw "Computer '$ComputerName' was not found in Active Directory." }
+    $computer = Get-ADComputer -Identity ([string]$found.DistinguishedName) -Properties tokenGroups, DNSHostName, OperatingSystem, PrimaryGroupID @adc -ErrorAction Stop
 
     $sid = @('S-1-1-0', 'S-1-5-11', [string]$computer.SID)
     $sid += @($computer.tokenGroups | ForEach-Object { [string]$_ })
@@ -2115,8 +2116,9 @@ function Get-GPOUserContext {
     $escape = { param($text) [regex]::Replace($text, '[\\*()\x00]', { param($m) '\{0:x2}' -f [int][char]$m.Value }) }
     $name = & $escape $UserName.Trim()
     $filter = '(&(objectCategory=person)(objectClass=user)(|(sAMAccountName={0})(userPrincipalName={0})))' -f $name
-    $user = @(Get-ADUser -LDAPFilter $filter -Properties tokenGroups, UserPrincipalName @adc -ErrorAction Stop) | Select-Object -First 1
-    if (-not $user) { throw "User '$UserName' was not found in Active Directory." }
+    $found = @(Get-ADUser -LDAPFilter $filter -Properties UserPrincipalName @adc -ErrorAction Stop) | Select-Object -First 1
+    if (-not $found) { throw "User '$UserName' was not found in Active Directory." }
+    $user = Get-ADUser -Identity ([string]$found.DistinguishedName) -Properties tokenGroups, UserPrincipalName @adc -ErrorAction Stop
 
     $sid = @('S-1-1-0', 'S-1-5-11', [string]$user.SID)
     $sid += @($user.tokenGroups | ForEach-Object { [string]$_ })
@@ -5562,7 +5564,7 @@ function Read-GPOBatchConfig {
     $switchKey = [ordered]@{
         skipBackup = 'SkipBackup'; skipSites = 'SkipSites'; skipSysvolScan = 'SkipSysvolScan'; skipRegistryPol = 'SkipRegistryPol'
         skipHtmlReports = 'SkipHtmlReports'; skipChangeOrigin = 'SkipChangeOrigin'; resolveChangedBy = 'ResolveChangedBy'
-        requireComment = 'RequireComment'; benchmark = 'Benchmark'; evaluateWmiFilter = 'EvaluateWmiFilter'
+        requireComment = 'RequireComment'; benchmark = 'Benchmark'; evaluateWmiFilter = 'EvaluateWmiFilter'; benchmarkRecurse = 'BenchmarkRecurse'
     }
     $numberKey = [ordered]@{ staleAfterDays = 'StaleAfterDays'; keepRuns = 'KeepRuns'; throttleLimit = 'ThrottleLimit' }
     # Security benchmark: lists of names and single texts (paths with %ENV% are expanded); they need "benchmark": true.
@@ -5688,9 +5690,9 @@ function Read-GPOBatchConfig {
         if (-not $parameters.ContainsKey('Benchmark')) {
             if ($run.Contains('benchmark')) {
                 # "benchmark": false switches it off for this target, even when the defaults carry profile, baseline or deviation settings.
-                foreach ($dropped in 'BenchmarkProfile', 'BenchmarkComputer', 'BenchmarkTargetOu', 'BaselinePath', 'BaselineName', 'DeviationFile', 'EvaluateWmiFilter') { $parameters.Remove($dropped) }
+                foreach ($dropped in 'BenchmarkProfile', 'BenchmarkComputer', 'BenchmarkTargetOu', 'BenchmarkRecurse', 'BaselinePath', 'BaselineName', 'DeviationFile', 'EvaluateWmiFilter') { $parameters.Remove($dropped) }
             } else {
-                $orphan = @(@($listKey.Keys) + @($textKey.Keys) + 'evaluateWmiFilter' | Where-Object { $run.Contains($_) })
+                $orphan = @(@($listKey.Keys) + @($textKey.Keys) + 'evaluateWmiFilter' + 'benchmarkRecurse' | Where-Object { $run.Contains($_) })
                 if ($orphan.Count -gt 0) { throw "Config: target '$name' sets $($orphan -join ', ') but not 'benchmark': true." }
             }
         }
@@ -6299,6 +6301,8 @@ function New-GPODocumentation {
         Computers to evaluate one by one (security filtering of each computer is taken into account).
     .PARAMETER BenchmarkTargetOu
         Distinguished names of OUs (or the domain) to evaluate as a whole, for example the OU of the member servers.
+    .PARAMETER BenchmarkRecurse
+        With -BenchmarkTargetOu: rate the Windows Server computers of the OUs and of all OUs below them one by one instead of the OU as a whole.
     .PARAMETER BaselinePath
         Folder with the GPO backups of a security baseline (for example from the Microsoft Security Compliance Toolkit) to test against.
     .PARAMETER BaselineName
@@ -6368,6 +6372,8 @@ function New-GPODocumentation {
         [ValidateNotNullOrEmpty()]
         [string[]]$BenchmarkTargetOu,
 
+        [switch]$BenchmarkRecurse,
+
         [ValidateScript({ if (Test-Path -LiteralPath $_ -PathType Container) { $true } else { throw "The baseline folder '$_' does not exist." } })]
         [string]$BaselinePath,
 
@@ -6391,9 +6397,10 @@ function New-GPODocumentation {
     )
 
     Assert-ValidCredential -Credential $Credential
-    if (-not $Benchmark -and ($BenchmarkProfile -or $BenchmarkComputer -or $BenchmarkTargetOu -or $BaselinePath -or $BaselineName -or $DeviationFile -or $EvaluateWmiFilter)) {
-        throw 'The benchmark parameters (-BenchmarkProfile, -BenchmarkComputer, -BenchmarkTargetOu, -BaselinePath, -BaselineName, -DeviationFile, -EvaluateWmiFilter) need -Benchmark.'
+    if (-not $Benchmark -and ($BenchmarkProfile -or $BenchmarkComputer -or $BenchmarkTargetOu -or $BenchmarkRecurse -or $BaselinePath -or $BaselineName -or $DeviationFile -or $EvaluateWmiFilter)) {
+        throw 'The benchmark parameters (-BenchmarkProfile, -BenchmarkComputer, -BenchmarkTargetOu, -BenchmarkRecurse, -BaselinePath, -BaselineName, -DeviationFile, -EvaluateWmiFilter) need -Benchmark.'
     }
+    if ($BenchmarkRecurse -and -not $BenchmarkTargetOu) { throw '-BenchmarkRecurse needs -BenchmarkTargetOu.' }
     if ($Benchmark -and $SkipRegistryPol) {
         Write-Warning 'With -SkipRegistryPol the registry based benchmark checks cannot be evaluated and are reported as not configured.'
     }
@@ -6498,6 +6505,7 @@ function New-GPODocumentation {
         BenchmarkProfile = $BenchmarkProfile
         BenchmarkComputer = $BenchmarkComputer
         BenchmarkTargetOu = $BenchmarkTargetOu
+        BenchmarkRecurse = $BenchmarkRecurse
         BaselinePath = $BaselinePath
         BaselineName = $BaselineName
         DeviationFile = $DeviationFile
@@ -6555,6 +6563,7 @@ function Invoke-GPODocumentationCore {
         [string[]]$BenchmarkProfile,
         [string[]]$BenchmarkComputer,
         [string[]]$BenchmarkTargetOu,
+        [switch]$BenchmarkRecurse,
         [string]$BaselinePath,
         [string]$BaselineName,
         [string]$DeviationFile,
@@ -6729,7 +6738,7 @@ function Invoke-GPODocumentationCore {
         Write-Verbose 'Rating the hardening against the benchmark profiles'
         try {
             $benchmarkRun = Invoke-GPOBenchmarkForRun -RunPath $runPath -Domain $Domain -Server $Server -CustomerName $CustomerName -Inventory $inventory -EffectiveOrder $effective `
-                -Container $containers -SettingsById $settingsById -WmiFilter $wmiFilters -Profile $BenchmarkProfile -Computer $BenchmarkComputer -TargetOu $BenchmarkTargetOu `
+                -Container $containers -SettingsById $settingsById -WmiFilter $wmiFilters -Profile $BenchmarkProfile -Computer $BenchmarkComputer -TargetOu $BenchmarkTargetOu -Recurse:$BenchmarkRecurse `
                 -BaselinePath $BaselinePath -BaselineName $BaselineName -DeviationFile $DeviationFile -EvaluateWmi:$EvaluateWmiFilter
             $benchmarkSummary = $benchmarkRun.Summary
         } catch {
@@ -7749,6 +7758,17 @@ function Get-GPOBenchmarkProfileName {
     @($known | Sort-Object)
 }
 
+function New-GPOSettingReader {
+    # Builds the settings reader in its own scope: GetNewClosure() in a caller would copy all of its variables, and Windows PowerShell 5.1
+    # fails on validated parameters that are empty (for example -Computer).
+    [CmdletBinding()]
+    [OutputType([scriptblock])]
+    param([Parameter(Mandatory)][hashtable]$Lookup, [switch]$AsArray)
+
+    if ($AsArray) { { param($id) if ($Lookup.ContainsKey($id)) { $Lookup[$id].ToArray() } else { @() } }.GetNewClosure() }
+    else { { param($id) if ($Lookup.ContainsKey($id)) { @($Lookup[$id]) } else { @() } }.GetNewClosure() }
+}
+
 function Assert-GPOBenchmarkProfile {
     [CmdletBinding()]
     param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rule, [Parameter(Mandatory)][string[]]$Profile)
@@ -8314,9 +8334,13 @@ function Invoke-GPOSecurityBenchmark {
     .PARAMETER RunPath
         Run folder of New-GPODocumentation (needs Settings.csv, Inventory.csv, EffectivePolicy.csv and LinkTargets.csv). Evaluates OUs, no domain access needed.
     .PARAMETER Computer
-        Computers to evaluate (live): the GPOs are resolved with security filtering for each computer.
+        Computers to evaluate (live), by name or DNS name. They are searched in the whole domain, so no OU is needed. The GPOs are resolved with security filtering for each computer.
     .PARAMETER TargetOu
         Distinguished names of OUs (or the domain) to evaluate as a whole. Default without -Computer: the Domain Controllers OU.
+    .PARAMETER Recurse
+        Needs -TargetOu and includes everything below the OUs. Live: the Windows Server computers of the OUs and all OUs below them are
+        found in AD and rated one by one, with the security filtering of each computer (with -Role only the computers of that role).
+        Offline (-RunPath): the OUs below the given OUs are rated as targets of their own, because a run does not list computers.
     .PARAMETER Role
         DomainController or MemberServer. Default: found from the computer (primary group) or from the OU name.
     .PARAMETER Profile
@@ -8347,6 +8371,10 @@ function Invoke-GPOSecurityBenchmark {
         Invoke-GPOSecurityBenchmark -RunPath .\GPODocumentation\corp.local\20261209-080000 -Profile MS-Baseline, CIS-L1
     .EXAMPLE
         Invoke-GPOSecurityBenchmark -Computer DC01, SRV01 -BaselinePath D:\Baselines\WS2022 -BaselineName MS-WS2022 -DeviationFile .\Deviations.csv
+    .EXAMPLE
+        Invoke-GPOSecurityBenchmark -Computer SRV01 -Profile MS-Baseline, CIS-L1, CIS-L2, STIG, BSI
+    .EXAMPLE
+        Invoke-GPOSecurityBenchmark -TargetOu 'OU=Server,DC=corp,DC=local' -Recurse -Role MemberServer -Profile MS-Baseline, CIS-L1
     .OUTPUTS
         System.Management.Automation.PSCustomObject
     #>
@@ -8361,6 +8389,8 @@ function Invoke-GPOSecurityBenchmark {
 
         [ValidateNotNullOrEmpty()]
         [string[]]$TargetOu,
+
+        [switch]$Recurse,
 
         [ValidateSet('DomainController', 'MemberServer')]
         [string]$Role,
@@ -8402,6 +8432,7 @@ function Invoke-GPOSecurityBenchmark {
         throw 'A run folder is evaluated offline: it cannot be combined with -Computer, -Domain, -Server, -Credential or -EvaluateWmiFilter. Evaluate computers live without -RunPath.'
     }
     Assert-ValidCredential -Credential $Credential
+    if ($Recurse -and -not $TargetOu) { throw '-Recurse needs -TargetOu: the OUs (including all OUs below them) whose Windows Server computers are rated.' }
     $set = Get-GPOBenchmarkRuleSet -BaselinePath $BaselinePath -BaselineName $BaselineName -CatalogPath $CatalogPath -Profile $Profile
     $deviation = @(if ($DeviationFile) { Import-GPOBenchmarkDeviation -Path $DeviationFile })
     if ($OutputPath) { $OutputPath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($OutputPath) }
@@ -8445,12 +8476,13 @@ function Invoke-GPOSecurityBenchmark {
         if (-not $domainDn) { $domainDn = @($targetDn | Sort-Object Length | Select-Object -First 1) }
         $ou = if ($TargetOu) { $TargetOu } else { @($targetDn | Where-Object { $_ -match '^OU=Domain Controllers,' } | Select-Object -First 1) }
         if (-not $ou) { throw 'No OU to evaluate: specify -TargetOu (the Domain Controllers OU was not found in the run).' }
+        if ($Recurse) { $ou = @(Get-GPOBenchmarkSubOu -TargetOu $ou -KnownDn $targetDn) }
         $settingsById = @{}
         foreach ($row in $run.Settings) {
             if (-not $settingsById.ContainsKey($row.GpoId)) { $settingsById[$row.GpoId] = [System.Collections.Generic.List[object]]::new() }
             $settingsById[$row.GpoId].Add($row)
         }
-        $reader = { param($id) if ($settingsById.ContainsKey($id)) { $settingsById[$id].ToArray() } else { @() } }.GetNewClosure()
+        $reader = New-GPOSettingReader -Lookup $settingsById -AsArray
         $roleParameter = @{}
         if ($Role) { $roleParameter.Role = $Role }
         $assessment = Invoke-GPOBenchmarkAssessment -TargetOu $ou @roleParameter -Inventory $inventory -EffectiveOrder $effective -ContainerDn $targetDn -DomainDn ([string]$domainDn[0]) `
@@ -8464,7 +8496,7 @@ function Invoke-GPOSecurityBenchmark {
         $target = Resolve-GPOTarget -Domain $Domain -Server $Server -Credential $Credential
         $info.Domain = $target.Domain
         $parameters = @{
-            Domain = $target.Domain; Server = $target.Server; Credential = $Credential; Computer = $Computer; TargetOu = $TargetOu; Role = $Role
+            Domain = $target.Domain; Server = $target.Server; Credential = $Credential; Computer = $Computer; TargetOu = $TargetOu; Role = $Role; Recurse = $Recurse
             EvaluateWmiFilter = $EvaluateWmiFilter; Rule = $set.Rule; Profile = $set.Profile; Deviation = $deviation
         }
         $assessment = Invoke-AsCredential -Credential $Credential -ArgumentList (, $parameters) -ScriptBlock {
@@ -8483,6 +8515,125 @@ function Invoke-GPOSecurityBenchmark {
     }
 }
 
+function Get-GPOOuComputer {
+    <#
+    .SYNOPSIS
+        Finds the Windows Server computers in OUs, including all OUs below them.
+    .DESCRIPTION
+        Searches each OU with a subtree search (the OU and every sub OU) for computer accounts whose operating system starts with
+        "Windows Server". Returns the computer names without duplicates. Client computers are left out.
+    .PARAMETER TargetOu
+        Distinguished names of the OUs (or the domain).
+    .PARAMETER Domain
+        DNS name of the domain.
+    .PARAMETER Server
+        Optional domain controller to query.
+    .OUTPUTS
+        System.String
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)][string[]]$TargetOu,
+        [string]$Domain,
+        [string]$Server
+    )
+
+    $adc = @{}
+    if ($Server) { $adc.Server = $Server } elseif ($Domain) { $adc.Server = $Domain }
+    $seen = @{}
+    foreach ($dn in $TargetOu) {
+        $found = @(Get-ADComputer -Filter 'OperatingSystem -like "Windows Server*"' -SearchBase $dn -SearchScope Subtree -Properties OperatingSystem @adc -ErrorAction Stop)
+        if ($found.Count -eq 0) { Write-Warning "No Windows Server computer was found in '$dn' and the OUs below it." }
+        foreach ($computer in $found) {
+            $name = [string]$computer.Name
+            if ($name -and -not $seen.ContainsKey($name.ToLowerInvariant())) { $seen[$name.ToLowerInvariant()] = $true; $name }
+        }
+    }
+}
+
+function Get-GPOBenchmarkSubOu {
+    <#
+    .SYNOPSIS
+        Expands OUs with all OUs below them (from the link targets of a documentation run).
+    .DESCRIPTION
+        Offline counterpart of Get-GPOOuComputer: a documentation run does not contain computers, so the sub OUs are rated as
+        targets of their own. Returns the given OUs first, then the sub OUs sorted by name.
+    .PARAMETER TargetOu
+        Distinguished names of the OUs.
+    .PARAMETER KnownDn
+        Distinguished names of all OUs of the run.
+    .OUTPUTS
+        System.String
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)][string[]]$TargetOu,
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$KnownDn
+    )
+
+    $seen = @{}
+    foreach ($dn in $TargetOu) {
+        if (-not $seen.ContainsKey($dn.ToLowerInvariant())) { $seen[$dn.ToLowerInvariant()] = $true; $dn }
+        $suffix = ',' + $dn.ToLowerInvariant()
+        foreach ($known in ($KnownDn | Where-Object { $_.ToLowerInvariant().EndsWith($suffix) } | Sort-Object)) {
+            if (-not $seen.ContainsKey($known.ToLowerInvariant())) { $seen[$known.ToLowerInvariant()] = $true; $known }
+        }
+    }
+}
+
+function Resolve-GPOBenchmarkLiveTarget {
+    <#
+    .SYNOPSIS
+        Turns -Computer, -TargetOu and -Recurse into computer contexts and OU targets.
+    .DESCRIPTION
+        Named computers are searched in the whole domain. With -Recurse the Windows Server computers of every -TargetOu and of all
+        OUs below it are rated one by one (security filtering of each computer included) instead of the OU as a whole; with a
+        -Role only the computers of that role are kept. Without computers and OUs the Domain Controllers OU is used.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject with Context and Ou
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [string[]]$Computer,
+        [string[]]$TargetOu,
+        [string]$Role,
+        [switch]$Recurse,
+        [Parameter(Mandatory)][string]$Domain,
+        [Parameter(Mandatory)][string]$Server,
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$ContainerDn,
+        [Parameter(Mandatory)][string]$NoTargetMessage
+    )
+
+    $common = @{ Domain = $Domain; Server = $Server }
+    $context = [System.Collections.Generic.List[object]]::new()
+    $named = @{}
+    foreach ($name in @($Computer | Where-Object { $_ })) {
+        $item = Get-GPOComputerContext -ComputerName $name @common
+        if (-not $named.ContainsKey($item.Name.ToLowerInvariant())) { $named[$item.Name.ToLowerInvariant()] = $true; $context.Add($item) }
+    }
+    $ou = @($TargetOu | Where-Object { $_ })
+    if ($Recurse -and $ou.Count -gt 0) {
+        foreach ($name in @(Get-GPOOuComputer -TargetOu $ou @common)) {
+            if ($named.ContainsKey($name.ToLowerInvariant())) { continue }
+            $item = Get-GPOComputerContext -ComputerName $name @common
+            $itemRole = if ($item.IsDomainController) { 'DomainController' } else { 'MemberServer' }
+            if ($Role -and $itemRole -ne $Role) { continue }
+            $named[$item.Name.ToLowerInvariant()] = $true
+            $context.Add($item)
+        }
+        $ou = @()
+        if ($context.Count -eq 0) { throw $NoTargetMessage }
+    }
+    if ($context.Count -eq 0 -and $ou.Count -eq 0) {
+        $ou = @($ContainerDn | Where-Object { $_ -match '^OU=Domain Controllers,' } | Select-Object -First 1)
+        if ($ou.Count -eq 0) { throw $NoTargetMessage }
+    }
+    [pscustomobject]@{ Context = $context.ToArray(); Ou = $ou }
+}
+
 function Invoke-GPOBenchmarkCore {
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -8493,6 +8644,7 @@ function Invoke-GPOBenchmarkCore {
         [string[]]$Computer,
         [string[]]$TargetOu,
         [string]$Role,
+        [switch]$Recurse,
         [switch]$EvaluateWmiFilter,
         [Parameter(Mandatory)][object[]]$Rule,
         [Parameter(Mandatory)][string[]]$Profile,
@@ -8511,13 +8663,10 @@ function Invoke-GPOBenchmarkCore {
     if (@($inventory | Where-Object { $_.WmiFilterName }).Count -gt 0) {
         try { $wmiFilter = @(Get-GPOWmiFilterInventory @common) } catch { Write-Warning "The WMI filters could not be read: $($_.Exception.Message)" }
     }
-    $context = @(foreach ($name in @($Computer | Where-Object { $_ })) { Get-GPOComputerContext -ComputerName $name @common })
-    $ou = @($TargetOu | Where-Object { $_ })
-    if ($context.Count -eq 0 -and $ou.Count -eq 0) {
-        $ou = @($containerDn | Where-Object { $_ -match '^OU=Domain Controllers,' } | Select-Object -First 1)
-        if ($ou.Count -eq 0) { throw 'No target: specify -Computer or -TargetOu (the Domain Controllers OU was not found).' }
-    }
-    $nameById = @{}
+    $liveTarget = Resolve-GPOBenchmarkLiveTarget -Computer $Computer -TargetOu $TargetOu -Role $Role -Recurse:$Recurse -Domain $Domain -Server $Server -ContainerDn $containerDn `
+        -NoTargetMessage 'No target: specify -Computer or -TargetOu (the Domain Controllers OU was not found, or no Windows Server computer was found below the OU).'
+    $context = @($liveTarget.Context)
+    $ou = @($liveTarget.Ou)
     foreach ($gpo in $inventory) { $nameById[([string]$gpo.Id).ToLowerInvariant()] = $gpo.DisplayName }
     $reader = {
         param($id)
@@ -8556,6 +8705,7 @@ function Invoke-GPOBenchmarkForRun {
         [string[]]$Profile,
         [string[]]$Computer,
         [string[]]$TargetOu,
+        [switch]$Recurse,
         [string]$BaselinePath,
         [string]$BaselineName,
         [string]$DeviationFile,
@@ -8566,16 +8716,13 @@ function Invoke-GPOBenchmarkForRun {
     $deviation = @(if ($DeviationFile) { Import-GPOBenchmarkDeviation -Path $DeviationFile })
     $containerDn = @($Container | Where-Object { $_.Scope -ne 'Site' } | ForEach-Object { $_.DistinguishedName })
     $domainDn = [string](@($Container | Where-Object { $_.Scope -eq 'Domain' } | ForEach-Object { $_.DistinguishedName } | Select-Object -First 1)[0])
-    $common = @{ Domain = $Domain; Server = $Server }
-    $context = @(foreach ($name in @($Computer | Where-Object { $_ })) { Get-GPOComputerContext -ComputerName $name @common })
-    $ou = @($TargetOu | Where-Object { $_ })
-    if ($context.Count -eq 0 -and $ou.Count -eq 0) {
-        $ou = @($containerDn | Where-Object { $_ -match '^OU=Domain Controllers,' } | Select-Object -First 1)
-        if ($ou.Count -eq 0) { throw 'No benchmark target: specify -BenchmarkComputer or -BenchmarkTargetOu (the Domain Controllers OU was not found).' }
-    }
+    $liveTarget = Resolve-GPOBenchmarkLiveTarget -Computer $Computer -TargetOu $TargetOu -Recurse:$Recurse -Domain $Domain -Server $Server -ContainerDn $containerDn `
+        -NoTargetMessage 'No benchmark target: specify -BenchmarkComputer or -BenchmarkTargetOu (the Domain Controllers OU was not found, or no Windows Server computer was found below the OU).'
+    $context = @($liveTarget.Context)
+    $ou = @($liveTarget.Ou)
     $lookup = @{}
     foreach ($key in $SettingsById.Keys) { $lookup[([string]$key).ToLowerInvariant()] = $SettingsById[$key] }
-    $reader = { param($id) if ($lookup.ContainsKey($id)) { @($lookup[$id]) } else { @() } }.GetNewClosure()
+    $reader = New-GPOSettingReader -Lookup $lookup
     $assessment = Invoke-GPOBenchmarkAssessment -Computer $context -TargetOu $ou -Inventory $Inventory -EffectiveOrder $EffectiveOrder -ContainerDn $containerDn -DomainDn $domainDn `
         -WmiFilter $WmiFilter -EvaluateWmi:$EvaluateWmi -GetSetting $reader -Rule $set.Rule -Profile $set.Profile -Deviation $deviation
     $origin = 'Curated starter catalog of the module' + $(if ($set.BaselineName) { '; imported baseline: ' + $set.BaselineName } else { '' }) + '. Not a certified CIS, DISA STIG or BSI assessment.'
@@ -8606,7 +8753,7 @@ function Show-GPOBenchmarkSummary {
 #endregion
 
 # Only the commands an administrator uses on their own are exported. Everything else is an internal building block
-# (listed in docs/reference.md); the tests reach it through GPODocumentation.TestHelper.ps1.
+# (listed in docs/reference.md); the tests reach it through Tests/GPODocumentation.TestHelper.ps1.
 Export-ModuleMember -Function @(
     # document
     'New-GPODocumentation', 'Invoke-GPODocumentationBatch', 'Send-GPODocumentationNotification',

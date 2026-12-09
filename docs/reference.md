@@ -39,7 +39,7 @@ need no domain. Details per comparison command: [Comparing](compare.md).
 ### Internal functions (not exported)
 
 Everything else is an internal building block and is not exported, so `Get-Command -Module GPODocumentation` shows
-only the commands above. They are for developers; the tests reach them through `GPODocumentation.TestHelper.ps1`
+only the commands above. They are for developers; the tests reach them through `Tests/GPODocumentation.TestHelper.ps1`
 and `InModuleScope`. If you really need one, call it with `& (Get-Module GPODocumentation) { <function> ... }`.
 
 | Group | Functions | Purpose |
@@ -79,17 +79,19 @@ The release history is in [CHANGELOG.md](../CHANGELOG.md). A sample configuratio
 ## Tests
 
 ```powershell
-.\tools\Invoke-Tests.ps1            # installs Pester 5.7.1 and PSScriptAnalyzer if needed, runs all tests, exit code 1 on failure
-Invoke-Pester -Path .\GPODocumentation.Tests.ps1, .\GPODocumentation.Contract.Tests.ps1, .\GPODocumentation.Batch.Tests.ps1
+.\tools\Invoke-Tests.ps1            # installs Pester 5.7.1 and PSScriptAnalyzer if needed, runs all tests of the Tests folder, exit code 1 on failure
+Invoke-Pester -Path .\Tests\GPODocumentation.Tests.ps1, .\Tests\GPODocumentation.Contract.Tests.ps1, .\Tests\GPODocumentation.Batch.Tests.ps1
 ```
 
 Every push and pull request runs the tests on PowerShell 7 and on Windows PowerShell 5.1 (GitHub Actions,
 [ci.yml](../.github/workflows/ci.yml)) and checks the documentation links (`tools/Test-DocLinks.ps1`: relative links and
-the German/English twin of every document).
+the German/English twin of every document). All test scripts are in the [Tests](../Tests) folder.
 
-- `GPODocumentation.Tests.ps1`: unit tests of the logic (parsing, comparison, rendering, validation).
-- `GPODocumentation.Batch.Tests.ps1`: batch operation (JSON configuration, secret references, targets, notifications).
-- `GPODocumentation.Contract.Tests.ps1`: protects against calling `GroupPolicy`/`ActiveDirectory` cmdlets with
+- `Tests/GPODocumentation.Tests.ps1`: unit tests of the logic (parsing, comparison, rendering, validation).
+- `Tests/GPODocumentation.Batch.Tests.ps1`: batch operation (JSON configuration, secret references, targets, notifications).
+- `Tests/GPODocumentation.EffectivePolicy.Tests.ps1`: effective policy (security filtering, WMI filters, token groups).
+- `Tests/GPODocumentation.Benchmark.Tests.ps1`: security benchmark (catalog, evaluation, score, report, BSI view, recursion).
+- `Tests/GPODocumentation.Contract.Tests.ps1`: protects against calling `GroupPolicy`/`ActiveDirectory` cmdlets with
   parameters that do not exist. A static check parses the module and verifies every named and splatted parameter
   against the real cmdlet (or the documented parameter list when RSAT is not installed). End-to-end tests run the
   whole documentation, both comparisons and `Get-EmptyGPO` against mocks that keep the real parameter sets and

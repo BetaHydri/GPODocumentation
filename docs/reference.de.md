@@ -41,7 +41,7 @@ arbeiten nur mit lokalen Dateien und brauchen keine Domäne. Details zu den Verg
 ### Interne Funktionen (nicht exportiert)
 
 Alles andere sind interne Bausteine und werden nicht exportiert; `Get-Command -Module GPODocumentation` zeigt nur die
-Befehle oben. Sie sind für Entwickler gedacht; die Tests erreichen sie über `GPODocumentation.TestHelper.ps1` und
+Befehle oben. Sie sind für Entwickler gedacht; die Tests erreichen sie über `Tests/GPODocumentation.TestHelper.ps1` und
 `InModuleScope`. Wer wirklich eine braucht, ruft sie mit `& (Get-Module GPODocumentation) { <Funktion> ... }` auf.
 
 | Gruppe | Funktionen | Zweck |
@@ -82,17 +82,19 @@ Die Versionshistorie steht in [CHANGELOG.md](../CHANGELOG.md). Eine Beispielkonf
 ## Tests
 
 ```powershell
-.\tools\Invoke-Tests.ps1            # installiert bei Bedarf Pester 5.7.1 und PSScriptAnalyzer, führt alle Tests aus, Exitcode 1 bei Fehlern
-Invoke-Pester -Path .\GPODocumentation.Tests.ps1, .\GPODocumentation.Contract.Tests.ps1, .\GPODocumentation.Batch.Tests.ps1
+.\tools\Invoke-Tests.ps1            # installiert bei Bedarf Pester 5.7.1 und PSScriptAnalyzer, führt alle Tests des Ordners Tests aus, Exitcode 1 bei Fehlern
+Invoke-Pester -Path .\Tests\GPODocumentation.Tests.ps1, .\Tests\GPODocumentation.Contract.Tests.ps1, .\Tests\GPODocumentation.Batch.Tests.ps1
 ```
 
 Jeder Push und jeder Pull Request führt die Tests unter PowerShell 7 und unter Windows PowerShell 5.1 aus (GitHub
 Actions, [ci.yml](../.github/workflows/ci.yml)) und prüft die Dokumentationslinks (`tools/Test-DocLinks.ps1`: relative
-Links und das deutsche/englische Gegenstück jedes Dokuments).
+Links und das deutsche/englische Gegenstück jedes Dokuments). Alle Testskripte liegen im Ordner [Tests](../Tests).
 
-- `GPODocumentation.Tests.ps1`: Unit-Tests der Logik (Parsing, Vergleich, Rendering, Validierung).
-- `GPODocumentation.Batch.Tests.ps1`: Batch-Betrieb (JSON-Konfiguration, Geheimnis-Verweise, Ziele, Benachrichtigungen).
-- `GPODocumentation.Contract.Tests.ps1`: schützt davor, `GroupPolicy`-/`ActiveDirectory`-Cmdlets mit nicht
+- `Tests/GPODocumentation.Tests.ps1`: Unit-Tests der Logik (Parsing, Vergleich, Rendering, Validierung).
+- `Tests/GPODocumentation.Batch.Tests.ps1`: Batch-Betrieb (JSON-Konfiguration, Geheimnis-Verweise, Ziele, Benachrichtigungen).
+- `Tests/GPODocumentation.EffectivePolicy.Tests.ps1`: Wirksame Richtlinie (Sicherheitsfilterung, WMI-Filter, Token-Gruppen).
+- `Tests/GPODocumentation.Benchmark.Tests.ps1`: Security-Benchmark (Katalog, Auswertung, Score, Bericht, BSI-Sicht, Rekursion).
+- `Tests/GPODocumentation.Contract.Tests.ps1`: schützt davor, `GroupPolicy`-/`ActiveDirectory`-Cmdlets mit nicht
   existierenden Parametern aufzurufen. Eine statische Prüfung parst das Modul und gleicht jeden benannten und
   gesplatteten Parameter mit dem echten Cmdlet ab (oder mit der dokumentierten Parameterliste, wenn RSAT fehlt).
   End-to-End-Tests lassen die komplette Dokumentation, beide Vergleiche und `Get-EmptyGPO` gegen Mocks laufen, die die

@@ -1,6 +1,6 @@
 BeforeAll {
     . (Join-Path $PSScriptRoot 'GPODocumentation.TestHelper.ps1')
-    $null = Import-GPODocumentationForTest -Root $PSScriptRoot
+    $null = Import-GPODocumentationForTest -Root (Split-Path -Path $PSScriptRoot -Parent)
 
     function New-TestSettingRow {
         param($Setting, $Value, $Category = 'Sicherheitseinstellungen', $Scope = 'Computer', $Extension = 'Security')
@@ -415,6 +415,10 @@ Describe 'Invoke-GPOSecurityBenchmark with a documentation run (offline)' {
         Write-CsvFile -Path (Join-Path $run 'LinkTargets.csv') -InputObject @(
             [pscustomobject]@{ Scope = 'Domain'; Name = 'corp.local'; DistinguishedName = 'DC=corp,DC=local'; BlockInheritance = 'False'; LinkCount = '0' }
             [pscustomobject]@{ Scope = 'OU'; Name = 'Domain Controllers'; DistinguishedName = $dc; BlockInheritance = 'False'; LinkCount = '1' }
+            [pscustomobject]@{ Scope = 'OU'; Name = 'Server'; DistinguishedName = 'OU=Server,DC=corp,DC=local'; BlockInheritance = 'False'; LinkCount = '0' }
+            [pscustomobject]@{ Scope = 'OU'; Name = 'Web'; DistinguishedName = 'OU=Web,OU=Server,DC=corp,DC=local'; BlockInheritance = 'False'; LinkCount = '0' }
+            [pscustomobject]@{ Scope = 'OU'; Name = 'SQL'; DistinguishedName = 'OU=SQL,OU=Server,DC=corp,DC=local'; BlockInheritance = 'False'; LinkCount = '0' }
+            [pscustomobject]@{ Scope = 'OU'; Name = 'Client'; DistinguishedName = 'OU=Client,DC=corp,DC=local'; BlockInheritance = 'False'; LinkCount = '0' }
         )
         Write-CsvFile -Path (Join-Path $run 'EffectivePolicy.csv') -InputObject @(
             [pscustomobject]@{ Target = $dc; TargetName = 'Domain Controllers'; Precedence = '1'; GpoId = 'aaaaaaaa-0000-0000-0000-000000000001'; GpoName = 'DC Policy'; LinkedAt = $dc; LinkOrder = '1'; Enforced = 'False' }
@@ -448,6 +452,16 @@ Describe 'Invoke-GPOSecurityBenchmark with a documentation run (offline)' {
         ($result.Result | Where-Object RuleId -eq 'UR-014').DeviationReason | Should -Match 'vendor tool'
     }
 
+    It 'rates the OUs below a target OU as targets of their own with -Recurse and needs -TargetOu for it' {
+        $out = Join-Path $TestDrive 'out-recurse'
+        $result = Invoke-GPOSecurityBenchmark -RunPath $script:Run -TargetOu 'OU=Server,DC=corp,DC=local' -Recurse -Profile MS-Baseline -OutputPath $out -Quiet
+        @($result.Score | ForEach-Object Target | Sort-Object) | Should -Be @('Server', 'SQL', 'Web')
+        ($result.Score | Where-Object Target -eq 'Web').Role | Should -Be 'MemberServer'
+        $single = Invoke-GPOSecurityBenchmark -RunPath $script:Run -TargetOu 'OU=Server,DC=corp,DC=local' -Profile MS-Baseline -OutputPath (Join-Path $TestDrive 'out-single') -Quiet
+        @($single.Score).Count | Should -Be 1 -Because 'without -Recurse the OU is rated as a whole'
+        { Invoke-GPOSecurityBenchmark -RunPath $script:Run -Recurse -Quiet } | Should -Throw '*-Recurse needs -TargetOu*'
+    }
+
     It 'fails clearly for unknown profiles, a wrong folder and unsupported combinations' {
         { Invoke-GPOSecurityBenchmark -RunPath $script:Run -Profile Nope -Quiet } | Should -Throw "*Unknown benchmark profile 'Nope'*"
         { Invoke-GPOSecurityBenchmark -RunPath $TestDrive -Quiet } | Should -Throw '*not a GPODocumentation run folder*'
@@ -477,6 +491,70 @@ Describe 'Invoke-GPOSecurityBenchmark with a documentation run (offline)' {
         $html | Should -Match 'SYS\.1\.2\.3</b></td><td>Windows Server</td>' -Because 'the building blocks are explained as text'
         $html | Should -Match 'Baustein SYS\.1\.2\.3 Windows Server'
         $html | Should -Match 'Schichten'
+    }
+}
+
+Describe 'Resolve-GPOBenchmarkLiveTarget' {
+    BeforeEach {
+        Mock Get-GPOOuComputer { 'SRV1', 'SRV2', 'DC9' } -ModuleName GPODocumentation
+        Mock Get-GPOComputerContext {
+            [pscustomobject]@{ Name = $ComputerName; DnsHostName = ''; DistinguishedName = ''; IsDomainController = ($ComputerName -like 'DC*'); Sid = @() }
+        } -ModuleName GPODocumentation
+        $script:Live = @{ Domain = 'corp.local'; Server = 'dc1.corp.local'; ContainerDn = @('DC=corp,DC=local'); NoTargetMessage = 'no target' }
+    }
+
+    It 'rates the servers below the OUs one by one with -Recurse instead of the OU as a whole' {
+        $live = Resolve-GPOBenchmarkLiveTarget -TargetOu 'OU=Server,DC=corp,DC=local' -Recurse @script:Live
+        @($live.Context | ForEach-Object Name) | Should -Be @('SRV1', 'SRV2', 'DC9')
+        @($live.Ou).Count | Should -Be 0
+        Should -Invoke Get-GPOOuComputer -ModuleName GPODocumentation -Times 1 -Exactly -ParameterFilter { $TargetOu -contains 'OU=Server,DC=corp,DC=local' }
+    }
+
+    It 'keeps only the computers of the requested role and lists a named computer once' {
+        $live = Resolve-GPOBenchmarkLiveTarget -Computer 'srv1' -TargetOu 'OU=Server,DC=corp,DC=local' -Recurse -Role MemberServer @script:Live
+        @($live.Context | ForEach-Object Name) | Should -Be @('srv1', 'SRV2')
+    }
+
+    It 'searches only named computers without a recursion and keeps the OU as a whole without -Recurse' {
+        $named = Resolve-GPOBenchmarkLiveTarget -Computer 'SRV9' @script:Live
+        @($named.Context | ForEach-Object Name) | Should -Be @('SRV9')
+        Should -Invoke Get-GPOOuComputer -ModuleName GPODocumentation -Times 0 -Exactly
+        $whole = Resolve-GPOBenchmarkLiveTarget -TargetOu 'OU=Server,DC=corp,DC=local' @script:Live
+        @($whole.Context).Count | Should -Be 0
+        @($whole.Ou) | Should -Be @('OU=Server,DC=corp,DC=local')
+    }
+
+    It 'fails clearly when no server is found below the OU' {
+        Mock Get-GPOOuComputer { } -ModuleName GPODocumentation
+        { Resolve-GPOBenchmarkLiveTarget -TargetOu 'OU=Empty,DC=corp,DC=local' -Recurse @script:Live } | Should -Throw 'no target'
+    }
+}
+
+Describe 'Get-GPOOuComputer and Get-GPOBenchmarkSubOu' {
+    BeforeAll {
+        # Stub with the real signature for machines without RSAT (build agents).
+        $script:AdStub = $false
+        if (-not (Get-Command -Name Get-ADComputer -ErrorAction SilentlyContinue)) {
+            . ([scriptblock]::Create('function global:Get-ADComputer { [CmdletBinding()] param([object]$Filter, [object]$SearchBase, [object]$SearchScope, [object]$Properties, [object]$Server) }'))
+            $script:AdStub = $true
+        }
+    }
+    AfterAll {
+        if ($script:AdStub) { Remove-Item -Path 'Function:\Get-ADComputer' -ErrorAction SilentlyContinue }
+    }
+    It 'searches each OU with a subtree search for Windows Server computers and removes duplicates' {
+        Mock Get-ADComputer {
+            if ($SearchBase -like 'OU=A,*') { [pscustomobject]@{ Name = 'SRV1' }, [pscustomobject]@{ Name = 'SRV2' } }
+            elseif ($SearchBase -like 'OU=B,*') { [pscustomobject]@{ Name = 'srv2' }, [pscustomobject]@{ Name = 'SRV3' } }
+        } -ModuleName GPODocumentation
+        $names = @(Get-GPOOuComputer -TargetOu 'OU=A,DC=f,DC=local', 'OU=B,DC=f,DC=local', 'OU=Empty,DC=f,DC=local' -Domain 'f.local' -WarningAction SilentlyContinue)
+        $names | Should -Be @('SRV1', 'SRV2', 'SRV3')
+        Should -Invoke Get-ADComputer -ModuleName GPODocumentation -Times 3 -Exactly -ParameterFilter { $SearchScope -eq 'Subtree' -and $Filter -like '*Windows Server*' }
+    }
+
+    It 'expands an OU with the OUs below it but not with look-alike names' {
+        $known = 'DC=f,DC=local', 'OU=Server,DC=f,DC=local', 'OU=Web,OU=Server,DC=f,DC=local', 'OU=Old Server,DC=f,DC=local', 'OU=Client,DC=f,DC=local'
+        @(Get-GPOBenchmarkSubOu -TargetOu 'OU=Server,DC=f,DC=local' -KnownDn $known) | Should -Be @('OU=Server,DC=f,DC=local', 'OU=Web,OU=Server,DC=f,DC=local')
     }
 }
 

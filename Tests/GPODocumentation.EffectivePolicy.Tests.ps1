@@ -1,12 +1,12 @@
 BeforeAll {
     . (Join-Path $PSScriptRoot 'GPODocumentation.TestHelper.ps1')
-    $null = Import-GPODocumentationForTest -Root $PSScriptRoot
+    $null = Import-GPODocumentationForTest -Root (Split-Path -Path $PSScriptRoot -Parent)
 
     # Stubs with the real signature for machines without RSAT (build agents).
     $script:CreatedStubs = [System.Collections.Generic.List[string]]::new()
     foreach ($commandName in 'Get-ADComputer', 'Get-ADUser') {
         if (Get-Command -Name $commandName -ErrorAction SilentlyContinue) { continue }
-        . ([scriptblock]::Create("function global:$commandName { [CmdletBinding()] param([object]`$LDAPFilter, [object]`$Properties, [object]`$Server) }"))
+        . ([scriptblock]::Create("function global:$commandName { [CmdletBinding()] param([object]`$Identity, [object]`$LDAPFilter, [object]`$Properties, [object]`$Server) }"))
         $script:CreatedStubs.Add($commandName)
     }
 
@@ -98,12 +98,15 @@ Describe 'Test-GPOSecurityFilter' {
 
 Describe 'Get-GPOComputerContext and Get-GPOUserContext' {
     It 'collects the token groups and adds Everyone and Authenticated Users for a computer' {
+        # Like AD: tokenGroups is only returned for a base search (-Identity), never for an LDAP filter search.
         Mock Get-ADComputer {
-            [pscustomobject]@{
+            if ($LDAPFilter -and $Properties -contains 'tokenGroups') { throw 'The requested search operation is only supported for base searches' }
+            $object = [pscustomobject]@{
                 Name = 'SRV1'; DNSHostName = 'srv1.f.local'; DistinguishedName = 'CN=SRV1,OU=Server,DC=f,DC=local'
                 SID = 'S-1-5-21-1-2-3-1000'; OperatingSystem = 'Windows Server 2022'; PrimaryGroupID = 515
-                tokenGroups = @('S-1-5-21-1-2-3-515', 'S-1-5-21-1-2-3-3000')
             }
+            if ($Identity) { $object | Add-Member -NotePropertyName tokenGroups -NotePropertyValue @('S-1-5-21-1-2-3-515', 'S-1-5-21-1-2-3-3000') }
+            $object
         } -ModuleName GPODocumentation
         $context = Get-GPOComputerContext -ComputerName 'srv1.f.local' -Domain 'f.local'
         $context.Name | Should -Be 'SRV1'
@@ -112,6 +115,7 @@ Describe 'Get-GPOComputerContext and Get-GPOUserContext' {
         $context.Sid | Should -Contain 'S-1-5-21-1-2-3-3000'
         $context.Sid | Should -Contain 'S-1-5-21-1-2-3-1000'
         Should -Invoke Get-ADComputer -ModuleName GPODocumentation -ParameterFilter { $LDAPFilter -like '*(name=srv1)*(dNSHostName=srv1.f.local)*' }
+        Should -Invoke Get-ADComputer -ModuleName GPODocumentation -Times 2 -Exactly -Because 'one search to find the object, one base read for tokenGroups'
     }
 
     It 'escapes LDAP special characters and fails clearly for an unknown computer or user' {
@@ -124,10 +128,12 @@ Describe 'Get-GPOComputerContext and Get-GPOUserContext' {
 
     It 'collects the token groups of a user' {
         Mock Get-ADUser {
-            [pscustomobject]@{
+            if ($LDAPFilter -and $Properties -contains 'tokenGroups') { throw 'The requested search operation is only supported for base searches' }
+            $object = [pscustomobject]@{
                 SamAccountName = 'jdoe'; DistinguishedName = 'CN=John Doe,OU=Staff,DC=f,DC=local'; SID = 'S-1-5-21-1-2-3-1105'
-                tokenGroups = @('S-1-5-21-1-2-3-513', 'S-1-5-21-1-2-3-4000')
             }
+            if ($Identity) { $object | Add-Member -NotePropertyName tokenGroups -NotePropertyValue @('S-1-5-21-1-2-3-513', 'S-1-5-21-1-2-3-4000') }
+            $object
         } -ModuleName GPODocumentation
         $context = Get-GPOUserContext -UserName 'jdoe@f.local'
         $context.Name | Should -Be 'jdoe'
