@@ -7,27 +7,46 @@
 Set-StrictMode -Version 3.0
 
 $script:GpoDocCss = @'
-body { font-family: Segoe UI, Arial, sans-serif; margin: 2em; color: #1b1b1b; }
-h1 { border-bottom: 3px solid #0078d4; padding-bottom: .2em; }
-h2 { margin-top: 1.6em; border-bottom: 1px solid #c8c8c8; padding-bottom: .15em; }
-h3 { margin-bottom: .3em; }
-table { border-collapse: collapse; margin: .5em 0 1em 0; }
-th, td { border: 1px solid #c8c8c8; padding: 4px 10px; text-align: left; vertical-align: top; font-size: 90%; overflow-wrap: anywhere; }
+:root { --ink: #1f2933; --muted: #697586; --line: #dde3ea; --bg: #f4f6f9; --card: #fff; --acc: #1565c0; --ok: #2e7d32; --warn: #b26a00; --bad: #c62828; }
+* { box-sizing: border-box; }
+body { font-family: 'Segoe UI', Arial, sans-serif; margin: 0; background: var(--bg); color: var(--ink); line-height: 1.5; font-size: 15px; }
+main.wrap { max-width: 1400px; margin: 0 auto; padding: 18px 28px 56px; }
+a { color: var(--acc); text-decoration: none; }
+a:hover { text-decoration: underline; }
+h1 { margin: 12px 0 6px; padding: 20px 26px; border-radius: 12px; color: #fff; font-size: 26px; font-weight: 600;
+  background: linear-gradient(135deg, #0b3d6e, #1565c0); -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+h2 { margin: 36px 0 12px; padding-left: 12px; font-size: 20px; border-left: 5px solid var(--acc); }
+h3 { margin: 18px 0 6px; font-size: 16px; }
+table { border-collapse: separate; border-spacing: 0; margin: .5em 0 1.2em 0; background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; box-shadow: 0 1px 2px rgba(0, 0, 0, .05); max-width: 100%; }
+th, td { padding: 6px 12px; text-align: left; vertical-align: top; font-size: 90%; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
+tr:last-child > td { border-bottom: 0; }
 table.compact { table-layout: fixed; width: 100%; }
 .val { display: block; color: #444; font-family: Consolas, monospace; font-size: 90%; }
-th { background: #eef3f8; }
-td.k { background: #f6f6f6; font-weight: 600; white-space: nowrap; }
-.muted { color: #707070; }
-.todo { color: #a05a00; font-style: italic; }
-.badge { display: inline-block; padding: 0 8px; border-radius: 9px; font-size: 80%; background: #e1e1e1; }
-.warn { background: #fde7e9; }
-.ok { background: #dff6dd; }
-.finding { background: #fff4ce; border-left: 4px solid #c19c00; padding: 4px 10px; margin: 3px 0; }
-details { margin: .3em 0; border: 1px solid #dcdcdc; padding: .3em .7em; }
-summary { cursor: pointer; font-weight: 600; }
-pre { background: #f3f3f3; padding: .6em; overflow-x: auto; }
-.cards span { display: inline-block; margin: 0 1em 1em 0; padding: .6em 1em; background: #eef3f8; border-radius: 6px; }
-.cards b { font-size: 140%; display: block; }
+th { background: #eef2f7; font-weight: 600; border-bottom: 2px solid var(--line); white-space: nowrap; }
+tr:hover > td { background: #f8fafc; }
+td.k { background: #f6f8fa; font-weight: 600; white-space: nowrap; }
+.muted { color: var(--muted); }
+.small { font-size: 85%; }
+.todo { color: var(--warn); font-style: italic; }
+.badge { display: inline-block; padding: 0 9px; border-radius: 10px; font-size: 80%; font-weight: 600; background: #e6eaf0; color: #44505c; white-space: nowrap; }
+.warn { background: #fde7e9; color: #b71c1c; }
+.ok { background: #e3f4e4; color: #1b5e20; }
+.finding { background: #fff8e1; border-left: 4px solid #e69500; padding: 6px 12px; margin: 4px 0; border-radius: 0 6px 6px 0; }
+.finding.ok, .ok.finding { background: #e3f4e4; border-left-color: var(--ok); }
+details { margin: .4em 0; border: 1px solid var(--line); border-radius: 8px; padding: .25em .9em; background: var(--card); }
+details > details { box-shadow: none; }
+summary { cursor: pointer; font-weight: 600; padding: 5px 0; }
+pre { background: #f0f3f7; padding: .7em .9em; overflow-x: auto; border-radius: 8px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 14px 0 18px; }
+.cards span { display: block; padding: 12px 16px; background: var(--card); border: 1px solid var(--line); border-top: 4px solid var(--acc); border-radius: 10px; box-shadow: 0 1px 2px rgba(0, 0, 0, .05); color: var(--muted); font-size: 90%; }
+.cards span.warn { border-top-color: var(--bad); background: var(--card); color: var(--muted); }
+.cards b { font-size: 190%; display: block; color: var(--ink); line-height: 1.2; }
+.links { margin: 6px 0 4px; }
+.links a, .links .chip { display: inline-block; margin: 0 6px 6px 0; padding: 3px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; font-size: 85%; }
+.links a:hover { background: #eef2f7; text-decoration: none; }
+.toolbar { margin: 8px 0 4px; }
+.toolbar input { padding: 6px 12px; min-width: 260px; border: 1px solid var(--line); border-radius: 16px; font: inherit; }
+@media print { body { background: #fff; } main.wrap { padding: 0; } table { box-shadow: none; } details { break-inside: avoid; } .toolbar, .links { display: none; } }
 '@
 
 $script:ChangeTypeLabel = @{
@@ -214,11 +233,13 @@ function ConvertTo-HtmlPage {
 
     @"
 <!DOCTYPE html>
-<html lang="de"><head><meta charset="utf-8"><title>$(ConvertTo-HtmlText $Title)</title>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>$(ConvertTo-HtmlText $Title)</title>
 <style>
 $script:GpoDocCss
 </style></head><body>
+<main class="wrap">
 $Body
+</main>
 </body></html>
 "@
 }
@@ -3286,17 +3307,17 @@ function New-GPOIndexPage {
         [void]$sb.AppendLine("<p class=""muted"">Erstellt von $(& $e $env:USERNAME)</p>")
     }
     [void]$sb.AppendLine((('<div class="cards"><span><b>{0}</b>GPOs</span><span><b>{1}</b>nicht verkn&uuml;pft</span>' +
-            '<span><b>{2}</b>deaktiviert</span><span><b>{3}</b>mit Hinweisen</span>' +
+            '<span><b>{2}</b>deaktiviert</span><span{5}><b>{3}</b>mit Hinweisen</span>' +
             '<span><b>{4}</b>Verkn&uuml;pfungsziele mit Links</span></div>') -f
-        $Inventory.Count, $unlinked, $disabled, $withFindings, @($Container | Where-Object { $_.Links.Count }).Count))
-    [void]$sb.AppendLine('<p>' + $(if ($NoNativeReport) { '' } else { '<a href="AllGPOs.html">Nativer Gesamtreport (alle GPOs)</a> | ' }) +
-        '<a href="Inventory.csv">Inventory.csv</a> | <a href="Links.csv">Links.csv</a> | ' +
-        '<a href="Settings.csv">Settings.csv</a> | <a href="Findings.csv">Findings.csv</a> | ' +
-        '<a href="Conflicts.csv">Conflicts.csv</a> | <a href="Delegations.csv">Delegations.csv</a> | <a href="Summary.json">Summary.json</a> | ' +
+        $Inventory.Count, $unlinked, $disabled, $withFindings, @($Container | Where-Object { $_.Links.Count }).Count, $(if ($withFindings -gt 0) { ' class="warn"' } else { '' })))
+    [void]$sb.AppendLine('<p class="links">' + $(if ($NoNativeReport) { '' } else { '<a href="AllGPOs.html">Nativer Gesamtreport (alle GPOs)</a>' }) +
+        '<a href="Inventory.csv">Inventory.csv</a><a href="Links.csv">Links.csv</a>' +
+        '<a href="Settings.csv">Settings.csv</a><a href="Findings.csv">Findings.csv</a>' +
+        '<a href="Conflicts.csv">Conflicts.csv</a><a href="Delegations.csv">Delegations.csv</a><a href="Summary.json">Summary.json</a>' +
         '<a href="EffectivePolicy.csv">EffectivePolicy.csv</a>' +
-        $(if ($BackupRelativePath) { " | Backup: $(& $e $BackupRelativePath)" } else { '' }) +
-        $(if ($BenchmarkSummary) { ' | <a href="SecurityBenchmark.html"><b>Security Benchmark</b></a> (' + (& $e $BenchmarkSummary) + ')' } else { '' }) + '</p>')
-    [void]$sb.AppendLine('<p>Filter: <input type="search" id="gpofilter" placeholder="GPO, Code, Text ..." oninput="gpoFilter(this.value)"></p>')
+        $(if ($BackupRelativePath) { "<span class=""chip"">Backup: $(& $e $BackupRelativePath)</span>" } else { '' }) +
+        $(if ($BenchmarkSummary) { '<a href="SecurityBenchmark.html"><b>Security Benchmark</b></a> <span class="muted small">' + (& $e $BenchmarkSummary) + '</span>' } else { '' }) + '</p>')
+    [void]$sb.AppendLine('<p class="toolbar">Filter: <input type="search" id="gpofilter" placeholder="GPO, Code, Text ..." oninput="gpoFilter(this.value)"></p>')
     [void]$sb.AppendLine('<script>function gpoFilter(q){q=q.toLowerCase();var rows=document.querySelectorAll("#inventory tr,#findings tr,#conflicts tr,#delegations tr");' +
         'for(var i=0;i<rows.length;i++){if(rows[i].querySelector("th")){continue;}' +
         'rows[i].style.display=rows[i].textContent.toLowerCase().indexOf(q)<0?"none":"";}}</script>')

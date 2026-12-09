@@ -5,6 +5,16 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.13.1] - 2026-12-09
+
+### Changed
+
+- **New look of all HTML pages** (index, GPO pages, run and GPO comparisons): shared stylesheet with a header, card style tables with rounded
+  corners and hover rows, a blue accent on section headings, key figure cards (with a red accent when findings exist), the file links of the run
+  as chips, a pill shaped filter field and softer badges and finding boxes. The pages are wrapped in a `<main>` container and have a
+  viewport meta tag; a print style hides the filter and the file links. No JavaScript was added, content, file names and CSV files are
+  unchanged.
+
 ## [1.13.0] - 2026-12-09
 
 ### Added
