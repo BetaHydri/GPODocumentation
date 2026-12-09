@@ -94,7 +94,7 @@ Kunden bauen ihre Härtung auf einer Baseline auf und weichen bewusst ab. Das wi
 
 | Datei | Inhalt |
 | --- | --- |
-| `SecurityBenchmark.html` | Eigenes Layout: Übersichtsmatrix, Scorecards, Kategorien, Abweichungen mit Soll und Ist, wirksamer GPO und Empfehlung, Methodik |
+| `SecurityBenchmark.html` | Eigenes Layout mit Suchfeld und Filtern nach Status und Kritikalität: Übersichtsmatrix, Scorecards, Kategorien, Abweichungen mit Soll und Ist, wirksamer GPO und Empfehlung, Methodik |
 | `BenchmarkResults.csv` | Eine Zeile je System, Profil und Prüfung |
 | `BenchmarkScores.csv` | Eine Zeile je System, Profil und Kategorie (und `(All)`) |
 | `BenchmarkRules.csv` | Die bewerteten Prüfungen (Id, Profil, Operator, Sollwert, Einstellung) |

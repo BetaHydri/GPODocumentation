@@ -484,6 +484,15 @@ Describe 'End to end with contract-enforcing mocks' {
         @($script:ConsoleText.ToCharArray() | Where-Object { [int]$_ -gt 126 }).Count | Should -Be 0
     }
 
+    It 'offers a search over the settings on the GPO page and in the index' {
+        $page = Get-ChildItem -Path (Join-Path $script:Run1.RunPath 'GPOs') -Filter 'Baseline*.html' | Select-Object -First 1
+        $html = Get-Content -LiteralPath $page.FullName -Raw
+        $html | Should -Match 'id="settingfilter"'
+        $html | Should -Match 'function settingSearch'
+        $html | Should -Match '<details class="cat">'
+        (Get-Content -LiteralPath $script:Run1.IndexPath -Raw) | Should -Match 'id="gpofilter"'
+    }
+
     It 'reads the extension GUIDs of every GPO and ignores the standard registry extensions' {
         $inventory = @(Get-GPOInventory -Domain 'f.local' -Server 'dc1.f.local' 3>$null)
         $baseline = $inventory | Where-Object DisplayName -eq 'Baseline'

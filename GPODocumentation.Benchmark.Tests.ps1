@@ -368,6 +368,9 @@ Describe 'Benchmark report and CSV files' {
         $html | Should -Match '&lt;script&gt;alert\(1\)&lt;/script&gt;'
         $html | Should -Match 'class="st st-Fail"'
         $html | Should -Match 'Methodik und Grenzen'
+        $html | Should -Match 'id="bq"'
+        $html | Should -Match 'data-g="st" onclick="bSet\(''st'',''Fail'',this\)"'
+        $html | Should -Match '<div id="bench">'
     }
 
     It 'writes flat CSV files with numeric columns for Excel pivot tables' {

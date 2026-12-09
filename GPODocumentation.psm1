@@ -3120,6 +3120,13 @@ function New-GPODocumentPage {
 
     [void]$sb.AppendLine('<h2>Konfiguration</h2>')
     if ($ReportInfo -and -not $ReportInfo.Error) {
+        [void]$sb.AppendLine('<p class="toolbar">Suche in den Einstellungen: <input type="search" id="settingfilter" placeholder="Einstellung, Wert, Kommentar ..." oninput="settingSearch(this.value)"> <span class="muted small" id="settingcount"></span></p>')
+        [void]$sb.AppendLine('<script>function settingSearch(q){q=q.toLowerCase();var ds=document.querySelectorAll("details.cat"),total=0;' +
+            'for(var i=0;i<ds.length;i++){var d=ds[i],rows=d.querySelectorAll("tr"),hit=0;' +
+            'for(var j=0;j<rows.length;j++){var r=rows[j];if(r.querySelector("th")){continue;}' +
+            'var m=q===""||r.textContent.toLowerCase().indexOf(q)>=0;r.style.display=m?"":"none";if(m){hit++;}}' +
+            'd.style.display=(q===""||hit>0)?"":"none";if(q!==""&&hit>0){d.open=true;}total+=hit;}' +
+            'document.getElementById("settingcount").textContent=q===""?"":total+" Treffer";}</script>')
         $settings = @($ReportInfo.Settings)
         foreach ($scope in $script:TemplateCategory.Keys) {
             $enabled = if ($scope -eq 'Computer') { $ReportInfo.ComputerEnabled } else { $ReportInfo.UserEnabled }
@@ -3140,7 +3147,7 @@ function New-GPODocumentPage {
                         $valueName = if ($s.RegValueName) { $s.RegValueName } else { '(Default)' }
                         $tableRows.Add(@((& $e $s.RegHive), (& $e $s.RegKey), (& $e $valueName), (& $e $s.RegType), (& $e $s.RegData)))
                     }
-                    [void]$sb.AppendLine("<details><summary>$(& $e $category) <span class=""badge"">$($categoryRows.Count)</span></summary>")
+                    [void]$sb.AppendLine("<details class=""cat""><summary>$(& $e $category) <span class=""badge"">$($categoryRows.Count)</span></summary>")
                     [void]$sb.AppendLine('<p class="muted">Registrywerte aus registry.pol (SYSVOL). Zum Nachschlagen z.&nbsp;B. auf https://gpsearch.azurewebsites.net/ nach Schl&uuml;ssel oder Wertname suchen.</p>')
                     [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Hive', 'Schl&uuml;ssel', 'Wertname', 'Typ / Aktion', 'Daten' -Row $tableRows))
                     [void]$sb.AppendLine('</details>')
@@ -3162,7 +3169,7 @@ function New-GPODocumentPage {
                     $tableRows.Add($cells)
                 }
                 $header = if ($withComment) { 'Einstellung', 'Wert', 'Kommentar' } else { 'Einstellung', 'Wert' }
-                [void]$sb.AppendLine("<details><summary>$(& $e $category) <span class=""badge"">$($categoryRows.Count)</span></summary>")
+                [void]$sb.AppendLine("<details class=""cat""><summary>$(& $e $category) <span class=""badge"">$($categoryRows.Count)</span></summary>")
                 [void]$sb.AppendLine((ConvertTo-HtmlTable -Header $header -Row $tableRows -EmptyText 'Nicht konfiguriert.'))
                 [void]$sb.AppendLine('</details>')
             }
@@ -7732,6 +7739,14 @@ summary{cursor:pointer;font-weight:600;padding:7px 0}
 code{background:#eef2f7;padding:1px 5px;border-radius:4px;font-family:Consolas,monospace;font-size:12.5px}
 .tag{display:inline-block;background:#eef2f7;border-radius:4px;padding:0 6px;font-size:12px;margin-left:4px}
 .cond{color:#b26a00;font-weight:600}
+.toolbar{position:sticky;top:0;z-index:5;background:var(--bg);padding:10px 0;margin:6px 0 0;display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;border-bottom:1px solid var(--line)}
+.toolbar input{padding:7px 14px;min-width:280px;border:1px solid var(--line);border-radius:18px;font:inherit}
+.fchips{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center}
+.fchips .lbl{color:var(--muted);font-size:12.5px;margin-right:2px}
+.chip{border:1px solid var(--line);background:#fff;border-radius:14px;padding:3px 12px;font:inherit;font-size:13px;cursor:pointer;color:var(--ink)}
+.chip:hover{background:#eef2f7}
+.chip.on{background:var(--acc);border-color:var(--acc);color:#fff}
+@media print{.toolbar{display:none}}
 @media print{body{background:#fff}.hero{-webkit-print-color-adjust:exact;print-color-adjust:exact}details{break-inside:avoid}th{position:static}}
 '@
 
@@ -7828,8 +7843,31 @@ function New-GPOBenchmarkPage {
     }
     [void]$sb.AppendLine('</div>')
 
+    # Search and filter (status and severity) over all check tables
+    [void]$sb.AppendLine('<div class="toolbar"><input type="search" id="bq" placeholder="Pr&uuml;fung, Kategorie, GPO, Wert ..." oninput="bSet(''q'',this.value)">' +
+        '<span class="fchips"><span class="lbl">Status:</span>' +
+        '<button class="chip on" data-g="st" onclick="bSet(''st'',''all'',this)">Alle</button>' +
+        '<button class="chip" data-g="st" onclick="bSet(''st'',''Fail'',this)">Abweichung</button>' +
+        '<button class="chip" data-g="st" onclick="bSet(''st'',''NotConfigured'',this)">Nicht konfiguriert</button>' +
+        '<button class="chip" data-g="st" onclick="bSet(''st'',''Accepted'',this)">Begr&uuml;ndet</button>' +
+        '<button class="chip" data-g="st" onclick="bSet(''st'',''Pass'',this)">Erf&uuml;llt</button></span>' +
+        '<span class="fchips"><span class="lbl">Kritikalit&auml;t:</span>' +
+        '<button class="chip on" data-g="sev" onclick="bSet(''sev'',''all'',this)">Alle</button>' +
+        '<button class="chip" data-g="sev" onclick="bSet(''sev'',''High'',this)">Hoch</button>' +
+        '<button class="chip" data-g="sev" onclick="bSet(''sev'',''Medium'',this)">Mittel</button>' +
+        '<button class="chip" data-g="sev" onclick="bSet(''sev'',''Low'',this)">Niedrig</button></span>' +
+        '<span class="muted small" id="bcount"></span></div>')
+    [void]$sb.AppendLine('<script>var BF={q:"",st:"all",sev:"all"};' +
+        'function bSet(k,v,btn){if(k==="q"){BF.q=v.toLowerCase();}else{BF[k]=v;if(btn){var b=document.querySelectorAll(".chip[data-g="+k+"]");for(var i=0;i<b.length;i++){b[i].className="chip";}btn.className="chip on";}}bRun();}' +
+        'function bRun(){var rows=document.querySelectorAll("#bench tr"),shown=0,active=BF.q!==""||BF.st!=="all"||BF.sev!=="all";' +
+        'for(var i=0;i<rows.length;i++){var r=rows[i];if(r.querySelector("th")){continue;}' +
+        'var ok=(BF.q===""||r.textContent.toLowerCase().indexOf(BF.q)>=0)&&(BF.st==="all"||!!r.querySelector(".st-"+BF.st))&&(BF.sev==="all"||!!r.querySelector(".sev-"+BF.sev));' +
+        'r.style.display=ok?"":"none";if(ok){shown++;}}' +
+        'var ds=document.querySelectorAll("#bench details");for(var j=0;j<ds.length;j++){if(active){ds[j].open=true;}}' +
+        'document.getElementById("bcount").textContent=active?shown+" Pr\u00fcfungen angezeigt":"";}</script>')
+
     # Details per target and profile
-    [void]$sb.AppendLine('<h2>Details</h2>')
+    [void]$sb.AppendLine('<h2>Details</h2><div id="bench">')
     $first = $true
     foreach ($t in $Target) {
         foreach ($p in $profiles) {
@@ -7876,6 +7914,7 @@ function New-GPOBenchmarkPage {
         }
     }
 
+    [void]$sb.AppendLine('</div>')
     [void]$sb.AppendLine('<h2>Methodik und Grenzen</h2><ul class="small">' +
         '<li><b>Grundlage:</b> ' + (& $e $Info.Origin) + '</li>' +
         '<li><b>Wirksame Richtlinie:</b> Je System werden die GPOs nach Rangfolge ausgewertet; die erste GPO, die eine Einstellung setzt, gewinnt. Bei Computern flie&szlig;en Sicherheitsfilterung, deaktivierte Computerkonfiguration und (optional) WMI-Filter ein, bei OUs gelten gefilterte GPOs als bedingt. Site-Links werden nicht ber&uuml;cksichtigt.</li>' +

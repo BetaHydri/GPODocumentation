@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as chips, a pill shaped filter field and softer badges and finding boxes. The pages are wrapped in a `<main>` container and have a
   viewport meta tag; a print style hides the filter and the file links. No JavaScript was added, content, file names and CSV files are
   unchanged.
+- **Search and filter where the customer needs it.** The GPO pages have a search field over the settings (it opens the matching categories and
+  hides the rest), the security benchmark report has a sticky search field with status chips (deviation, not configured, justified, met)
+  and severity chips. The filter of `index.html` is unchanged. Plain inline JavaScript, works offline.
 
 ## [1.13.0] - 2026-12-09
 
