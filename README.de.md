@@ -12,7 +12,7 @@ Admin-Forest einen anderen Forest bzw. eine andere Domäne dokumentieren.
 
 ## Hauptfunktionen
 
-- **Dokumentation** einer Domäne: Index, eine Seite je GPO, native Reports, Backup, CSV-Dateien, Change Log
+- **Dokumentation** einer Domäne: Index mit Suche, eine Seite je GPO (mit Einstellungssuche), native Reports, Backup, CSV-Dateien, Change Log
   ([Ausgabe](docs/output.de.md))
 - **Vergleichen** von zwei Assessments, zwei GPOs, GPOs aus Dateien und Baselines sowie den GPOs, die auf zwei Server wirken
   (Remote-Abfrage vom Admin-Host) ([Vergleichen](docs/compare.de.md))
@@ -21,9 +21,10 @@ Admin-Forest einen anderen Forest bzw. eine andere Domäne dokumentieren.
 - **Registry-Werte** (Schlüssel, Wertname, Typ, Daten) Administrativer Vorlagen ([Einstellungen](docs/settings.de.md))
 - **Wirksame Richtlinie** eines Computers oder Benutzers aus dem AD: Sicherheitsfilterung (Gruppen, Deny), WMI-Filter, deaktivierte Bereiche
   ([Wirksame Richtlinie](docs/effective-policy.de.md))
-- **Security-Benchmark** für Domain Controller und Member Server (Microsoft-Baseline, CIS, STIG oder eigene Baseline), bewertet in einem
-  HTML-Bericht und CSV-Dateien für Excel ([Security-Benchmark](docs/benchmark.de.md))
-- **Anderer Forest oder andere Domäne** mit einem Admin-Forest-Konto ([Cross-Forest](docs/cross-forest.de.md))
+- **Security-Benchmark** für Domain Controller und Member Server (Microsoft-Baseline, CIS, STIG, BSI IT-Grundschutz mit Anforderungs-IDs
+  oder eigene Baseline), bewertet in einem HTML-Bericht und CSV-Dateien für Excel ([Security-Benchmark](docs/benchmark.de.md))
+- **Anderer Forest oder andere Domäne** mit einem Admin-Forest-Konto; mit `-Forest` der ganze Forest mit allen Child-Domänen
+  ([Cross-Forest](docs/cross-forest.de.md))
 - **Batch-Betrieb**: mehrere Domänen und Forests von einem Admin-Host mit einer JSON-Datei
   ([Batch-Betrieb](docs/batch.de.md))
 - **Benachrichtigungen** an Teams, Slack, ServiceNow, Jira, PagerDuty, Opsgenie, Splunk oder einen beliebigen Webhook
@@ -49,6 +50,11 @@ Import-Module .\GPODocumentation.psd1
 # Komplette Dokumentation (Index, eine Seite je GPO, native Reports, Backup, CSV, Change Log)
 New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Verbose
 
+# Dazu der Security-Benchmark (Microsoft-Baseline und BSI) als eigener HTML-Bericht mit Score
+New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Benchmark -BenchmarkProfile MS-Baseline, BSI
+
+# Ganzer Forest mit allen Child-Domänen (ohne -Forest nur die Domäne des Servers)
+New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Forest
 # Was hat sich seit dem letzten Assessment geändert? (vergleicht die beiden neuesten Läufe)
 Compare-GPODocumentation -DomainPath D:\GPO-Dokumentation\corp.local -OutputPath D:\GPO-Dokumentation\corp.local\Comparisons
 

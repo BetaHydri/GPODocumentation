@@ -183,6 +183,16 @@ Describe 'Benchmark catalog' {
         (Select-GPOBenchmarkExpectation -Rule $rule -Profile 'CIS-L2').Operator | Should -Be 'Equals'
         Select-GPOBenchmarkExpectation -Rule $rule -Profile 'STIG' | Should -BeNullOrEmpty
         { Assert-GPOBenchmarkProfile -Rule @($rule) -Profile 'Nope' } | Should -Throw "*Unknown benchmark profile 'Nope'. Available: CIS-L1*"
+        { Assert-GPOBenchmarkProfile -Rule @($rule) -Profile 'CIS-L2' } | Should -Not -Throw -Because 'CIS-L2 has no tags of its own but includes CIS-L1'
+        { Assert-GPOBenchmarkProfile -Rule @($rule) -Profile 'STIG' } | Should -Throw '*Unknown benchmark profile*'
+    }
+
+    It 'offers the shipped profiles for tab completion, also after a comma' {
+        $shipped = @(Get-GPOBenchmarkProfileName -Rule @(Get-GPOBenchmarkCatalog))
+        $shipped | Should -Be @('BSI', 'CIS-L1', 'CIS-L2', 'MS-Baseline', 'STIG')
+        $line = 'Invoke-GPOSecurityBenchmark -RunPath x -Profile MS-Baseline,C'
+        $match = @((TabExpansion2 $line $line.Length).CompletionMatches | ForEach-Object CompletionText)
+        $match | Should -Be @('CIS-L1', 'CIS-L2')
     }
 }
 
@@ -464,6 +474,9 @@ Describe 'Invoke-GPOSecurityBenchmark with a documentation run (offline)' {
         $html | Should -Match 'BSI IT-Grundschutz: Anforderungen'
         $html | Should -Match 'APP\.2\.2\.A9'
         $html | Should -Match 'class="st st-Manual"'
+        $html | Should -Match 'SYS\.1\.2\.3</b></td><td>Windows Server</td>' -Because 'the building blocks are explained as text'
+        $html | Should -Match 'Baustein SYS\.1\.2\.3 Windows Server'
+        $html | Should -Match 'Schichten'
     }
 }
 

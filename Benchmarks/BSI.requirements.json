@@ -1,6 +1,10 @@
 {
     "Name": "BSI IT-Grundschutz requirements (SYS.1.2.3, APP.2.2)",
     "Description": "Requirement ids and levels from the BSI IT-Grundschutz-Kompendium (it-grundschutzkompendium.de): B = Basis (MUSS), S = Standard (SOLLTE), H = erhöhter Schutzbedarf. Titles are short paraphrases. Mode Checked: the status is derived from the GPO checks of the BSI profile; Partial: the GPO checks give evidence, the rest has to be shown otherwise; Manual: process, concept or AD data that a GPO cannot show.",
+    "Blocks": [
+        { "Id": "SYS.1.2.3", "Name": "Windows Server", "Layer": "SYS - IT-Systeme", "Description": "Schutz der Informationen, die Server mit Windows Server 2016, 2019 und 2022 im Regelbetrieb verarbeiten, speichern und übertragen: Planung, Installation, Telemetrie, Härtung, Authentisierung, Fernzugriff (RDP) und PowerShell. Active-Directory-Themen stehen im Baustein APP.2.2." },
+        { "Id": "APP.2.2", "Name": "Active Directory Domain Services", "Layer": "APP - Anwendungen", "Description": "Sicherer Betrieb von Active Directory Domain Services: Planung der Domäne und der Gruppenrichtlinien, Härtung der Domänencontroller und der Konten, Authentisierung, sicherer Kanal, Vertrauensstellungen und Administrationsmodell." }
+    ],
     "Requirements": [
         { "Id": "SYS.1.2.3.A1", "Block": "SYS.1.2.3 Windows Server", "Level": "B", "Mode": "Partial", "Title": "Planung von Windows Server", "Hint": "Edition und Cloud-Nutzung sind zu begründen und zu dokumentieren; geprüft wird nur das Blockieren von Microsoft-Konten." },
         { "Id": "SYS.1.2.3.A2", "Block": "SYS.1.2.3 Windows Server", "Level": "B", "Mode": "Manual", "Title": "Sichere Installation von Windows Server", "Hint": "Server-Core-Installation oder Begründung; nicht per GPO prüfbar." },

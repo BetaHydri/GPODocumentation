@@ -2070,13 +2070,18 @@ function Test-GPOSecurityFilter {
     $mine = @($Permission | Where-Object { $_.Sid -and $_.Sid -in $Sid })
     $denied = @($mine | Where-Object { $_.Denied -and $_.Permission -in 'GpoApply', 'GpoRead' } | Select-Object -First 1)
     if ($denied.Count -gt 0) {
-        return [pscustomobject]@{ Applies = $false; Reason = 'Apply or read denied for {0}' -f $denied[0].Name }
+        return [pscustomobject]@{ Applies = $false; Certain = $true; Reason = 'Apply or read denied for {0}' -f $denied[0].Name }
     }
     $allowed = @($mine | Where-Object { -not $_.Denied -and $_.Permission -eq 'GpoApply' } | Select-Object -First 1)
     if ($allowed.Count -gt 0) {
-        return [pscustomobject]@{ Applies = $true; Reason = 'Apply allowed for {0}' -f $allowed[0].Name }
+        return [pscustomobject]@{ Applies = $true; Certain = $true; Reason = 'Apply allowed for {0}' -f $allowed[0].Name }
     }
-    [pscustomobject]@{ Applies = $false; Reason = 'The {0} is not in the security filtering' -f $Kind.ToLowerInvariant() }
+    # GPMC shows a trustee with a combination of rights (for example Edit plus Apply) as "Custom"; the apply right cannot be read from that level.
+    $custom = @($mine | Where-Object { -not $_.Denied -and $_.Permission -eq 'GpoCustom' } | Select-Object -First 1)
+    if ($custom.Count -gt 0) {
+        return [pscustomobject]@{ Applies = $true; Certain = $false; Reason = 'Custom permissions for {0}: whether Apply is included cannot be read' -f $custom[0].Name }
+    }
+    [pscustomobject]@{ Applies = $false; Certain = $true; Reason = 'The {0} is not in the security filtering' -f $Kind.ToLowerInvariant() }
 }
 
 function Get-GPOUserContext {
@@ -2214,7 +2219,9 @@ function Get-GPOAppliedPolicy {
                 $reason = 'The {0} configuration of the GPO is disabled' -f $Scope.ToLowerInvariant()
             } elseif ($permissions.Count -gt 0) {
                 $security = Test-GPOSecurityFilter -Permission $permissions -Sid $Principal.Sid -Kind $Scope
-                if (-not $security.Applies) { $state = 'NotApplied'; $reason = $security.Reason } else { $reason = '{0}; {1}' -f $reason, $security.Reason }
+                if (-not $security.Applies) { $state = 'NotApplied'; $reason = $security.Reason }
+                elseif (-not $security.Certain) { $state = 'Conditional'; $reason = '{0}; {1}' -f $reason, $security.Reason }
+                else { $reason = '{0}; {1}' -f $reason, $security.Reason }
             } else {
                 $state = 'Conditional'
                 $reason = 'Security filtering is unknown (no permissions read)'
@@ -3450,7 +3457,7 @@ function New-GPOIndexPage {
         $parts = [System.Collections.Generic.List[string]]::new()
         $permissions = @(if ($gpo.PSObject.Properties['Permissions']) { $gpo.Permissions })
         $apply = @(if ($gpo.PSObject.Properties['SecurityFiltering']) { $gpo.SecurityFiltering })
-        $everyone = @($permissions | Where-Object { -not $_.Denied -and $_.Permission -eq 'GpoApply' -and $_.Sid -in 'S-1-5-11', 'S-1-1-0' })
+        $everyone = @($permissions | Where-Object { -not $_.Denied -and $_.Permission -eq 'GpoApply' -and ($_.Sid -in 'S-1-5-11', 'S-1-1-0' -or ([string]$_.Sid) -like '*-515') })
         if ($apply.Count -gt 0 -and $everyone.Count -eq 0) {
             $parts.Add('<span class="badge warn">gefiltert</span> ' + ((@($apply | Select-Object -First 4 | ForEach-Object { & $e $_ })) -join ', ') + $(if ($apply.Count -gt 4) { ' &hellip;' } else { '' }))
         }
@@ -7251,6 +7258,31 @@ $script:BenchmarkFolder = Join-Path $PSScriptRoot 'Benchmarks'
 # A profile can fall back to the checks of a lower profile when the rule has no entry of its own (CIS Level 2 includes Level 1).
 $script:BenchmarkProfileParent = @{ 'CIS-L2' = 'CIS-L1' }
 
+# Tab completion for -Profile / -BenchmarkProfile (several profiles are comma separated). Only suggests; custom catalogs and imported baselines stay possible.
+$script:BenchmarkProfileCompleter = {
+    param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameters)
+
+    $names = @()
+    try {
+        $catalogPath = @($fakeBoundParameters['CatalogPath'] | Where-Object { $_ })
+        $rules = if ($catalogPath.Count -gt 0) { @(Get-GPOBenchmarkCatalog -Path $catalogPath) } else { @(Get-GPOBenchmarkCatalog) }
+        $names = @(Get-GPOBenchmarkProfileName -Rule $rules)
+    } catch { $names = @('MS-Baseline', 'CIS-L1', 'CIS-L2', 'STIG', 'BSI') }
+    $already = @($fakeBoundParameters[$parameterName])
+    $hint = @{
+        'MS-Baseline' = 'Microsoft security baseline (default)'; 'CIS-L1' = 'CIS Benchmark Level 1'; 'CIS-L2' = 'CIS Benchmark Level 2 (includes Level 1)'
+        'STIG' = 'DISA STIG'; 'BSI' = 'BSI IT-Grundschutz (SYS.1.2.3, APP.2.2) with requirement view'
+    }
+    foreach ($name in $names) {
+        if ($name -like "$($wordToComplete.Trim('"', "'"))*" -and $name -notin $already) {
+            $tip = if ($hint.ContainsKey($name)) { $hint[$name] } else { $name }
+            [System.Management.Automation.CompletionResult]::new($name, $name, 'ParameterValue', $tip)
+        }
+    }
+}
+Register-ArgumentCompleter -CommandName 'Invoke-GPOSecurityBenchmark' -ParameterName 'Profile' -ScriptBlock $script:BenchmarkProfileCompleter
+Register-ArgumentCompleter -CommandName 'New-GPODocumentation' -ParameterName 'BenchmarkProfile' -ScriptBlock $script:BenchmarkProfileCompleter
+
 function Get-GPOBenchmarkJsonValue {
     [CmdletBinding()]
     param([AllowNull()]$Object, [Parameter(Mandatory)][string]$Name, $Default = $null)
@@ -7678,7 +7710,7 @@ function Get-GPOOuPolicy {
                 $filtered = $false
                 $groups = ''
                 if ($permission.Count -gt 0) {
-                    $applyAce = @($permission | Where-Object { -not $_.Denied -and $_.Permission -eq 'GpoApply' })
+                    $applyAce = @($permission | Where-Object { -not $_.Denied -and $_.Permission -in 'GpoApply', 'GpoCustom' })
                     $filtered = [bool](@($applyAce | Where-Object { $_.Sid -and (Test-GPOSidMatch -Sid $_.Sid -Pattern $broad) }).Count -eq 0)
                     $groups = (@($applyAce | ForEach-Object { $_.Name }) -join ', ')
                 } elseif ($apply.Count -gt 0) {
@@ -7704,11 +7736,24 @@ function Get-GPOOuPolicy {
     }
 }
 
+function Get-GPOBenchmarkProfileName {
+    # Profile names of the rules, plus profiles that fall back to a known parent (CIS-L2 includes CIS-L1 and has no tags of its own).
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rule)
+
+    $known = @($Rule | ForEach-Object { $_.Expect } | ForEach-Object { $_.Profiles } | Select-Object -Unique)
+    foreach ($child in $script:BenchmarkProfileParent.Keys) {
+        if ($script:BenchmarkProfileParent[$child] -in $known -and $child -notin $known) { $known += $child }
+    }
+    @($known | Sort-Object)
+}
+
 function Assert-GPOBenchmarkProfile {
     [CmdletBinding()]
     param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rule, [Parameter(Mandatory)][string[]]$Profile)
 
-    $known = @($Rule | ForEach-Object { $_.Expect } | ForEach-Object { $_.Profiles } | Select-Object -Unique | Sort-Object)
+    $known = @(Get-GPOBenchmarkProfileName -Rule $Rule)
     foreach ($name in $Profile) {
         if ($name -notin $known) { throw "Unknown benchmark profile '$name'. Available: $($known -join ', ')." }
     }
@@ -7816,6 +7861,30 @@ function Get-GPOBsiRequirement {
     }
 }
 
+function Get-GPOBsiBlock {
+    <#
+    .SYNOPSIS
+        Reads the IT-Grundschutz building blocks (Bausteine) that the BSI requirements belong to.
+    .DESCRIPTION
+        Returns Id (for example SYS.1.2.3), Name, Layer and a short description, used to explain the requirement ids in the report.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param()
+
+    $file = Join-Path $script:BenchmarkFolder 'BSI.requirements.json'
+    if (-not (Test-Path -LiteralPath $file)) { return }
+    $document = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($entry in @(Get-GPOBenchmarkJsonValue $document 'Blocks' @())) {
+        [pscustomobject]@{
+            Id = [string]$entry.Id; Name = [string]$entry.Name; Layer = [string](Get-GPOBenchmarkJsonValue $entry 'Layer' '')
+            Description = [string](Get-GPOBenchmarkJsonValue $entry 'Description' '')
+        }
+    }
+}
+
 function Get-GPOBsiStatus {
     <#
     .SYNOPSIS
@@ -7873,6 +7942,7 @@ body{font-family:'Segoe UI',Arial,sans-serif;margin:0;background:var(--bg);color
 .hero h1{margin:0 0 6px;font-size:28px;border:0;color:#fff}
 .hero .meta{opacity:.9;font-size:14px}
 h2{margin:34px 0 12px;font-size:20px;border-bottom:2px solid var(--line);padding-bottom:6px}
+h4{margin:18px 0 6px;font-size:15px;color:var(--acc)}
 .notice{background:#fff8e1;border-left:4px solid var(--warn);padding:10px 14px;border-radius:4px;font-size:14px;margin:12px 0}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:16px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;box-shadow:0 1px 2px rgba(0,0,0,.05)}
@@ -8091,26 +8161,37 @@ function New-GPOBenchmarkPage {
         $bsiStatus = @{ Met = 'Erf&uuml;llt'; TechnicallyMet = 'Technisch erf&uuml;llt'; Deviation = 'Abweichung'; NotConfigured = 'Nicht konfiguriert'; Manual = 'Manuell nachzuweisen' }
         $levelLabel = @{ B = 'Basis'; S = 'Standard'; H = 'Erh&ouml;ht' }
         [void]$sb.AppendLine('<h2>BSI IT-Grundschutz: Anforderungen</h2>')
-        [void]$sb.AppendLine('<p class="muted small">Die Anforderungen der Bausteine SYS.1.2.3 Windows Server und APP.2.2 Active Directory Domain Services sind zum gro&szlig;en Teil konzept- und prozessbezogen. ' +
-            'Bewertet wird nur der Teil, den eine Gruppenrichtlinie zeigt. &bdquo;Technisch erf&uuml;llt&ldquo; hei&szlig;t: die gepr&uuml;ften GPO-Einstellungen stimmen, der Rest ist anderweitig nachzuweisen. ' +
+        [void]$sb.AppendLine('<p class="muted small">Die Kennungen folgen dem IT-Grundschutz-Kompendium des BSI: <b>SYS</b> und <b>APP</b> sind die Schichten (IT-Systeme, Anwendungen), die Zahlen benennen den Baustein, ' +
+            '<b>A</b> mit Nummer ist eine Anforderung des Bausteins (zum Beispiel SYS.1.2.3.A3 = Anforderung 3 des Bausteins SYS.1.2.3). ' +
+            'Die Anforderungen sind zum gro&szlig;en Teil konzept- und prozessbezogen. Bewertet wird nur der Teil, den eine Gruppenrichtlinie zeigt. ' +
+            '&bdquo;Technisch erf&uuml;llt&ldquo; hei&szlig;t: die gepr&uuml;ften GPO-Einstellungen stimmen, der Rest ist anderweitig nachzuweisen. ' +
             '&bdquo;Manuell nachzuweisen&ldquo; ist keine Abweichung, sondern nicht aus GPOs bewertbar. Stufen: Basis = MUSS, Standard = SOLLTE, Erh&ouml;ht = bei erh&ouml;htem Schutzbedarf.</p>')
+        $blocks = @(Get-GPOBsiBlock)
+        if ($blocks.Count -gt 0) {
+            $blockRows = @($blocks | ForEach-Object { , @(('<b>' + (& $e $_.Id) + '</b>'), (& $e $_.Name), (& $e $_.Layer), (& $e $_.Description)) })
+            [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Baustein', 'Name', 'Schicht', 'Gegenstand' -Row $blockRows -ColumnWidth '12%', '20%', '16%', '52%'))
+        }
         foreach ($t in $Target) {
             $own = @($Bsi | Where-Object { $_.Target -eq $t.Name })
             if ($own.Count -eq 0) { continue }
             $rated = @($own | Where-Object { $_.Status -ne 'Manual' }).Count
             $okCount = @($own | Where-Object { $_.Status -in 'Met', 'TechnicallyMet' }).Count
-            $bsiRows = [System.Collections.Generic.List[object]]::new()
-            foreach ($r in ($own | Sort-Object @{ Expression = { switch ($_.Level) { 'B' { 0 } 'S' { 1 } default { 2 } } } }, Requirement)) {
-                $bsiRows.Add(@(
-                        ('<b>' + (& $e $r.Requirement) + '</b><div class="small muted">' + (& $e $r.Title) + '</div>'),
-                        ('<span class="lvl">' + $r.Level + '</span> ' + $levelLabel[$r.Level]),
-                        ('<span class="st st-' + $r.Status + '">' + $bsiStatus[$r.Status] + '</span>'),
-                        $(if ($r.Checks -gt 0) { '{0} von {1}' -f $r.Pass, $r.Checks } else { '<span class="muted">-</span>' }),
-                        (& $e $r.Hint)
-                    ))
-            }
             [void]$sb.AppendLine('<h3>' + (& $e $t.Name) + ' <span class="muted small">&ndash; ' + $rated + ' von ' + $own.Count + ' Anforderungen aus GPOs bewertbar, ' + $okCount + ' davon technisch erf&uuml;llt</span></h3>')
-            [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Anforderung', 'Stufe', 'Status', 'Pr&uuml;fungen erf&uuml;llt', 'Hinweis' -Row $bsiRows.ToArray()))
+            foreach ($blockName in @($own | ForEach-Object { $_.Block } | Select-Object -Unique)) {
+                $inBlock = @($own | Where-Object { $_.Block -eq $blockName })
+                $bsiRows = [System.Collections.Generic.List[object]]::new()
+                foreach ($r in ($inBlock | Sort-Object @{ Expression = { switch ($_.Level) { 'B' { 0 } 'S' { 1 } default { 2 } } } }, Requirement)) {
+                    $bsiRows.Add(@(
+                            ('<b>' + (& $e $r.Requirement) + '</b><div class="small muted">' + (& $e $r.Title) + '</div>'),
+                            ('<span class="lvl">' + $r.Level + '</span> ' + $levelLabel[$r.Level]),
+                            ('<span class="st st-' + $r.Status + '">' + $bsiStatus[$r.Status] + '</span>'),
+                            $(if ($r.Checks -gt 0) { '{0} von {1}' -f $r.Pass, $r.Checks } else { '<span class="muted">-</span>' }),
+                            (& $e $r.Hint)
+                        ))
+                }
+                [void]$sb.AppendLine('<h4>Baustein ' + (& $e $blockName) + '</h4>')
+                [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Anforderung', 'Stufe', 'Status', 'Pr&uuml;fungen erf&uuml;llt', 'Hinweis' -Row $bsiRows.ToArray()))
+            }
         }
     }
     [void]$sb.AppendLine('<h2>Methodik und Grenzen</h2><ul class="small">' +
@@ -8355,8 +8436,12 @@ function Invoke-GPOSecurityBenchmark {
                 if ($gpo.PSObject.Properties['SecurityFiltering']) { $copy['SecurityFiltering'] = @($gpo.SecurityFiltering) }
                 [pscustomobject]$copy
             })
-        $targetDn = @($run.LinkTargets | Where-Object { $_.Scope -ne 'Site' } | ForEach-Object { $_.DistinguishedName })
-        $domainDn = @($run.LinkTargets | Where-Object { $_.Scope -eq 'Domain' } | ForEach-Object { $_.DistinguishedName } | Select-Object -First 1)
+        $linkTargets = @($run.LinkTargets | Where-Object { $_ })
+        if ($linkTargets.Count -eq 0 -or -not $linkTargets[0].PSObject.Properties['Scope']) {
+            throw "The run '$($run.Path)' was created by an older module version (LinkTargets.csv is missing or has no Scope column). Create a new documentation run and evaluate that."
+        }
+        $targetDn = @($linkTargets | Where-Object { $_.Scope -ne 'Site' } | ForEach-Object { $_.DistinguishedName })
+        $domainDn = @($linkTargets | Where-Object { $_.Scope -eq 'Domain' } | ForEach-Object { $_.DistinguishedName } | Select-Object -First 1)
         if (-not $domainDn) { $domainDn = @($targetDn | Sort-Object Length | Select-Object -First 1) }
         $ou = if ($TargetOu) { $TargetOu } else { @($targetDn | Where-Object { $_ -match '^OU=Domain Controllers,' } | Select-Object -First 1) }
         if (-not $ou) { throw 'No OU to evaluate: specify -TargetOu (the Domain Controllers OU was not found in the run).' }

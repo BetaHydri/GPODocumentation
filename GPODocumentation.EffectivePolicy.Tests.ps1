@@ -76,6 +76,24 @@ Describe 'Test-GPOSecurityFilter' {
         $editOnly = @(New-TestPermission -Sid 'S-1-5-11' -Name 'Authenticated Users' -Permission 'GpoEdit')
         (Test-GPOSecurityFilter -Permission $editOnly -Sid 'S-1-5-11').Applies | Should -BeFalse
     }
+
+    It 'treats a custom permission level as uncertain instead of not applying' {
+        $custom = @(New-TestPermission -Sid 'S-1-5-21-1-2-3-2003' -Name 'Admins' -Permission 'GpoCustom')
+        $result = Test-GPOSecurityFilter -Permission $custom -Sid 'S-1-5-21-1-2-3-2003'
+        $result.Applies | Should -BeTrue
+        $result.Certain | Should -BeFalse
+        $result.Reason | Should -Match 'Custom permissions for Admins'
+        (Test-GPOSecurityFilter -Permission $custom -Sid 'S-1-5-11').Applies | Should -BeFalse
+        (Test-GPOSecurityFilter -Permission $custom -Sid 'S-1-5-21-1-2-3-2003').Certain | Should -BeFalse
+    }
+
+    It 'prefers a certain Apply entry over a custom one' {
+        $permission = @(
+            (New-TestPermission -Sid 'S-1-5-21-1-2-3-2003' -Name 'Admins' -Permission 'GpoCustom'),
+            (New-TestPermission -Sid 'S-1-5-11' -Name 'Authenticated Users')
+        )
+        (Test-GPOSecurityFilter -Permission $permission -Sid 'S-1-5-21-1-2-3-2003', 'S-1-5-11').Certain | Should -BeTrue
+    }
 }
 
 Describe 'Get-GPOComputerContext and Get-GPOUserContext' {

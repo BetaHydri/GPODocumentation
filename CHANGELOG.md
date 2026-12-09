@@ -5,6 +5,22 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- The BSI section of the benchmark report explains the ids: a legend of the building blocks (SYS.1.2.3 Windows Server, APP.2.2 Active Directory Domain Services
+  with layer and subject), a note on how to read ids such as SYS.1.2.3.A3, and the requirements grouped per building block. The texts come from `Benchmarks\BSI.requirements.json` (`Blocks`).
+- Tab completion for `-Profile` of `Invoke-GPOSecurityBenchmark` and `-BenchmarkProfile` of `New-GPODocumentation` (`MS-Baseline`, `CIS-L1`, `CIS-L2`, `STIG`, `BSI`; the profiles of
+  `-CatalogPath` are offered too). Several profiles are comma separated, for example `-Profile MS-Baseline, CIS-L1, BSI`; completion works after each comma. Other profile names stay allowed.
+
+### Fixed
+
+- `-Profile CIS-L2` was rejected as unknown although it is documented (Level 2 includes Level 1 and has no tags of its own). It is accepted now.
+- A run from an older module version (no `LinkTargets.csv` or without the `Scope` column) now gives a clear message instead of a property error when it is evaluated offline.
+- Security filtering: a trustee whose permission level `Get-GPPermission` reports as `GpoCustom` (for example Edit plus Apply) is no longer treated as "not in the filtering".
+  The GPO is rated `Conditional` with the reason "Custom permissions ...", because the Apply right cannot be read from that level.
+
 ## [1.14.0] - 2026-12-10
 
 ### Added

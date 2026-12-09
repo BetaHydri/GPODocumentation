@@ -11,7 +11,7 @@ It can document another forest/domain from an admin forest account.
 
 ## Key features
 
-- **Documentation** of a domain: index, one page per GPO, native reports, backup, CSV files, change log
+- **Documentation** of a domain: index with search, one page per GPO (with settings search), native reports, backup, CSV files, change log
   ([Output](docs/output.md))
 - **Compare** two assessments, two GPOs, GPOs from files and baselines, and the GPOs that apply to two servers (remote query from the admin host)
   ([Comparing](docs/compare.md))
@@ -20,9 +20,10 @@ It can document another forest/domain from an admin forest account.
 - **Registry values** (key, value name, type, data) of administrative templates ([Settings](docs/settings.md))
 - **Effective policy** of a computer or user from AD: security filtering (groups, deny), WMI filters, disabled sections
   ([Effective policy](docs/effective-policy.md))
-- **Security benchmark** of domain controllers and member servers (Microsoft baseline, CIS, STIG or your own baseline),
-  scored in an HTML report and CSV files for Excel ([Security benchmark](docs/benchmark.md))
-- **Another forest or domain** from an admin forest account ([Cross-forest](docs/cross-forest.md))
+- **Security benchmark** of domain controllers and member servers (Microsoft baseline, CIS, STIG, BSI IT-Grundschutz with requirement ids
+  or your own baseline), scored in an HTML report and CSV files for Excel ([Security benchmark](docs/benchmark.md))
+- **Another forest or domain** from an admin forest account; with `-Forest` the whole forest with all child domains
+  ([Cross-forest](docs/cross-forest.md))
 - **Batch operation**: several domains and forests from one admin host with one JSON file
   ([Batch operation](docs/batch.md))
 - **Notifications** to Teams, Slack, ServiceNow, Jira, PagerDuty, Opsgenie, Splunk or any webhook
@@ -48,6 +49,11 @@ Import-Module .\GPODocumentation.psd1
 # Full documentation (index, one page per GPO, native reports, backup, CSV, change log)
 New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Verbose
 
+# Add the security benchmark (Microsoft baseline and BSI) as its own HTML report with a score
+New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Benchmark -BenchmarkProfile MS-Baseline, BSI
+
+# Whole forest with all child domains (without -Forest only the domain of the server)
+New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Forest
 # What changed since the previous assessment? (compares the two most recent runs)
 Compare-GPODocumentation -DomainPath D:\GPO-Dokumentation\corp.local -OutputPath D:\GPO-Dokumentation\corp.local\Comparisons
 

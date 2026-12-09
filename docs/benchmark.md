@@ -42,6 +42,9 @@ only writes a warning; the documentation is never stopped.
 | `BSI` | BSI IT-Grundschutz: GPO checks for requirements of SYS.1.2.3 Windows Server and APP.2.2 Active Directory Domain Services, with a requirement view (see below) |
 | name of an imported baseline | `-BaselinePath`: **every** computer setting of the baseline GPO backups becomes a check that expects exactly the baseline value |
 
+`-Profile` (and `-BenchmarkProfile`) take several profiles separated by commas, for example `-Profile MS-Baseline, CIS-L1, BSI`; each profile gets its own score. The shell
+completes the names with the Tab key (also after a comma). Profiles of your own catalogs (`-CatalogPath`) and the name of an imported baseline can be typed as well.
+
 The Microsoft baseline is the recommended reference because it is authoritative and per operating system: download the
 baseline of your Windows Server version from the Microsoft Security Compliance Toolkit, extract it and point `-BaselinePath` to the
 folder with the GPO backups. The GPO name decides the role: "Domain Controller" applies to domain controllers, "Member Server"
@@ -114,7 +117,9 @@ In a documentation run the files are written into the run folder, `index.html` l
 `-Profile BSI` (alone or together with other profiles) adds a requirement view. The building blocks **SYS.1.2.3 Windows Server** and
 **APP.2.2 Active Directory Domain Services** consist mostly of process and concept requirements (MUSS, SOLLTE) without setting values.
 The module therefore does not "check IT-Grundschutz": it lists every requirement of the two building blocks (id and level B basis, S standard, H increased
-protection, taken from the IT-Grundschutz-Kompendium) and rates the part that a Group Policy can show.
+protection, taken from the IT-Grundschutz-Kompendium) and rates the part that a Group Policy can show. The report explains the ids: **SYS** and **APP** are the layers
+(IT systems, applications), the numbers name the building block, **A3** is requirement 3 of it (SYS.1.2.3.A3). A legend lists both building blocks with layer and subject,
+and the requirements are grouped per building block.
 
 | Status | Meaning |
 | --- | --- |

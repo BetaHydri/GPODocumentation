@@ -43,6 +43,9 @@ erscheint nur eine Warnung; die Dokumentation wird nie abgebrochen.
 | `BSI` | BSI IT-Grundschutz: GPO-Prüfungen zu Anforderungen von SYS.1.2.3 Windows Server und APP.2.2 Active Directory Domain Services, mit Anforderungssicht (siehe unten) |
 | Name einer importierten Baseline | `-BaselinePath`: **jede** Computereinstellung der Baseline-GPO-Backups wird zu einer Prüfung, die genau den Wert der Baseline erwartet |
 
+`-Profile` (und `-BenchmarkProfile`) nehmen mehrere Profile, durch Kommas getrennt, zum Beispiel `-Profile MS-Baseline, CIS-L1, BSI`; jedes Profil bekommt einen eigenen Score. Die Shell
+vervollständigt die Namen mit der Tab-Taste (auch nach einem Komma). Profile eigener Kataloge (`-CatalogPath`) und der Name einer importierten Baseline können ebenfalls eingegeben werden.
+
 Als Referenz empfiehlt sich die Microsoft-Baseline, weil sie maßgeblich und je Betriebssystem verfügbar ist: Baseline der eigenen
 Windows-Server-Version aus dem Microsoft Security Compliance Toolkit laden, entpacken und `-BaselinePath` auf den Ordner mit den
 GPO-Backups zeigen lassen. Der GPO-Name bestimmt die Rolle: „Domain Controller“ gilt für Domain Controller, „Member Server“ für Member
@@ -115,7 +118,9 @@ In einem Dokumentationslauf landen die Dateien im Lauf-Ordner, `index.html` verl
 `-Profile BSI` (allein oder zusammen mit anderen Profilen) ergänzt eine Anforderungssicht. Die Bausteine **SYS.1.2.3 Windows Server** und
 **APP.2.2 Active Directory Domain Services** bestehen überwiegend aus Prozess- und Konzeptanforderungen (MUSS, SOLLTE) ohne Einstellungswerte.
 Das Modul „prüft“ deshalb nicht den IT-Grundschutz: Es listet jede Anforderung der beiden Bausteine (ID und Stufe B Basis, S Standard, H erhöht, aus dem
-IT-Grundschutz-Kompendium) und bewertet den Teil, den eine Gruppenrichtlinie zeigen kann.
+IT-Grundschutz-Kompendium) und bewertet den Teil, den eine Gruppenrichtlinie zeigen kann. Der Bericht erklärt die Kennungen: **SYS** und **APP** sind die Schichten
+(IT-Systeme, Anwendungen), die Zahlen benennen den Baustein, **A3** ist dessen Anforderung 3 (SYS.1.2.3.A3). Eine Legende listet beide Bausteine mit Schicht und Gegenstand,
+die Anforderungen sind je Baustein gruppiert.
 
 | Status | Bedeutung |
 | --- | --- |
