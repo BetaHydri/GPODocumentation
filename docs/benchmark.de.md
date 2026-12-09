@@ -39,7 +39,7 @@ erscheint nur eine Warnung; die Dokumentation wird nie abgebrochen.
 | --- | --- |
 | `MS-Baseline` (Standard) | Einstellungen, die die Microsoft Security Baseline für Windows Server empfiehlt (kuratierter Katalog) |
 | `CIS-L1`, `CIS-L2` | CIS-Benchmark-Stufen; Level 2 enthält Level 1 |
-| `STIG` | DISA-STIG-Werte (teils strenger als CIS, zum Beispiel Kennwortalter 60 Tage, Sperre nach 3 Versuchen) |
+| `STIG` | DISA-STIG-Werte (teils strenger als CIS, zum Beispiel Sperre nach höchstens 3 Versuchen) |
 | Name einer importierten Baseline | `-BaselinePath`: **jede** Computereinstellung der Baseline-GPO-Backups wird zu einer Prüfung, die genau den Wert der Baseline erwartet |
 
 Als Referenz empfiehlt sich die Microsoft-Baseline, weil sie maßgeblich und je Betriebssystem verfügbar ist: Baseline der eigenen
@@ -136,8 +136,11 @@ Ein Fehler in einem Katalog nennt die Regel.
 
 ## Grenzen
 
-- Der kuratierte Katalog ist ein Startersatz; die Werte folgen den öffentlichen Empfehlungen, sind aber keine Kopie eines Benchmarks.
-  Bitte gegen die Version des Benchmarks prüfen, gegenüber der Sie nachweisen müssen. IDs von CIS- oder STIG-Regeln sind bewusst nicht enthalten.
+- Der kuratierte Katalog ist ein Startersatz; die Werte folgen den öffentlichen Empfehlungen, sind aber keine Kopie eines Benchmarks. Die Tags
+  `CIS-L1` und `STIG` wurden mit der öffentlichen CIS-Windows-Server-2022-v5.1.1-L1-DC-Audit-Liste und der DISA Windows Server 2022 STIG V2R11
+  abgeglichen; die `MS-Baseline`-Tags ließen sich aus öffentlichen Quellen nicht prüfen, für einen maßgeblichen Microsoft-Vergleich also
+  `-BaselinePath` verwenden. Den Katalog bitte gegen die Version des Benchmarks prüfen, gegenüber der Sie nachweisen müssen. IDs von CIS- oder
+  STIG-Regeln sind bewusst nicht enthalten.
 - BSI IT-Grundschutz (SYS.1.2.3, APP.2.2) ist anforderungsbasiert und kennt keine Einstellungswerte; eine Zuordnungssicht ist geplant,
   aber nicht Teil dieser Version.
 - Site-Links werden nicht modelliert. Das Ergebnis ist ein Modell aus dem Active Directory und keine Messung des Clients (siehe

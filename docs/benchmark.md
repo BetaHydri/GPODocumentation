@@ -38,7 +38,7 @@ only writes a warning; the documentation is never stopped.
 | --- | --- |
 | `MS-Baseline` (default) | Settings that the Microsoft security baseline for Windows Server recommends (curated catalog) |
 | `CIS-L1`, `CIS-L2` | CIS Benchmark levels; Level 2 contains Level 1 |
-| `STIG` | DISA STIG values (stricter than CIS in some places, for example password age 60 days, lockout after 3 attempts) |
+| `STIG` | DISA STIG values (stricter than CIS in some places, for example lockout after at most 3 attempts) |
 | name of an imported baseline | `-BaselinePath`: **every** computer setting of the baseline GPO backups becomes a check that expects exactly the baseline value |
 
 The Microsoft baseline is the recommended reference because it is authoritative and per operating system: download the
@@ -135,8 +135,10 @@ An error in a catalog names the rule.
 
 ## Limits
 
-- The curated catalog is a starter set; values follow the public recommendations but are not a copy of any benchmark. Check it
-  against the version of the benchmark you need to answer to. IDs of CIS or STIG rules are deliberately not included.
+- The curated catalog is a starter set; values follow the public recommendations but are not a copy of any benchmark. The `CIS-L1` and `STIG`
+  tags were cross-checked against the public CIS Windows Server 2022 v5.1.1 L1 DC audit list and the DISA Windows Server 2022 STIG V2R11;
+  the `MS-Baseline` tags could not be verified from a public source, so use `-BaselinePath` for an authoritative Microsoft comparison. Check the
+  catalog against the benchmark version you need to answer to. IDs of CIS or STIG rules are deliberately not included.
 - BSI IT-Grundschutz (SYS.1.2.3, APP.2.2) is requirement based and has no setting values; a mapping view is planned, not part of this release.
 - Site links are not modeled. The result is a model from Active Directory, not a measurement of the client (see [Effective policy](effective-policy.md)).
 - Batch mode (`Invoke-GPODocumentationBatch`) does not pass the benchmark parameters yet.
