@@ -28,6 +28,9 @@ BeforeAll {
         'Get-ADOrganizationalUnit'     = @{ Params = 'Identity', 'Filter', 'LDAPFilter', 'SearchBase', 'SearchScope', 'Properties', 'Server', 'Credential'; Switches = @() }
         'Get-ADRootDSE'                = @{ Params = 'Server', 'Credential'; Switches = @() }
         'Get-ADObject'                 = @{ Params = 'Identity', 'Filter', 'LDAPFilter', 'SearchBase', 'SearchScope', 'Properties', 'Server', 'Credential'; Switches = @() }
+        'Get-ADComputer'               = @{ Params = 'Identity', 'Filter', 'LDAPFilter', 'SearchBase', 'SearchScope', 'Properties', 'Server', 'Credential'; Switches = @() }
+        'Get-ADUser'                   = @{ Params = 'Identity', 'Filter', 'LDAPFilter', 'SearchBase', 'SearchScope', 'Properties', 'Server', 'Credential'; Switches = @() }
+        'Get-CimInstance'              = @{ Params = 'ClassName', 'Query', 'Namespace', 'ComputerName', 'CimSession', 'Filter', 'Property', 'QueryDialect', 'OperationTimeoutSec'; Switches = @() }
         'Get-ADReplicationAttributeMetadata' = @{ Params = 'Object', 'Server', 'Properties', 'Credential'; Switches = 'ShowAllLinkedValues' }
         'Get-WinEvent'                 = @{ Params = 'LogName', 'ProviderName', 'Path', 'ComputerName', 'Credential', 'MaxEvents', 'FilterXPath', 'FilterHashtable', 'FilterXml'; Switches = 'Oldest', 'Force', 'ListLog', 'ListProvider' }
     }

@@ -74,6 +74,7 @@ flowchart TD
 | Document | Description |
 | --- | --- |
 | [Comparing](compare.md) | Two assessments, two GPOs, GPOs from files and baselines, two servers, GPOs without settings |
+| [Effective policy](effective-policy.md) | Which GPOs apply to a computer or user: security filtering (groups), WMI filters, disabled sections |
 
 ### Operating at scale
 

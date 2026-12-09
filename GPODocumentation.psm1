@@ -622,6 +622,7 @@ function Get-GPOInventory {
             Owner               = $gpo.Owner
             WmiFilterName       = if ($gpo.WmiFilter) { $gpo.WmiFilter.Name } else { $null }
             WmiFilterDescription = if ($gpo.WmiFilter) { $gpo.WmiFilter.Description } else { $null }
+            WmiFilterId         = if ($gpo.WmiFilter -and ([string]$gpo.WmiFilter.Path) -match '\{([0-9A-Fa-f-]{36})\}') { $Matches[1].ToLowerInvariant() } else { $null }
             ComputerVersionAD   = $gpo.Computer.DSVersion
             ComputerVersionSysvol = $gpo.Computer.SysvolVersion
             UserVersionAD       = $gpo.User.DSVersion
@@ -1882,6 +1883,350 @@ function Get-GPOEffectiveOrder {
     }
 }
 
+function Get-GPOWmiFilterInventory {
+    <#
+    .SYNOPSIS
+        Reads the WMI filters of a domain (id, name, description and the WQL rules).
+    .DESCRIPTION
+        The filters are AD objects (msWMI-Som in CN=SOM,CN=WMIPolicy,CN=System). Get-GPO only returns their name, the
+        WQL query and namespace are read from msWMI-Parm2. A filter with several rules applies when ALL rules match.
+    .PARAMETER Domain
+        DNS name of the domain. Defaults to the domain of the current user.
+    .PARAMETER Server
+        Optional domain controller to query.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject with Id, Name, Description, Rule (Namespace, Query)
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [string]$Domain,
+        [string]$Server
+    )
+
+    $adc = @{}
+    if ($Server) { $adc.Server = $Server } elseif ($Domain) { $adc.Server = $Domain }
+    $base = 'CN=SOM,CN=WMIPolicy,CN=System,{0}' -f (Get-ADDomain @adc -ErrorAction Stop).DistinguishedName
+    foreach ($object in @(Get-ADObject -SearchBase $base -SearchScope OneLevel -LDAPFilter '(objectClass=msWMI-Som)' `
+                -Properties 'msWMI-ID', 'msWMI-Name', 'msWMI-Parm1', 'msWMI-Parm2' @adc -ErrorAction Stop)) {
+        $rules = ConvertFrom-GPOWmiFilterRule -Text ([string]$object.'msWMI-Parm2')
+        [pscustomobject]@{
+            Id          = ([string]$object.'msWMI-ID').Trim('{', '}').ToLowerInvariant()
+            Name        = [string]$object.'msWMI-Name'
+            Description = [string]$object.'msWMI-Parm1'
+            Rule        = @($rules)
+        }
+    }
+}
+
+function ConvertFrom-GPOWmiFilterRule {
+    # Splits msWMI-Parm2 ("1;<count>;<n>;<len>;WQL;<namespace>;<query>;...") into one object per WQL rule.
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param([AllowEmptyString()][AllowNull()][string]$Text)
+
+    if ([string]::IsNullOrWhiteSpace($Text)) { return }
+    $pattern = '\d+;\d+;WQL;(?<ns>[^;]+);(?<query>.*?);(?=\d+;\d+;WQL;|\s*$)'
+    foreach ($match in [regex]::Matches($Text, $pattern, [System.Text.RegularExpressions.RegexOptions]::Singleline)) {
+        [pscustomobject]@{ Namespace = $match.Groups['ns'].Value.Trim(); Query = $match.Groups['query'].Value.Trim() }
+    }
+}
+
+function Test-GPOWmiFilter {
+    <#
+    .SYNOPSIS
+        Runs the WQL rules of a WMI filter on a computer.
+    .DESCRIPTION
+        Result is $true when every rule returns at least one instance, $false when a rule returns none and $null when
+        the computer could not be queried (not reachable, access denied, invalid query). A filter that cannot be
+        evaluated must never be treated as "does not apply".
+    .PARAMETER Rule
+        Objects with Namespace and Query (Get-GPOWmiFilterInventory).
+    .PARAMETER ComputerName
+        Computer to query (CIM over WinRM or DCOM, needs local administrator rights).
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject with Result and Error
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]]$Rule,
+
+        [Parameter(Mandatory)]
+        [string]$ComputerName
+    )
+
+    foreach ($entry in $Rule) {
+        try {
+            $hit = @(Get-CimInstance -ComputerName $ComputerName -Namespace $entry.Namespace -Query $entry.Query -ErrorAction Stop)
+        } catch {
+            return [pscustomobject]@{ Result = $null; Error = $_.Exception.Message }
+        }
+        if ($hit.Count -eq 0) { return [pscustomobject]@{ Result = $false; Error = '' } }
+    }
+    [pscustomobject]@{ Result = $true; Error = '' }
+}
+
+function Get-GPOComputerContext {
+    <#
+    .SYNOPSIS
+        Reads the AD data of a computer that decides which GPOs apply: distinguished name, SID and all group SIDs.
+    .DESCRIPTION
+        The group SIDs come from the constructed attribute tokenGroups (nested groups and the primary group included).
+        Everyone and Authenticated Users are added, they are not part of tokenGroups.
+    .PARAMETER ComputerName
+        Computer name or DNS host name.
+    .PARAMETER Domain
+        DNS name of the domain. Defaults to the domain of the current user.
+    .PARAMETER Server
+        Optional domain controller to query.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$ComputerName,
+
+        [string]$Domain,
+        [string]$Server
+    )
+
+    $adc = @{}
+    if ($Server) { $adc.Server = $Server } elseif ($Domain) { $adc.Server = $Domain }
+    $short = ($ComputerName.Trim() -split '\.')[0]
+    $escape = { param($text) [regex]::Replace($text, '[\\*()\x00]', { param($m) '\{0:x2}' -f [int][char]$m.Value }) }
+    $filter = '(&(objectCategory=computer)(|(name={0})(dNSHostName={1})))' -f (& $escape $short), (& $escape $ComputerName.Trim())
+    $computer = @(Get-ADComputer -LDAPFilter $filter -Properties tokenGroups, DNSHostName, OperatingSystem, PrimaryGroupID @adc -ErrorAction Stop) |
+        Select-Object -First 1
+    if (-not $computer) { throw "Computer '$ComputerName' was not found in Active Directory." }
+
+    $sid = @('S-1-1-0', 'S-1-5-11', [string]$computer.SID)
+    $sid += @($computer.tokenGroups | ForEach-Object { [string]$_ })
+    [pscustomobject]@{
+        Name              = [string]$computer.Name
+        DnsHostName       = [string]$computer.DNSHostName
+        DistinguishedName = [string]$computer.DistinguishedName
+        OperatingSystem   = [string]$computer.OperatingSystem
+        IsDomainController = [bool]([int]$computer.PrimaryGroupID -eq 516)
+        Sid               = @($sid | Where-Object { $_ } | Select-Object -Unique)
+    }
+}
+
+function Test-GPOSecurityFilter {
+    <#
+    .SYNOPSIS
+        Decides from the permissions of a GPO whether it applies to a computer or user (security filtering).
+    .DESCRIPTION
+        A GPO applies when one of the SIDs of the computer or user has "Apply group policy" (GpoApply, which includes
+        read) and none of them is denied GpoApply or GpoRead. A deny entry always wins. Edit rights alone do not make a
+        GPO apply.
+    .PARAMETER Permission
+        Permissions as stored in the inventory (Sid, Name, Permission, Denied).
+    .PARAMETER Sid
+        All SIDs of the computer or user (Get-GPOComputerContext, Get-GPOUserContext).
+    .PARAMETER Kind
+        Computer (default) or User, only used for the wording of the reason.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject with Applies and Reason
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [AllowEmptyCollection()]
+        [object[]]$Permission = @(),
+
+        [Parameter(Mandatory)]
+        [string[]]$Sid,
+
+        [ValidateSet('Computer', 'User')]
+        [string]$Kind = 'Computer'
+    )
+
+    $mine = @($Permission | Where-Object { $_.Sid -and $_.Sid -in $Sid })
+    $denied = @($mine | Where-Object { $_.Denied -and $_.Permission -in 'GpoApply', 'GpoRead' } | Select-Object -First 1)
+    if ($denied.Count -gt 0) {
+        return [pscustomobject]@{ Applies = $false; Reason = 'Apply or read denied for {0}' -f $denied[0].Name }
+    }
+    $allowed = @($mine | Where-Object { -not $_.Denied -and $_.Permission -eq 'GpoApply' } | Select-Object -First 1)
+    if ($allowed.Count -gt 0) {
+        return [pscustomobject]@{ Applies = $true; Reason = 'Apply allowed for {0}' -f $allowed[0].Name }
+    }
+    [pscustomobject]@{ Applies = $false; Reason = 'The {0} is not in the security filtering' -f $Kind.ToLowerInvariant() }
+}
+
+function Get-GPOUserContext {
+    <#
+    .SYNOPSIS
+        Reads the AD data of a user that decides which GPOs apply: distinguished name, SID and all group SIDs.
+    .DESCRIPTION
+        Same as Get-GPOComputerContext for a user account (sAMAccountName or user principal name). The group SIDs come
+        from tokenGroups; Everyone and Authenticated Users are added.
+    .PARAMETER UserName
+        sAMAccountName or user principal name.
+    .PARAMETER Domain
+        DNS name of the domain. Defaults to the domain of the current user.
+    .PARAMETER Server
+        Optional domain controller to query.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$UserName,
+
+        [string]$Domain,
+        [string]$Server
+    )
+
+    $adc = @{}
+    if ($Server) { $adc.Server = $Server } elseif ($Domain) { $adc.Server = $Domain }
+    $escape = { param($text) [regex]::Replace($text, '[\\*()\x00]', { param($m) '\{0:x2}' -f [int][char]$m.Value }) }
+    $name = & $escape $UserName.Trim()
+    $filter = '(&(objectCategory=person)(objectClass=user)(|(sAMAccountName={0})(userPrincipalName={0})))' -f $name
+    $user = @(Get-ADUser -LDAPFilter $filter -Properties tokenGroups, UserPrincipalName @adc -ErrorAction Stop) | Select-Object -First 1
+    if (-not $user) { throw "User '$UserName' was not found in Active Directory." }
+
+    $sid = @('S-1-1-0', 'S-1-5-11', [string]$user.SID)
+    $sid += @($user.tokenGroups | ForEach-Object { [string]$_ })
+    [pscustomobject]@{
+        Name              = [string]$user.SamAccountName
+        DnsHostName       = ''
+        DistinguishedName = [string]$user.DistinguishedName
+        OperatingSystem   = ''
+        IsDomainController = $false
+        Sid               = @($sid | Where-Object { $_ } | Select-Object -Unique)
+    }
+}
+
+function Get-GPOAppliedPolicy {
+    <#
+    .SYNOPSIS
+        Lists the GPOs that really apply to one computer or user, in precedence order.
+    .DESCRIPTION
+        Starts from the modeled precedence of the OU that holds the computer or user (the closest domain or OU when the
+        object is in a container such as CN=Computers or CN=Users) and then applies what the OU model cannot know: a disabled
+        computer or user configuration, security filtering for this computer or user (including nested groups and deny
+        entries) and the WMI filter. A WMI filter is only evaluated for computers and with -EvaluateWmi; otherwise the GPO
+        is marked Conditional (it counts as applied, but the result depends on the filter). A filter that cannot be
+        evaluated is also Conditional, never silently "not applied". Site links are not part of the model. Precedence is
+        numbered again among the GPOs that apply or may apply (1 wins).
+    .PARAMETER Principal
+        Object from Get-GPOComputerContext or Get-GPOUserContext (Name, DnsHostName, DistinguishedName, Sid).
+    .PARAMETER Scope
+        Computer (default) evaluates the computer configuration of the GPOs, User the user configuration.
+    .PARAMETER EffectiveOrder
+        Output of Get-GPOEffectiveOrder (or EffectivePolicy.csv of a run).
+    .PARAMETER ContainerDn
+        Distinguished names of the domain and all OUs (nodes of the link model).
+    .PARAMETER Inventory
+        Output of Get-GPOInventory (or Inventory.csv plus Permissions).
+    .PARAMETER WmiFilter
+        Output of Get-GPOWmiFilterInventory.
+    .PARAMETER EvaluateWmi
+        Run the WQL rules of the WMI filters on the computer.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [pscustomobject]$Principal,
+
+        [ValidateSet('Computer', 'User')]
+        [string]$Scope = 'Computer',
+
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]]$EffectiveOrder,
+
+        [Parameter(Mandatory)]
+        [string[]]$ContainerDn,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]]$Inventory,
+
+        [AllowEmptyCollection()]
+        [object[]]$WmiFilter = @(),
+
+        [switch]$EvaluateWmi
+    )
+
+    $known = @{}
+    foreach ($dn in $ContainerDn) { $known[$dn.ToLowerInvariant()] = $dn }
+    $target = $null
+    $parent = Get-ParentDistinguishedName -DistinguishedName $Principal.DistinguishedName
+    while ($parent -and -not $target) {
+        if ($known.ContainsKey($parent.ToLowerInvariant())) { $target = $known[$parent.ToLowerInvariant()] } else { $parent = Get-ParentDistinguishedName -DistinguishedName $parent }
+    }
+    if (-not $target) { return }
+
+    $inventoryById = @{}
+    foreach ($gpo in $Inventory) { $inventoryById[([string]$gpo.Id).ToLowerInvariant()] = $gpo }
+    $filterById = @{}
+    $filterByName = @{}
+    foreach ($filter in $WmiFilter) { $filterById[$filter.Id] = $filter; $filterByName[$filter.Name] = $filter }
+    $wmiCache = @{}
+    $hostName = if ($Principal.DnsHostName) { $Principal.DnsHostName } else { $Principal.Name }
+    $disabledStatus = if ($Scope -eq 'Computer') { 'AllSettingsDisabled', 'ComputerSettingsDisabled' } else { 'AllSettingsDisabled', 'UserSettingsDisabled' }
+
+    $precedence = 0
+    $rows = @($EffectiveOrder | Where-Object { $_.Target -eq $target } | Sort-Object { [int]$_.Precedence })
+    foreach ($row in $rows) {
+        $gpo = $inventoryById[([string]$row.GpoId).ToLowerInvariant()]
+        $state = 'Applied'
+        $reason = 'Linked at {0}' -f $row.LinkedAt
+        if ($gpo) {
+            $permissions = @(if ($gpo.PSObject.Properties['Permissions']) { $gpo.Permissions })
+            $filterName = if ($gpo.PSObject.Properties['WmiFilterName']) { [string]$gpo.WmiFilterName } else { '' }
+            $filterId = if ($gpo.PSObject.Properties['WmiFilterId']) { ([string]$gpo.WmiFilterId).ToLowerInvariant() } else { '' }
+
+            if ([string]$gpo.Status -in $disabledStatus) {
+                $state = 'NotApplied'
+                $reason = 'The {0} configuration of the GPO is disabled' -f $Scope.ToLowerInvariant()
+            } elseif ($permissions.Count -gt 0) {
+                $security = Test-GPOSecurityFilter -Permission $permissions -Sid $Principal.Sid -Kind $Scope
+                if (-not $security.Applies) { $state = 'NotApplied'; $reason = $security.Reason } else { $reason = '{0}; {1}' -f $reason, $security.Reason }
+            } else {
+                $state = 'Conditional'
+                $reason = 'Security filtering is unknown (no permissions read)'
+            }
+
+            if ($state -ne 'NotApplied' -and ($filterName -or $filterId)) {
+                $filter = if ($filterId -and $filterById.ContainsKey($filterId)) { $filterById[$filterId] } elseif ($filterName) { $filterByName[$filterName] } else { $null }
+                if ($EvaluateWmi -and $filter -and $Scope -eq 'Computer') {
+                    if (-not $wmiCache.ContainsKey($filter.Id)) { $wmiCache[$filter.Id] = Test-GPOWmiFilter -Rule @($filter.Rule) -ComputerName $hostName }
+                    $wmi = $wmiCache[$filter.Id]
+                    if ($wmi.Result -eq $false) { $state = 'NotApplied'; $reason = 'WMI filter "{0}" does not match' -f $filter.Name }
+                    elseif ($null -eq $wmi.Result) { $state = 'Conditional'; $reason = 'WMI filter "{0}" could not be evaluated: {1}' -f $filter.Name, $wmi.Error }
+                } else {
+                    $state = 'Conditional'
+                    $reason = 'WMI filter "{0}" was not evaluated' -f $(if ($filter) { $filter.Name } else { $filterName })
+                }
+            }
+        }
+        if ($state -ne 'NotApplied') { $precedence++ }
+        [pscustomobject]@{
+            Principal  = $Principal.Name
+            Scope      = $Scope
+            Precedence = $(if ($state -eq 'NotApplied') { 0 } else { $precedence })
+            GpoId      = [string]$row.GpoId
+            GpoName    = [string]$row.GpoName
+            LinkedAt   = [string]$row.LinkedAt
+            Enforced   = [string]$row.Enforced
+            State      = $state
+            Reason     = $reason
+        }
+    }
+}
+
 function Get-GPOEditorTrustee {
     <#
     .SYNOPSIS
@@ -3063,8 +3408,25 @@ function New-GPOIndexPage {
     [void]$sb.AppendLine('<h2>Verkn&uuml;pfungen und Reihenfolge je Dom&auml;ne, OU und Site</h2>')
     [void]$sb.AppendLine('<p class="muted">GPOs k&ouml;nnen nur mit der Dom&auml;ne, mit OUs und mit Sites verkn&uuml;pft werden (nicht mit anderen AD-Containern wie CN=Users). ' +
         'Link-Order 1 = h&ouml;chste Priorit&auml;t innerhalb des Verkn&uuml;pfungsziels. ' +
-        'Die effektive Reihenfolge ber&uuml;cksichtigt Enforced und Block Inheritance, ' +
-        'jedoch weder Sicherheitsfilterung noch WMI-Filter noch Site-Links.</p>')
+        'Die effektive Reihenfolge ber&uuml;cksichtigt Enforced und Block Inheritance. ' +
+        'Sicherheitsfilterung und WMI-Filter sind je GPO angegeben, aber nicht eingerechnet: ' +
+        'ob eine gefilterte GPO auf ein bestimmtes System oder einen Benutzer wirkt, zeigt Get-GPOEffectivePolicy. Site-Links fehlen.</p>')
+    $inventoryByGpoId = @{}
+    foreach ($gpo in $Inventory) { $inventoryByGpoId[([string]$gpo.Id).ToLowerInvariant()] = $gpo }
+    $filterText = {
+        param($gpoId)
+        $gpo = $inventoryByGpoId[([string]$gpoId).ToLowerInvariant()]
+        if (-not $gpo) { return '' }
+        $parts = [System.Collections.Generic.List[string]]::new()
+        $permissions = @(if ($gpo.PSObject.Properties['Permissions']) { $gpo.Permissions })
+        $apply = @(if ($gpo.PSObject.Properties['SecurityFiltering']) { $gpo.SecurityFiltering })
+        $everyone = @($permissions | Where-Object { -not $_.Denied -and $_.Permission -eq 'GpoApply' -and $_.Sid -in 'S-1-5-11', 'S-1-1-0' })
+        if ($apply.Count -gt 0 -and $everyone.Count -eq 0) {
+            $parts.Add('<span class="badge warn">gefiltert</span> ' + ((@($apply | Select-Object -First 4 | ForEach-Object { & $e $_ })) -join ', ') + $(if ($apply.Count -gt 4) { ' &hellip;' } else { '' }))
+        }
+        if ($gpo.PSObject.Properties['WmiFilterName'] -and $gpo.WmiFilterName) { $parts.Add('<span class="badge">WMI</span> ' + (& $e $gpo.WmiFilterName)) }
+        $parts -join '<br>'
+    }
     $effectiveByTarget = @{}
     foreach ($row in $EffectiveOrder) {
         if (-not $effectiveByTarget.ContainsKey($row.Target)) { $effectiveByTarget[$row.Target] = [System.Collections.Generic.List[object]]::new() }
@@ -3096,10 +3458,10 @@ function New-GPOIndexPage {
             $effRows = [System.Collections.Generic.List[object]]::new()
             foreach ($r in $effectiveByTarget[$c.DistinguishedName]) {
                 $effRows.Add(@($r.Precedence, (& $e $r.GpoName), (& $e $r.LinkedAt), $r.LinkOrder,
-                        $(if ($r.Enforced) { '<span class="badge">Ja</span>' } else { 'Nein' })))
+                        $(if ($r.Enforced) { '<span class="badge">Ja</span>' } else { 'Nein' }), (& $filterText $r.GpoId)))
             }
             [void]$sb.AppendLine('<h3>Effektive Reihenfolge (1 = gewinnt)</h3>')
-            [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Priorit&auml;t', 'GPO', 'Verkn&uuml;pft an', 'Link-Order', 'Durchgesetzt' -Row $effRows -EmptyText 'Keine wirksamen GPOs.'))
+            [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Priorit&auml;t', 'GPO', 'Verkn&uuml;pft an', 'Link-Order', 'Durchgesetzt', 'Filter' -Row $effRows -EmptyText 'Keine wirksamen GPOs.'))
         }
         [void]$sb.AppendLine('</details>')
     }
@@ -5664,6 +6026,130 @@ function Invoke-EmptyGPOCore {
     Write-Progress -Activity 'Checking GPO content' -Completed
 }
 
+function Get-GPOEffectivePolicy {
+    <#
+    .SYNOPSIS
+        Shows which GPOs really apply to computers or users, with security filtering and WMI filters taken into account.
+    .DESCRIPTION
+        Answers "which GPOs apply to this computer or user, in which order, and why does a linked GPO not apply?" from
+        Active Directory alone (no access to the client needed):
+        - links on the domain and OUs, Enforced, Block Inheritance and Link Order (like the effective policy of an OU),
+        - security filtering: the computer or user (with nested groups, Everyone and Authenticated Users) needs
+          "Apply group policy" on the GPO and must not be denied apply or read; GPOs filtered to AD groups therefore apply
+          only to members of these groups,
+        - a disabled computer or user configuration,
+        - WMI filters: the WQL rules are read from AD; they are evaluated on the computer with -EvaluateWmiFilter,
+          otherwise the GPO is reported as Conditional (it may apply, depending on the filter).
+        Each row has State Applied, Conditional or NotApplied and a Reason. Precedence 1 wins; GPOs that do not apply have
+        precedence 0. Site links are not part of the model. A real Resultant Set of Policy of the client stays the
+        reference for what was really processed (see Compare-GroupPolicySettings).
+    .PARAMETER Computer
+        Computer names or DNS host names. The computer configuration of the GPOs is evaluated.
+    .PARAMETER User
+        sAMAccountNames or user principal names. The user configuration of the GPOs is evaluated.
+    .PARAMETER EvaluateWmiFilter
+        Run the WQL rules of the WMI filters on each computer (CIM, needs local administrator rights on the computer).
+        Users are never evaluated this way; a WMI filter on a GPO for a user is reported as Conditional.
+    .PARAMETER OnlyApplied
+        Return only GPOs that apply or may apply (State Applied or Conditional).
+    .PARAMETER Domain
+        DNS name of the domain. Default: the domain of the local computer.
+    .PARAMETER Server
+        Domain controller to use. Default: located automatically.
+    .PARAMETER Credential
+        Account for the target domain (UPN or DOMAIN\user), e.g. from an admin forest.
+    .EXAMPLE
+        Get-GPOEffectivePolicy -Computer SRV01 | Format-Table Precedence, GpoName, State, Reason
+    .EXAMPLE
+        Get-GPOEffectivePolicy -Computer SRV01 -EvaluateWmiFilter -OnlyApplied
+    .EXAMPLE
+        Get-GPOEffectivePolicy -User jdoe -Domain customer.local -Credential (Get-Credential)
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [ValidateNotNullOrEmpty()]
+        [string[]]$Computer,
+
+        [ValidateNotNullOrEmpty()]
+        [string[]]$User,
+
+        [switch]$EvaluateWmiFilter,
+        [switch]$OnlyApplied,
+
+        [ValidateScript({ Assert-DnsHostName $_ 'domain name' })]
+        [string]$Domain,
+
+        [ValidateScript({ Assert-DnsHostName $_ 'server name' })]
+        [string]$Server,
+
+        [pscredential]$Credential
+    )
+
+    if (-not $Computer -and -not $User) { throw 'Specify at least one -Computer or -User.' }
+    Assert-ValidCredential -Credential $Credential
+    foreach ($required in 'GroupPolicy', 'ActiveDirectory') {
+        if (-not (Get-Module -ListAvailable -Name $required)) {
+            throw "Module '$required' not found. Install the RSAT tools (Group Policy Management + AD PowerShell)."
+        }
+        Import-Module $required -ErrorAction Stop
+    }
+    $target = Resolve-GPOTarget -Domain $Domain -Server $Server -Credential $Credential
+    Write-Verbose "Target domain $($target.Domain) via $($target.Server)"
+    $parameters = @{
+        Domain = $target.Domain; Server = $target.Server; Credential = $Credential; Computer = $Computer; User = $User
+        EvaluateWmiFilter = $EvaluateWmiFilter; OnlyApplied = $OnlyApplied
+    }
+    Invoke-AsCredential -Credential $Credential -ArgumentList (, $parameters) -ScriptBlock {
+        param($p)
+        Invoke-GPOEffectivePolicyCore @p
+    }
+}
+
+function Invoke-GPOEffectivePolicyCore {
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$Domain,
+        [Parameter(Mandatory)][string]$Server,
+        [pscredential]$Credential,
+        [string[]]$Computer,
+        [string[]]$User,
+        [switch]$EvaluateWmiFilter,
+        [switch]$OnlyApplied
+    )
+
+    $common = @{ Domain = $Domain; Server = $Server }
+    $adCredential = @{}
+    if ($Credential) { $adCredential.Credential = $Credential }
+
+    $inventory = @(Get-GPOInventory @common)
+    $containers = @(Get-GPOContainerInventory @common @adCredential)
+    $effective = @(Get-GPOEffectiveOrder -Container $containers)
+    $containerDn = @($containers | Where-Object { $_.Scope -ne 'Site' } | ForEach-Object { $_.DistinguishedName })
+    $wmiFilter = @()
+    if (@($inventory | Where-Object { $_.WmiFilterName }).Count -gt 0) {
+        try {
+            $wmiFilter = @(Get-GPOWmiFilterInventory @common)
+        } catch {
+            Write-Warning "The WMI filters could not be read, GPOs with a WMI filter are reported as Conditional: $($_.Exception.Message)"
+        }
+    }
+
+    $principals = @(
+        foreach ($name in @($Computer | Where-Object { $_ })) { [pscustomobject]@{ Scope = 'Computer'; Context = (Get-GPOComputerContext -ComputerName $name @common) } }
+        foreach ($name in @($User | Where-Object { $_ })) { [pscustomobject]@{ Scope = 'User'; Context = (Get-GPOUserContext -UserName $name @common) } }
+    )
+    foreach ($entry in $principals) {
+        $rows = @(Get-GPOAppliedPolicy -Principal $entry.Context -Scope $entry.Scope -EffectiveOrder $effective -ContainerDn $containerDn `
+                -Inventory $inventory -WmiFilter $wmiFilter -EvaluateWmi:($EvaluateWmiFilter -and $entry.Scope -eq 'Computer'))
+        if ($OnlyApplied) { $rows = @($rows | Where-Object { $_.State -ne 'NotApplied' }) }
+        $rows
+    }
+}
+
 function New-GPODocumentation {
     <#
     .SYNOPSIS
@@ -6002,6 +6488,14 @@ function Invoke-GPODocumentationCore {
         if ($info -and -not $info.Error) { $settingsById[$gpo.Id] = @($info.Settings) }
     }
     $conflicts = @(Get-GPOSettingConflict -EffectiveOrder $effective -SettingsByGpoId $settingsById)
+    $wmiFilters = @()
+    if (@($inventory | Where-Object { $_.WmiFilterName }).Count -gt 0) {
+        try {
+            $wmiFilters = @(Get-GPOWmiFilterInventory @common)
+        } catch {
+            Write-Warning "The WMI filters could not be read, WmiFilters.csv is incomplete: $($_.Exception.Message)"
+        }
+    }
     & $step 6 'Security checks, registry values and setting conflicts' ('{0} cpassword hit(s){1}, {2} registry value(s){3}, {4} conflict(s)' -f
         $cpasswordByGpo.Count, $(if ($SkipSysvolScan) { ' (skipped)' } else { '' }), $registryValueCount,
         $(if ($SkipRegistryPol) { ' (skipped)' } elseif ($registryErrors) { " ($registryErrors GPO(s) unreadable)" } else { '' }), $conflicts.Count)
@@ -6059,9 +6553,28 @@ function Invoke-GPODocumentationCore {
 
     Write-CsvFile -Path (Join-Path $runPath 'Inventory.csv') -InputObject @(
         $inventory | Select-Object Id, DisplayName, Description, Status, CreationTime, ModificationTime, Owner,
-        WmiFilterName, ComputerVersionAD, ComputerVersionSysvol, UserVersionAD, UserVersionSysvol,
+        WmiFilterName, WmiFilterId, ComputerVersionAD, ComputerVersionSysvol, UserVersionAD, UserVersionSysvol,
         @{ Name = 'SecurityFiltering'; Expression = { @($_.SecurityFiltering) -join ', ' } }
     )
+    Write-CsvFile -Path (Join-Path $runPath 'Permissions.csv') -InputObject @(
+        foreach ($gpo in $inventory) {
+            if (-not $gpo.PSObject.Properties['Permissions'] -or -not $gpo.Permissions) { continue }
+            foreach ($permission in @($gpo.Permissions)) {
+                [pscustomobject]@{
+                    GpoId = $gpo.Id; GpoName = $gpo.DisplayName; Sid = $permission.Sid; Name = $permission.Name
+                    Domain = $permission.Domain; TrusteeType = $permission.TrusteeType; Permission = $permission.Permission
+                    Denied = $permission.Denied; Inherited = $permission.Inherited
+                }
+            }
+        })
+    Write-CsvFile -Path (Join-Path $runPath 'WmiFilters.csv') -InputObject @(
+        foreach ($filter in $wmiFilters) {
+            $number = 0
+            foreach ($rule in @($filter.Rule)) {
+                $number++
+                [pscustomobject]@{ FilterId = $filter.Id; Name = $filter.Name; Description = $filter.Description; Rule = $number; Namespace = $rule.Namespace; Query = $rule.Query }
+            }
+        })
     Write-CsvFile -Path (Join-Path $runPath 'Links.csv') -InputObject $linkRows
     Write-CsvFile -Path (Join-Path $runPath 'LinkTargets.csv') -InputObject @(
         $containers | Select-Object Scope, Name, DistinguishedName,
@@ -6168,7 +6681,7 @@ Export-ModuleMember -Function @(
     # compare
     'Compare-GPODocumentation', 'Compare-GPO', 'Compare-GPOReportFile', 'Compare-GroupPolicySettings',
     # analyze
-    'Get-EmptyGPO', 'Get-GPOCpassword', 'Get-GPORegistryPolicy',
+    'Get-EmptyGPO', 'Get-GPOCpassword', 'Get-GPORegistryPolicy', 'Get-GPOEffectivePolicy',
     # integrity and housekeeping
     'Test-GPODocumentationIntegrity', 'Write-GPORunManifest', 'Remove-GPOOldRun',
     # console views of existing results

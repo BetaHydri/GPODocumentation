@@ -22,7 +22,7 @@ What `New-GPODocumentation` writes and where. Follow-up topics: [Comparing](comp
         |-- Reports\           native Get-GPOReport HTML and XML per GPO
         |-- Backup\            Backup-GPO -All
         |-- Inventory.csv, Links.csv, LinkTargets.csv, EffectivePolicy.csv
-        |-- Settings.csv, RegistryValues.csv, Findings.csv, Conflicts.csv, Delegations.csv
+        |-- Settings.csv, RegistryValues.csv, Findings.csv, Conflicts.csv, Delegations.csv, Permissions.csv, WmiFilters.csv
         |-- Summary.json
         `-- Manifest.sha256
 ```

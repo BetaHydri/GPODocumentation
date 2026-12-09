@@ -17,6 +17,7 @@
         'Get-EmptyGPO'
         'Get-GPOCpassword'
         'Get-GPORegistryPolicy'
+        'Get-GPOEffectivePolicy'
         'Test-GPODocumentationIntegrity'
         'Write-GPORunManifest'
         'Remove-GPOOldRun'

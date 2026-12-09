@@ -5,6 +5,21 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`Get-GPOEffectivePolicy`**: shows which GPOs apply to computers or users and why a linked GPO does not apply, from
+  Active Directory alone. It evaluates **security filtering** (apply and read permission against the token groups of
+  the computer or user, nested groups and deny entries included; edit rights alone do not apply a GPO), a disabled
+  computer or user configuration and **WMI filters** (WQL rules read from AD, evaluated on the computer with
+  `-EvaluateWmiFilter`; a filter that is not or cannot be evaluated makes the GPO `Conditional`, never silently "not
+  applied"). See [docs/effective-policy.md](docs/effective-policy.md).
+- `Permissions.csv` and `WmiFilters.csv` in every run, and a `WmiFilterId` column in `Inventory.csv`, so the filters can
+  be evaluated offline later.
+- The effective order per OU in `index.html` has a **Filter** column: GPOs filtered to groups are marked with the groups,
+  WMI filters are shown by name.
+
 ## [1.12.4] - 2026-12-08
 
 ### Fixed

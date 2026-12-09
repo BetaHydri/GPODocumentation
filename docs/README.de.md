@@ -74,6 +74,7 @@ flowchart TD
 | Dokument | Beschreibung |
 | --- | --- |
 | [Vergleichen](compare.de.md) | Zwei Assessments, zwei GPOs, GPOs aus Dateien und Baselines, zwei Server, GPOs ohne Einstellungen |
+| [Wirksame Richtlinie](effective-policy.de.md) | Welche GPOs auf einen Computer oder Benutzer wirken: Sicherheitsfilterung (Gruppen), WMI-Filter, deaktivierte Bereiche |
 
 ### Betrieb im großen Maßstab
 
