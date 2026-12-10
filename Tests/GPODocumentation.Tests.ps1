@@ -218,6 +218,23 @@ Describe 'Resolve-GPOTarget' {
 }
 
 Describe 'Get-GPODomainControllerCandidate' {
+    BeforeAll {
+        # Stub with the real parameters for machines without RSAT (build agents), so the command can be mocked.
+        $script:CandidateStub = $false
+        $script:DnsStub = $false
+        if (-not (Get-Command Get-ADDomainController -ErrorAction SilentlyContinue)) {
+            function global:Get-ADDomainController { [CmdletBinding()] param($Identity, $DomainName, $Service, $SiteName, $Server, $Credential, [switch]$Discover, [switch]$ForceDiscover, [switch]$NextClosestSite) }
+            $script:CandidateStub = $true
+        }
+        if (-not (Get-Command Resolve-DnsName -ErrorAction SilentlyContinue)) {
+            function global:Resolve-DnsName { [CmdletBinding()] param($Name, $Type) }
+            $script:DnsStub = $true
+        }
+    }
+    AfterAll {
+        if ($script:CandidateStub) { Remove-Item -Path 'Function:\Get-ADDomainController' -ErrorAction SilentlyContinue }
+        if ($script:DnsStub) { Remove-Item -Path 'Function:\Resolve-DnsName' -ErrorAction SilentlyContinue }
+    }
     It 'combines the forced locator result with the SRV records, without duplicates and tried hosts' {
         Mock -ModuleName GPODocumentation Get-ADDomainController { [pscustomobject]@{ HostName = 'DC2.f.local' } }
         Mock -ModuleName GPODocumentation Resolve-DnsName {
