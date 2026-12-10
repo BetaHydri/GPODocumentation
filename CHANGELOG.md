@@ -5,7 +5,15 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.14.8] - 2026-12-10
+
+### Changed
+
+- Benchmark report: the colored bars of the categories (green met, blue justified, grey not configured, red deviation) now follow the search and the status/severity filters. With an active filter each bar shows the statuses of the visible checks of its category and the number reads "x von y angezeigt"; without a filter the bars show the score as before.
+
+### Fixed
+
+- A missing or incomplete Group Policy Management feature (GPMC) on a domain controller or server ended with "Module 'GroupPolicy' not found" in PowerShell 7 or with the raw error "Could not load file or assembly 'Microsoft.GroupPolicy.Management.Interop'". Every command now imports the modules in one place and names what to install (`Install-WindowsFeature GPMC`, on Windows 10/11 the RSAT capability). PowerShell 7 no longer reports the Windows PowerShell only module `GroupPolicy` as missing when it is installed.
 
 ### Documentation
 

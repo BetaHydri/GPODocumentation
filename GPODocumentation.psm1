@@ -382,6 +382,28 @@ function Assert-ValidCredential {
     if ($Credential.Password.Length -eq 0) { throw "The credential for '$user' has an empty password." }
 }
 
+function Import-GPORequiredModule {
+    # Imports the Windows modules and turns the raw import errors into a message that says what to install.
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string[]]$Name)
+
+    foreach ($module in $Name) {
+        try {
+            # No Get-Module -ListAvailable check: PowerShell 7 does not list the Windows PowerShell only module GroupPolicy, Import-Module loads it through the compatibility session.
+            Import-Module $module -ErrorAction Stop
+        } catch {
+            $text = '{0} {1}' -f $_.FullyQualifiedErrorId, $_.Exception.Message
+            if ($text -match 'Microsoft\.GroupPolicy\.Management') {
+                throw "The Group Policy Management feature (GPMC) is missing or incomplete on this computer: the module '$module' cannot load 'Microsoft.GroupPolicy.Management.Interop'. Install it (Windows Server and domain controllers: Install-WindowsFeature GPMC; Windows 10/11: Add-WindowsCapability -Online -Name 'Rsat.GroupPolicy.Management.Tools~~~~0.0.1.0'), then start a new PowerShell window."
+            }
+            if ($text -match 'ModuleNotFound|no valid module file was found') {
+                throw "Module '$module' not found. Install the RSAT tools (Windows Server: Install-WindowsFeature GPMC, RSAT-AD-PowerShell; Windows 10/11: Add-WindowsCapability -Online -Name 'Rsat.GroupPolicy.Management.Tools~~~~0.0.1.0', 'Rsat.ActiveDirectory.DS-LDS.Tools~~~~0.0.1.0')."
+            }
+            throw
+        }
+    }
+}
+
 #endregion
 
 #region Target domain and alternate credentials
@@ -1495,7 +1517,7 @@ function Compare-GPO {
         throw "ReferenceName and DifferenceName are the same GPO ('$ReferenceName'), there is nothing to compare."
     }
     if ($OutputPath) { $OutputPath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($OutputPath) }
-    Import-Module GroupPolicy -ErrorAction Stop
+    Import-GPORequiredModule -Name 'GroupPolicy'
     $target = Resolve-GPOTarget -Domain $Domain -Server $Server -Credential $Credential
     Write-Verbose "Target domain $($target.Domain) via $($target.Server)"
     $parameters = @{
@@ -1716,7 +1738,7 @@ function Get-AppliedGroupPolicies {
         [string]$DomainName
     )
 
-    Import-Module GroupPolicy -ErrorAction Stop
+    Import-GPORequiredModule -Name 'GroupPolicy'
     $ServerName = $ServerName.Trim()
     $computer = if ($DomainName -and $ServerName -notmatch '[\\.]') { '{0}\{1}' -f $DomainName.Trim(), $ServerName } else { $ServerName }
     $tempFile = Join-Path ([System.IO.Path]::GetTempPath()) ('rsop_{0}.xml' -f [guid]::NewGuid())
@@ -1775,7 +1797,7 @@ function Get-GroupPolicySettings {
         [switch]$SkipRegistryPol
     )
 
-    Import-Module GroupPolicy -ErrorAction Stop
+    Import-GPORequiredModule -Name 'GroupPolicy'
     if (-not $Domain -and -not $Server) {
         $Domain = (Resolve-GPOTarget).Domain
     }
@@ -1860,7 +1882,7 @@ function Compare-GroupPolicySettings {
         throw "ServerName1 and ServerName2 are the same server ('$ServerName1'), there is nothing to compare."
     }
     if ($OutputFilePath) { $OutputFilePath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($OutputFilePath) }
-    Import-Module GroupPolicy -ErrorAction Stop
+    Import-GPORequiredModule -Name 'GroupPolicy'
     $target = Resolve-GPOTarget -Domain $DomainName -Server $Server -Credential $Credential
     Write-Verbose "Target domain $($target.Domain) via $($target.Server)"
     $parameters = @{ ServerName1 = $ServerName1; ServerName2 = $ServerName2; Domain = $target.Domain; Server = $target.Server; SkipRegistryPol = $SkipRegistryPol }
@@ -6105,12 +6127,7 @@ function Get-EmptyGPO {
     )
 
     Assert-ValidCredential -Credential $Credential
-    foreach ($required in 'GroupPolicy', 'ActiveDirectory') {
-        if (-not (Get-Module -ListAvailable -Name $required)) {
-            throw "Module '$required' not found. Install the RSAT tools (Group Policy Management + AD PowerShell)."
-        }
-        Import-Module $required -ErrorAction Stop
-    }
+    Import-GPORequiredModule -Name 'GroupPolicy', 'ActiveDirectory'
     $target = Resolve-GPOTarget -Domain $Domain -Server $Server -Credential $Credential
     Write-Verbose "Target domain $($target.Domain) via $($target.Server)"
     $parameters = @{ Domain = $target.Domain; Server = $target.Server; Credential = $Credential; LinkedOnly = $LinkedOnly }
@@ -6255,12 +6272,7 @@ function Get-GPOEffectivePolicy {
 
     if (-not $Computer -and -not $User) { throw 'Specify at least one -Computer or -User.' }
     Assert-ValidCredential -Credential $Credential
-    foreach ($required in 'GroupPolicy', 'ActiveDirectory') {
-        if (-not (Get-Module -ListAvailable -Name $required)) {
-            throw "Module '$required' not found. Install the RSAT tools (Group Policy Management + AD PowerShell)."
-        }
-        Import-Module $required -ErrorAction Stop
-    }
+    Import-GPORequiredModule -Name 'GroupPolicy', 'ActiveDirectory'
     $target = Resolve-GPOTarget -Domain $Domain -Server $Server -Credential $Credential
     Write-Verbose "Target domain $($target.Domain) via $($target.Server)"
     $parameters = @{
@@ -6512,12 +6524,7 @@ function New-GPODocumentation {
         $forestParameter = @{}
         foreach ($key in $PSBoundParameters.Keys) { if ($key -notin 'Forest', 'Domain', 'Server', 'ExcludeDomain') { $forestParameter[$key] = $PSBoundParameters[$key] } }
         $forestParameter.Quiet = [bool]$Quiet
-        foreach ($required in 'GroupPolicy', 'ActiveDirectory') {
-            if (-not (Get-Module -ListAvailable -Name $required)) {
-                throw "Module '$required' not found. Install the RSAT tools (Group Policy Management + AD PowerShell)."
-            }
-            Import-Module $required -ErrorAction Stop
-        }
+        Import-GPORequiredModule -Name 'GroupPolicy', 'ActiveDirectory'
         $start = Resolve-GPOTarget -Domain $Domain -Server $Server -Credential $Credential
         $forestDomain = @(Invoke-AsCredential -Credential $Credential -ArgumentList (, @{ Server = $start.Server }) -ScriptBlock {
                 param($p)
@@ -6566,12 +6573,7 @@ function New-GPODocumentation {
         throw '-ResolveChangedBy needs the change origin (time and domain controller); do not combine it with -SkipChangeOrigin.'
     }
     $OutputPath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($OutputPath)
-    foreach ($required in 'GroupPolicy', 'ActiveDirectory') {
-        if (-not (Get-Module -ListAvailable -Name $required)) {
-            throw "Module '$required' not found. Install the RSAT tools (Group Policy Management + AD PowerShell)."
-        }
-        Import-Module $required -ErrorAction Stop
-    }
+    Import-GPORequiredModule -Name 'GroupPolicy', 'ActiveDirectory'
 
     $target = Resolve-GPOTarget -Domain $Domain -Server $Server -Credential $Credential
     $runAs = if ($Credential) { $Credential.UserName } else { '{0}\{1}' -f $env:USERDOMAIN, $env:USERNAME }
@@ -8091,7 +8093,7 @@ h4{margin:18px 0 6px;font-size:15px;color:var(--acc)}
 .grade{display:inline-block;min-width:1.9em;text-align:center;color:#fff;font-weight:700;border-radius:6px;padding:1px 8px}
 .gA{background:#2e7d32}.gB{background:#689f38}.gC{background:#f9a825;color:#1f2933}.gD{background:#ef6c00}.gE{background:#c62828}.gX{background:#9aa5b1}
 .bar{display:flex;height:10px;border-radius:5px;overflow:hidden;background:#e6eaf0}
-.bar i{display:block;height:100%}
+.bar i{display:block;height:100%;transition:width .25s}
 .bar .p{background:var(--ok)}.bar .a{background:var(--acc)}.bar .n{background:var(--grey)}.bar .f{background:var(--bad)}
 .legend{font-size:12.5px;color:var(--muted);margin-top:8px}
 .legend b{color:var(--ink)}
@@ -8245,6 +8247,15 @@ function New-GPOBenchmarkPage {
         'var tb=p.tagName==="SUMMARY"?p.parentNode.querySelector("table"):p.nextElementSibling;var n=0;' +
         'if(tb&&tb.tagName==="TABLE"){for(var m=0;m<tb.rows.length;m++){if(!tb.rows[m].querySelector("th")&&tb.rows[m].style.display!=="none"){n++;}}}' +
         'c.textContent=active?n+" von "+t:t;}' +
+        'var cr=document.querySelectorAll("#bench .catrow"),KEY={p:"Pass",a:"Accepted",n:"NotConfigured",f:"Fail"};' +
+        'for(var a=0;a<cr.length;a++){var row=cr[a],cat=row.getAttribute("data-cat"),bar=row.querySelector(".bar"),lab=row.lastChild,seg=bar.children;' +
+        'if(!row.hasAttribute("data-o")){row.setAttribute("data-o",lab.innerHTML);}' +
+        'if(!active){lab.innerHTML=row.getAttribute("data-o");for(var b=0;b<seg.length;b++){seg[b].style.width=seg[b].getAttribute("data-w")+"%";}continue;}' +
+        'var cn={p:0,a:0,n:0,f:0},sh=0,all=0,trs=row.parentNode.querySelectorAll("tr");' +
+        'for(var x=0;x<trs.length;x++){var tr=trs[x];if(tr.querySelector("th")||tr.cells.length<2||tr.cells[1].textContent!==cat){continue;}all++;if(tr.style.display==="none"){continue;}sh++;' +
+        'for(var key in KEY){if(tr.querySelector(".st-"+KEY[key])){cn[key]++;}}}' +
+        'for(var b2=0;b2<seg.length;b2++){seg[b2].style.width=(sh?100*cn[seg[b2].className]/sh:0)+"%";}' +
+        'lab.innerHTML="<b>"+sh+" von "+all+"</b> <span class=muted>angezeigt</span>";}' +
         'document.getElementById("bcount").textContent=active?shown+" von "+total+" Pr\u00fcfungen angezeigt":"";}</script>')
 
     # Details per target and profile
@@ -8262,8 +8273,8 @@ function New-GPOBenchmarkPage {
             foreach ($c in @($Score | Where-Object { $_.Target -eq $t.Name -and $_.Profile -eq $p -and $_.Category -ne '(All)' } | Sort-Object Score, Category)) {
                 $n = [math]::Max(1, [int]$c.Checks)
                 $w = { param($v) [string]::Format([cultureinfo]::InvariantCulture, '{0:0.##}', (100.0 * $v / $n)) }
-                [void]$sb.AppendLine('<div class="catrow"><div>' + (& $e $c.Category) + '</div><div class="bar"><i class="p" style="width:' + (& $w $c.Pass) + '%"></i><i class="a" style="width:' + (& $w $c.Accepted) +
-                    '%"></i><i class="n" style="width:' + (& $w $c.NotConfigured) + '%"></i><i class="f" style="width:' + (& $w $c.Fail) + '%"></i></div><div class="small"><b>' +
+                [void]$sb.AppendLine('<div class="catrow" data-cat="' + (& $e $c.Category) + '"><div>' + (& $e $c.Category) + '</div><div class="bar"><i class="p" data-w="' + (& $w $c.Pass) + '" style="width:' + (& $w $c.Pass) + '%"></i><i class="a" data-w="' + (& $w $c.Accepted) + '" style="width:' + (& $w $c.Accepted) +
+                    '%"></i><i class="n" data-w="' + (& $w $c.NotConfigured) + '" style="width:' + (& $w $c.NotConfigured) + '%"></i><i class="f" data-w="' + (& $w $c.Fail) + '" style="width:' + (& $w $c.Fail) + '%"></i></div><div class="small"><b>' +
                     (Format-GPOBenchmarkScore $c.Score) + ' %</b> <span class="muted">(' + $c.Pass + '/' + $c.Checks + ')</span></div></div>')
             }
 
@@ -8610,10 +8621,7 @@ function Invoke-GPOSecurityBenchmark {
             -GetSetting $reader -Rule $set.Rule -Profile $set.Profile -Deviation $deviation
         if (-not $OutputPath) { $OutputPath = Join-Path $run.Path 'Benchmark' }
     } else {
-        foreach ($required in 'GroupPolicy', 'ActiveDirectory') {
-            if (-not (Get-Module -ListAvailable -Name $required)) { throw "Module '$required' not found. Install the RSAT tools (Group Policy Management + AD PowerShell)." }
-            Import-Module $required -ErrorAction Stop
-        }
+        Import-GPORequiredModule -Name 'GroupPolicy', 'ActiveDirectory'
         $target = Resolve-GPOTarget -Domain $Domain -Server $Server -Credential $Credential
         $info.Domain = $target.Domain
         $parameters = @{

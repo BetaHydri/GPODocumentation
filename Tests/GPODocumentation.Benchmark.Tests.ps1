@@ -390,6 +390,20 @@ Describe 'Benchmark report and CSV files' {
         $html | Should -Match '<div id="bench">'
     }
 
+    It 'lets the category bars follow the filters' {
+        $html = Get-Content -LiteralPath $script:Files.Html -Raw
+        $html | Should -Match '<div class="catrow" data-cat="[^"]+">'
+        $html | Should -Match '<i class="f" data-w="[\d.]+" style="width:[\d.]+%"></i>'
+        $html | Should -Match 'querySelectorAll\("#bench \.catrow"\)'
+        if (Get-Command node -ErrorAction SilentlyContinue) {
+            $script = [regex]::Match($html, '(?s)<script>(.*?function bRun.*?)</script>').Groups[1].Value
+            $js = Join-Path $TestDrive 'bench.js'
+            Set-Content -LiteralPath $js -Value $script -Encoding UTF8
+            & node --check $js 2>&1 | Out-String | Should -BeNullOrEmpty
+            $LASTEXITCODE | Should -Be 0
+        }
+    }
+
     It 'writes flat CSV files with numeric columns for Excel pivot tables' {
         $result = @(Import-Csv -LiteralPath $script:Files.Results -Delimiter ';')
         $result.Count | Should -Be 2

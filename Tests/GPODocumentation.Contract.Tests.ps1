@@ -517,6 +517,15 @@ Describe 'End to end with contract-enforcing mocks' {
         { New-GPODocumentation -Domain 'f.local' -ExcludeDomain 'x.f.local' -OutputPath (Join-Path $TestDrive 'forest3') -Quiet } | Should -Throw '*-ExcludeDomain needs -Forest*'
     }
 
+    It 'turns module import errors into a message that names what to install' {
+        Mock -ModuleName GPODocumentation Import-Module { throw [System.IO.FileNotFoundException]::new("Could not load file or assembly 'Microsoft.GroupPolicy.Management.Interop, Version=2.0.0.0'.") }
+        { InModuleScope GPODocumentation { Import-GPORequiredModule -Name 'GroupPolicy' } } | Should -Throw '*Microsoft.GroupPolicy.Management.Interop*Install-WindowsFeature GPMC*'
+        Mock -ModuleName GPODocumentation Import-Module { throw [System.IO.FileNotFoundException]::new("The specified module 'GroupPolicy' was not loaded because no valid module file was found in any module directory.") }
+        { InModuleScope GPODocumentation { Import-GPORequiredModule -Name 'GroupPolicy' } } | Should -Throw "*Module 'GroupPolicy' not found*Install-WindowsFeature*"
+        Mock -ModuleName GPODocumentation Import-Module { throw 'something else' }
+        { InModuleScope GPODocumentation { Import-GPORequiredModule -Name 'GroupPolicy' } } | Should -Throw 'something else'
+    }
+
     It 'documents without any warning (warnings would hide failing cmdlet calls)' {
         $script:Warnings | Should -BeNullOrEmpty -Because (($script:Warnings | ForEach-Object { "$_" }) -join '; ')
     }
