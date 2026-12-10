@@ -5,7 +5,11 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.14.3] - 2026-12-10
+
+### Changed
+
+- The description and tags of the module manifest (PowerShell Gallery) now mention the security filtering, WMI filters, whole-forest support and the security benchmark (Microsoft baseline, CIS, DISA STIG, BSI IT-Grundschutz).
 
 ### Fixed
 
