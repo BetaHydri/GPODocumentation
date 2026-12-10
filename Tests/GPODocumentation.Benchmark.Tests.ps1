@@ -385,6 +385,8 @@ Describe 'Benchmark report and CSV files' {
         $html | Should -Match 'Methodik und Grenzen'
         $html | Should -Match 'id="bq"'
         $html | Should -Match 'data-g="st" onclick="bSet\(''st'',''Fail'',this\)"'
+        $html | Should -Match 'Einstellungen \(<span class="cnt" data-t="\d+">\d+</span>\)' -Because 'the headings show how many rows the filter leaves'
+        $html | Should -Match 'von "\+total\+" Pr'
         $html | Should -Match '<div id="bench">'
     }
 

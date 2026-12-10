@@ -8137,12 +8137,16 @@ function New-GPOBenchmarkPage {
         '<span class="muted small" id="bcount"></span></div>')
     [void]$sb.AppendLine('<script>var BF={q:"",st:"all",sev:"all"};' +
         'function bSet(k,v,btn){if(k==="q"){BF.q=v.toLowerCase();}else{BF[k]=v;if(btn){var b=document.querySelectorAll(".chip[data-g="+k+"]");for(var i=0;i<b.length;i++){b[i].className="chip";}btn.className="chip on";}}bRun();}' +
-        'function bRun(){var rows=document.querySelectorAll("#bench tr"),shown=0,active=BF.q!==""||BF.st!=="all"||BF.sev!=="all";' +
+        'function bRun(){var rows=document.querySelectorAll("#bench tr"),shown=0,total=0,active=BF.q!==""||BF.st!=="all"||BF.sev!=="all";' +
         'for(var i=0;i<rows.length;i++){var r=rows[i];if(r.querySelector("th")){continue;}' +
         'var ok=(BF.q===""||r.textContent.toLowerCase().indexOf(BF.q)>=0)&&(BF.st==="all"||!!r.querySelector(".st-"+BF.st))&&(BF.sev==="all"||!!r.querySelector(".sev-"+BF.sev));' +
-        'r.style.display=ok?"":"none";if(ok){shown++;}}' +
+        'r.style.display=ok?"":"none";total++;if(ok){shown++;}}' +
         'var ds=document.querySelectorAll("#bench details");for(var j=0;j<ds.length;j++){if(active){ds[j].open=true;}}' +
-        'document.getElementById("bcount").textContent=active?shown+" Pr\u00fcfungen angezeigt":"";}</script>')
+        'var cs=document.querySelectorAll("#bench .cnt");for(var k=0;k<cs.length;k++){var c=cs[k],t=c.getAttribute("data-t"),p=c.parentNode;' +
+        'var tb=p.tagName==="SUMMARY"?p.parentNode.querySelector("table"):p.nextElementSibling;var n=0;' +
+        'if(tb&&tb.tagName==="TABLE"){for(var m=0;m<tb.rows.length;m++){if(!tb.rows[m].querySelector("th")&&tb.rows[m].style.display!=="none"){n++;}}}' +
+        'c.textContent=active?n+" von "+t:t;}' +
+        'document.getElementById("bcount").textContent=active?shown+" von "+total+" Pr\u00fcfungen angezeigt":"";}</script>')
 
     # Details per target and profile
     [void]$sb.AppendLine('<h2>Details</h2><div id="bench">')
@@ -8184,9 +8188,9 @@ function New-GPOBenchmarkPage {
             $header = 'Pr&uuml;fung', 'Kategorie', 'Kritikalit&auml;t', 'Status', 'Soll', 'Ist', 'Wirksame GPO', 'Empfehlung'
             $open = @($rows | Where-Object { $_.Status -in 'Fail', 'NotConfigured' } | Sort-Object @{ Expression = { $rank[$_.Status] } }, @{ Expression = { -$_.Weight } }, Category, Title)
             $done = @($rows | Where-Object { $_.Status -in 'Pass', 'Accepted' } | Sort-Object Category, Title)
-            [void]$sb.AppendLine('<h3>Abweichungen und nicht konfigurierte Einstellungen (' + $open.Count + ')</h3>')
+            [void]$sb.AppendLine('<h3>Abweichungen und nicht konfigurierte Einstellungen (<span class="cnt" data-t="' + $open.Count + '">' + $open.Count + '</span>)</h3>')
             [void]$sb.AppendLine((ConvertTo-HtmlTable -Header $header -Row @($open | ForEach-Object { , (& $line $_) }) -EmptyText 'Keine Abweichungen.'))
-            [void]$sb.AppendLine('<details><summary>Erf&uuml;llte und begr&uuml;ndet akzeptierte Pr&uuml;fungen (' + $done.Count + ')</summary>')
+            [void]$sb.AppendLine('<details><summary>Erf&uuml;llte und begr&uuml;ndet akzeptierte Pr&uuml;fungen (<span class="cnt" data-t="' + $done.Count + '">' + $done.Count + '</span>)</summary>')
             [void]$sb.AppendLine((ConvertTo-HtmlTable -Header $header -Row @($done | ForEach-Object { , (& $line $_) }) -EmptyText 'Keine.'))
             [void]$sb.AppendLine('</details></details>')
         }

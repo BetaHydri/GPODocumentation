@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Benchmark report: the numbers in the headings ("Abweichungen und nicht konfigurierte Einstellungen (28)", "Erfüllte ... (3)") now follow the search and the status/severity filters ("2 von 28") and the counter next to the filters shows "2 von 31 Prüfungen angezeigt". Before they always showed the totals.
 - A failing documentation run (for example when `ChangeLog.csv` cannot be written) no longer ends with three follow-up errors ("The variable '$result' cannot be retrieved because it has not been set") that hid the real cause; the original error now stops the command.
 - The error for an unwritable `ChangeLog.csv` names the file, the account that ran the command and the usual causes (file owned by another account, read-only, open in another program, virus scanner) and what to do about it.
 
