@@ -5,7 +5,9 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.14.4] - 2026-12-10
+## [1.14.5] - 2026-12-10
+
+Version 1.14.4 was never published to the PowerShell Gallery (its CI run failed on a test stub for machines without RSAT) and its GitHub tag cannot be reused; its changes ship with 1.14.5.
 
 ### Added
 
