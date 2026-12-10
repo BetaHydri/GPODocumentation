@@ -41,6 +41,8 @@ flowchart TD
 | 2 Links | `Get-GPInheritance` per OU, plus the site links | 1 call per OU/site | `-SkipSites` (sites only) |
 | 5, 7 Change detection, pages, CSV | local processing and file writes | number of settings, CPU and disk only | none |
 
+With `-SkipHtmlReports` step 3 still runs, but only the XML export per GPO (one `Get-GPOReport` call each): the settings of every GPO are read from the XML, so it cannot be skipped. The console says "Exporting GPO report XML (HTML skipped ...)" and the step line ends with "XML reports, HTML skipped". What is saved are `AllGPOs.html` and one HTML report per GPO (half of the report calls). With `-Forest` the switch applies to every domain.
+
 **Recommended order**
 
 ```mermaid

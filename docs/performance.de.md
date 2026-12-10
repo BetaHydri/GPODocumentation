@@ -41,6 +41,8 @@ flowchart TD
 | 2 Verknüpfungen | `Get-GPInheritance` je OU, dazu die Site-Links | 1 Aufruf je OU/Site | `-SkipSites` (nur Sites) |
 | 5, 7 Änderungserkennung, Seiten, CSV | lokale Verarbeitung und Dateien schreiben | Anzahl der Einstellungen, nur CPU und Platte | keiner |
 
+Mit `-SkipHtmlReports` läuft Schritt 3 trotzdem, aber nur der XML-Export je GPO (ein `Get-GPOReport`-Aufruf je GPO): Die Einstellungen jeder GPO werden aus dem XML gelesen, deshalb lässt es sich nicht überspringen. Die Konsole zeigt „Exporting GPO report XML (HTML skipped ...)“, und die Schrittzeile endet mit „XML reports, HTML skipped“. Gespart werden `AllGPOs.html` und ein HTML-Report je GPO (die Hälfte der Report-Aufrufe). Mit `-Forest` gilt der Schalter für jede Domäne.
+
 **Empfohlene Reihenfolge**
 
 ```mermaid

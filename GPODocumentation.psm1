@@ -998,58 +998,63 @@ function Export-GPOReportSet {
     if ($Server) { $common.Server = $Server }
     $null = New-Item -ItemType Directory -Path $ReportPath -Force
 
+    $progressActivity = if ($SkipHtml) { 'Exporting GPO report XML (HTML skipped, the settings are read from the XML)' } else { 'Exporting GPO reports' }
     $index = 0
-    foreach ($gpo in $Inventory) {
-        $index++
-        Write-Progress -Activity 'Exporting GPO reports' -Status $gpo.DisplayName `
-            -PercentComplete (100 * $index / [math]::Max($Inventory.Count, 1))
+    try {
+        foreach ($gpo in $Inventory) {
+            $index++
+            Write-Progress -Activity $progressActivity -Status $gpo.DisplayName `
+                -PercentComplete (100 * $index / [math]::Max($Inventory.Count, 1))
 
-        $baseName = ConvertTo-SafeFileName -Name $gpo.DisplayName -Id $gpo.Id
-        $htmlFile = Join-Path $ReportPath "$baseName.html"
-        $xmlFile = Join-Path $ReportPath "$baseName.xml"
+            $baseName = ConvertTo-SafeFileName -Name $gpo.DisplayName -Id $gpo.Id
+            $htmlFile = Join-Path $ReportPath "$baseName.html"
+            $xmlFile = Join-Path $ReportPath "$baseName.xml"
 
-        try {
-            $xmlText = Get-GPOReport -Guid $gpo.Id -ReportType Xml @common -ErrorAction Stop
-            # The XML declares UTF-16, so the file is written as UTF-16 to stay loadable.
-            [System.IO.File]::WriteAllText($xmlFile, $xmlText, [System.Text.Encoding]::Unicode)
-            if (-not $SkipHtml) { Get-GPOReport -Guid $gpo.Id -ReportType Html -Path $htmlFile @common -ErrorAction Stop }
+            try {
+                $xmlText = Get-GPOReport -Guid $gpo.Id -ReportType Xml @common -ErrorAction Stop
+                # The XML declares UTF-16, so the file is written as UTF-16 to stay loadable.
+                [System.IO.File]::WriteAllText($xmlFile, $xmlText, [System.Text.Encoding]::Unicode)
+                if (-not $SkipHtml) { Get-GPOReport -Guid $gpo.Id -ReportType Html -Path $htmlFile @common -ErrorAction Stop }
 
-            $parsed = ConvertFrom-GPOReportXml -XmlText $xmlText
-            [pscustomobject]@{
-                GpoId              = $gpo.Id
-                BaseName           = $baseName
-                HtmlFile           = $(if ($SkipHtml) { $null } else { "$baseName.html" })
-                XmlFile            = "$baseName.xml"
-                Hash               = $parsed.Hash
-                ComputerEnabled    = $parsed.ComputerEnabled
-                UserEnabled        = $parsed.UserEnabled
-                ComputerExtensions = $parsed.ComputerExtensions
-                UserExtensions     = $parsed.UserExtensions
-                IsEmpty            = $parsed.IsEmpty
-                Links              = $parsed.Links
-                Settings           = @(Get-GPOSettingRow -XmlText $xmlText)
-                Error              = $null
-            }
-        } catch {
-            Write-Warning "Report of '$($gpo.DisplayName)' failed: $($_.Exception.Message)"
-            [pscustomobject]@{
-                GpoId              = $gpo.Id
-                BaseName           = $baseName
-                HtmlFile           = $null
-                XmlFile            = $null
-                Hash               = $null
-                ComputerEnabled    = $null
-                UserEnabled        = $null
-                ComputerExtensions = @()
-                UserExtensions     = @()
-                IsEmpty            = $null
-                Links              = @()
-                Settings           = @()
-                Error              = $_.Exception.Message
+                $parsed = ConvertFrom-GPOReportXml -XmlText $xmlText
+                [pscustomobject]@{
+                    GpoId              = $gpo.Id
+                    BaseName           = $baseName
+                    HtmlFile           = $(if ($SkipHtml) { $null } else { "$baseName.html" })
+                    XmlFile            = "$baseName.xml"
+                    Hash               = $parsed.Hash
+                    ComputerEnabled    = $parsed.ComputerEnabled
+                    UserEnabled        = $parsed.UserEnabled
+                    ComputerExtensions = $parsed.ComputerExtensions
+                    UserExtensions     = $parsed.UserExtensions
+                    IsEmpty            = $parsed.IsEmpty
+                    Links              = $parsed.Links
+                    Settings           = @(Get-GPOSettingRow -XmlText $xmlText)
+                    Error              = $null
+                }
+            } catch {
+                Write-Warning "Report of '$($gpo.DisplayName)' failed: $($_.Exception.Message)"
+                [pscustomobject]@{
+                    GpoId              = $gpo.Id
+                    BaseName           = $baseName
+                    HtmlFile           = $null
+                    XmlFile            = $null
+                    Hash               = $null
+                    ComputerEnabled    = $null
+                    UserEnabled        = $null
+                    ComputerExtensions = @()
+                    UserExtensions     = @()
+                    IsEmpty            = $null
+                    Links              = @()
+                    Settings           = @()
+                    Error              = $_.Exception.Message
+                }
             }
         }
+    } finally {
+        # Also after Ctrl+C or an error, so the progress bar does not stay on the screen.
+        Write-Progress -Activity $progressActivity -Completed
     }
-    Write-Progress -Activity 'Exporting GPO reports' -Completed
 }
 
 function Backup-GPOSet {
@@ -6731,7 +6736,7 @@ function Invoke-GPODocumentationCore {
         $reportInfoById[$info.GpoId] = $info
     }
     $reportFailures = @($reportInfoById.Values | Where-Object { $_.Error }).Count
-    & $step 3 'Exporting native GPO reports' ('{0} reports{1}, {2} failed' -f $reportInfoById.Count, $(if ($SkipHtmlReports) { ' (XML only)' } else { '' }), $reportFailures)
+    & $step 3 'Exporting native GPO reports' ('{0} {1}, {2} failed' -f $reportInfoById.Count, $(if ($SkipHtmlReports) { 'XML reports, HTML skipped' } else { 'reports' }), $reportFailures)
 
     $backupById = @{}
     if (-not $SkipBackup) {

@@ -486,6 +486,27 @@ Describe 'End to end with contract-enforcing mocks' {
         Should -Invoke -ModuleName GPODocumentation New-GPODocumentation -Times 1 -Exactly -ParameterFilter { $Domain -eq 'f.local' }
     }
 
+    It 'passes every switch and setting of a -Forest call on to every domain' {
+        Mock -ModuleName GPODocumentation Get-ADForest { [pscustomobject]@{ Domains = @('f.local', 'child.f.local', 'tree.local') } }
+        Mock -ModuleName GPODocumentation New-GPODocumentation { [pscustomobject]@{ RunPath = "x\$Domain"; GpoCount = 1; FindingCount = 0; Domain = $Domain } }
+        $null = New-GPODocumentation -Forest -Domain 'f.local' -SkipBackup -SkipSites -SkipSysvolScan -SkipRegistryPol -SkipHtmlReports -SkipChangeOrigin -RequireComment `
+            -StaleAfterDays 90 -KeepRuns 5 -ThrottleLimit 4 -CustomerName 'Contoso' -OutputPath (Join-Path $TestDrive 'forest4') -Quiet -WarningAction SilentlyContinue
+        Should -Invoke -ModuleName GPODocumentation New-GPODocumentation -Times 3 -Exactly -ParameterFilter {
+            $SkipBackup -and $SkipSites -and $SkipSysvolScan -and $SkipRegistryPol -and $SkipHtmlReports -and $SkipChangeOrigin -and $RequireComment -and
+            $StaleAfterDays -eq 90 -and $KeepRuns -eq 5 -and $ThrottleLimit -eq 4 -and $CustomerName -eq 'Contoso' -and $Quiet -and $OutputPath -like '*forest4'
+        } -Because 'each of the three domains gets all skip switches and settings'
+    }
+
+    It 'passes the benchmark settings of a -Forest call on to every domain' {
+        Mock -ModuleName GPODocumentation Get-ADForest { [pscustomobject]@{ Domains = @('f.local', 'child.f.local') } }
+        Mock -ModuleName GPODocumentation New-GPODocumentation { [pscustomobject]@{ RunPath = "x\$Domain"; GpoCount = 1; FindingCount = 0; Domain = $Domain } }
+        $null = New-GPODocumentation -Forest -Domain 'f.local' -Benchmark -BenchmarkProfile CIS-L1, STIG -BenchmarkTargetOu 'OU=Server,DC=f,DC=local' -BenchmarkRecurse `
+            -OutputPath (Join-Path $TestDrive 'forest5') -Quiet -WarningAction SilentlyContinue
+        Should -Invoke -ModuleName GPODocumentation New-GPODocumentation -Times 2 -Exactly -ParameterFilter {
+            $Benchmark -and $BenchmarkRecurse -and ($BenchmarkProfile -join ',') -eq 'CIS-L1,STIG' -and $BenchmarkTargetOu -eq 'OU=Server,DC=f,DC=local'
+        }
+    }
+
     It 'skips the domains named in -ExcludeDomain and needs -Forest for it' {
         Mock -ModuleName GPODocumentation Get-ADForest { [pscustomobject]@{ Domains = @('f.local', 'child.f.local', 'broken.f.local') } }
         Mock -ModuleName GPODocumentation New-GPODocumentation { [pscustomobject]@{ RunPath = "x\$Domain"; GpoCount = 3; FindingCount = 1; Domain = $Domain } }
