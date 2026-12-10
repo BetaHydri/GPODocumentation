@@ -5,6 +5,12 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Benchmark report: the status "Begründet" was unclear. It is now called "Begründete Abweichung" everywhere (chip, status, legend). A new legend "So lesen Sie diesen Bericht" explains every status and bar color and says where the justification is stored (deviation register CSV, `-DeviationFile`, columns, template). The status chips show their counts and have tooltips; when no deviation register is given the legend says why the status is empty.
+
 ## [1.14.8] - 2026-12-10
 
 ### Changed

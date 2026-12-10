@@ -8164,7 +8164,7 @@ function New-GPOBenchmarkPage {
     )
 
     $e = { param($t) ConvertTo-HtmlText $t }
-    $statusLabel = @{ Pass = 'Erf&uuml;llt'; Fail = 'Abweichung'; NotConfigured = 'Nicht konfiguriert'; Accepted = 'Begr&uuml;ndet akzeptiert' }
+    $statusLabel = @{ Pass = 'Erf&uuml;llt'; Fail = 'Abweichung'; NotConfigured = 'Nicht konfiguriert'; Accepted = 'Begr&uuml;ndete Abweichung' }
     $severityLabel = @{ High = 'Hoch'; Medium = 'Mittel'; Low = 'Niedrig' }
     $roleLabel = @{ DomainController = 'Domain Controller'; MemberServer = 'Member Server' }
     $gradeClass = { param($g) if ($g -in 'A', 'B', 'C', 'D', 'E') { "g$g" } else { 'gX' } }
@@ -8183,6 +8183,20 @@ function New-GPOBenchmarkPage {
         'Sie ist eine technische Vorpr&uuml;fung und kein zertifiziertes Audit (zum Beispiel CIS-CAT oder DISA-STIG-Pr&uuml;fung). ' +
         '&bdquo;Nicht konfiguriert&ldquo; hei&szlig;t nur, dass keine GPO den Wert setzt: der Betriebssystem-Standard oder eine lokale Einstellung kann trotzdem sicher sein. ' +
         'Den tats&auml;chlichen Ist-Zustand eines Systems zeigt diese Pr&uuml;fung nicht.</div>')
+
+    # Legend: what the statuses and the bar colors mean
+    $acceptedTotal = @($Result | Where-Object { $_.Status -eq 'Accepted' }).Count
+    $legendRows = @(
+        , @('<span class="st st-Pass">Erf&uuml;llt</span>', 'gr&uuml;n', 'Eine wirksame GPO setzt den Wert wie gefordert.')
+        , @('<span class="st st-Fail">Abweichung</span>', 'rot', 'Eine wirksame GPO setzt einen anderen Wert als gefordert. Hier besteht Handlungsbedarf, die Spalte &bdquo;Empfehlung&ldquo; nennt die Korrektur.')
+        , @('<span class="st st-NotConfigured">Nicht konfiguriert</span>', 'grau', 'Keine wirksame GPO setzt den Wert. Es gilt dann der Betriebssystem-Standard oder eine lokale Einstellung. Im Score z&auml;hlt das als nicht erf&uuml;llt.')
+        , @('<span class="st st-Accepted">Begr&uuml;ndete Abweichung</span>', 'blau', 'Die Pr&uuml;fung ist nicht erf&uuml;llt (Abweichung oder nicht konfiguriert), die Abweichung ist aber <b>bewusst gewollt</b> und im <b>Abweichungsregister</b> dokumentiert (CSV-Datei, die beim Lauf mit <code>-DeviationFile</code> angegeben wird), mit Begr&uuml;ndung, Freigabe und optionalem Ablaufdatum, zum Beispiel weil eine Anwendung den Sollwert nicht verkraftet. Im Score z&auml;hlt sie als erf&uuml;llt. Der Bericht zeigt Begr&uuml;ndung und in Klammern die freigebende Person. Ein abgelaufener Eintrag z&auml;hlt nicht mehr.<br><b>Wo hinterlegen?</b> In einer CSV-Datei (Abweichungsregister) mit den Spalten <code>RuleId;Reason;Target;Profile;ApprovedBy;ExpiresOn</code>. Die <code>RuleId</code> steht im Bericht unter dem Titel der Pr&uuml;fung, <code>Reason</code> ist die Begr&uuml;ndung, <code>Target</code> und <code>Profile</code> grenzen ein (leer oder * = alle), <code>ApprovedBy</code> und <code>ExpiresOn</code> sind optional. Die Datei geben Sie beim Lauf an: <code>New-GPODocumentation -Benchmark -DeviationFile .\abweichungen.csv</code> oder <code>Invoke-GPOSecurityBenchmark -RunPath ... -DeviationFile .\abweichungen.csv</code> (Stapelbetrieb: <code>deviationFile</code>). Vorlage: <code>Examples\benchmark-deviations.sample.csv</code>.')
+    )
+    [void]$sb.AppendLine('<details open><summary>So lesen Sie diesen Bericht: Status und Farben</summary>')
+    [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Status', 'Balkenfarbe', 'Bedeutung' -Row $legendRows -ColumnWidth '20%', '10%', '70%'))
+    $legendNote = '<p class="small muted">Kritikalit&auml;t: Hoch z&auml;hlt dreifach, Mittel zweifach, Niedrig einfach im Score. &bdquo;Bedingt&ldquo; hei&szlig;t: die wirksame GPO hat einen Filter (Sicherheitsfilterung oder WMI-Filter), ob sie wirkt, h&auml;ngt vom einzelnen System ab.'
+    if ($acceptedTotal -eq 0) { $legendNote += ' <b>In diesem Bericht ist keine begr&uuml;ndete Abweichung hinterlegt</b> (kein Abweichungsregister angegeben oder alle Eintr&auml;ge abgelaufen), deshalb bleibt dieser Status leer.' }
+    [void]$sb.AppendLine($legendNote + '</p></details>')
 
     # Overview matrix
     [void]$sb.AppendLine('<h2>Ergebnis auf einen Blick</h2>')
@@ -8215,7 +8229,7 @@ function New-GPOBenchmarkPage {
                 (Format-GPOBenchmarkScore $s.Score) + '</span></div><div><span class="grade ' + (& $gradeClass $s.Grade) + '">' + $s.Grade + '</span>' +
                 '<div class="small muted" style="margin-top:6px">Nur Konfiguriertes: <b>' + (Format-GPOBenchmarkScore $s.ScoreConfigured) + ' %</b><br>' + $s.Checks + ' Pr&uuml;fungen</div></div></div>')
             [void]$sb.AppendLine('<div class="bar"><i class="p" style="width:' + (& $pct $s.Pass) + '%"></i><i class="a" style="width:' + (& $pct $s.Accepted) + '%"></i><i class="n" style="width:' + (& $pct $s.NotConfigured) + '%"></i><i class="f" style="width:' + (& $pct $s.Fail) + '%"></i></div>')
-            $legend = '<b>' + $s.Pass + '</b> erf&uuml;llt &middot; <b>' + $s.Fail + '</b> Abweichung &middot; <b>' + $s.NotConfigured + '</b> nicht konfiguriert &middot; <b>' + $s.Accepted + '</b> begr&uuml;ndet'
+            $legend = '<b>' + $s.Pass + '</b> erf&uuml;llt &middot; <b>' + $s.Fail + '</b> Abweichung &middot; <b>' + $s.NotConfigured + '</b> nicht konfiguriert &middot; <b>' + $s.Accepted + '</b> begr&uuml;ndete Abweichung'
             if ($conditional -gt 0) { $legend += ' &middot; <span class="cond">' + $conditional + ' bedingt (GPO mit Filter)</span>' }
             [void]$sb.AppendLine('<div class="legend">' + $legend + '</div></div>')
         }
@@ -8225,11 +8239,11 @@ function New-GPOBenchmarkPage {
     # Search and filter (status and severity) over all check tables
     [void]$sb.AppendLine('<div class="toolbar"><input type="search" id="bq" placeholder="Pr&uuml;fung, Kategorie, GPO, Wert ..." oninput="bSet(''q'',this.value)">' +
         '<span class="fchips"><span class="lbl">Status:</span>' +
-        '<button class="chip on" data-g="st" onclick="bSet(''st'',''all'',this)">Alle</button>' +
-        '<button class="chip" data-g="st" onclick="bSet(''st'',''Fail'',this)">Abweichung</button>' +
-        '<button class="chip" data-g="st" onclick="bSet(''st'',''NotConfigured'',this)">Nicht konfiguriert</button>' +
-        '<button class="chip" data-g="st" onclick="bSet(''st'',''Accepted'',this)">Begr&uuml;ndet</button>' +
-        '<button class="chip" data-g="st" onclick="bSet(''st'',''Pass'',this)">Erf&uuml;llt</button></span>' +
+        '<button class="chip on" data-g="st" onclick="bSet(''st'',''all'',this)">Alle (' + $Result.Count + ')</button>' +
+        '<button class="chip" data-g="st" title="Eine wirksame GPO setzt einen anderen Wert als gefordert" onclick="bSet(''st'',''Fail'',this)">Abweichung (' + @($Result | Where-Object { $_.Status -eq 'Fail' }).Count + ')</button>' +
+        '<button class="chip" data-g="st" title="Keine wirksame GPO setzt den Wert" onclick="bSet(''st'',''NotConfigured'',this)">Nicht konfiguriert (' + @($Result | Where-Object { $_.Status -eq 'NotConfigured' }).Count + ')</button>' +
+        '<button class="chip" data-g="st" title="Nicht erf&uuml;llt, aber bewusst gewollt und im Abweichungsregister dokumentiert (-DeviationFile); z&auml;hlt als erf&uuml;llt" onclick="bSet(''st'',''Accepted'',this)">Begr&uuml;ndete Abweichung (' + $acceptedTotal + ')</button>' +
+        '<button class="chip" data-g="st" title="Eine wirksame GPO setzt den Wert wie gefordert" onclick="bSet(''st'',''Pass'',this)">Erf&uuml;llt (' + @($Result | Where-Object { $_.Status -eq 'Pass' }).Count + ')</button></span>' +
         '<span class="fchips"><span class="lbl">Kritikalit&auml;t:</span>' +
         '<button class="chip on" data-g="sev" onclick="bSet(''sev'',''all'',this)">Alle</button>' +
         '<button class="chip" data-g="sev" onclick="bSet(''sev'',''High'',this)">Hoch</button>' +

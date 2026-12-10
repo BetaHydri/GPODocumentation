@@ -143,7 +143,9 @@ template settings are matched by their registry value, so the display language d
 | `Pass` | A GPO sets the value as expected |
 | `Fail` | A GPO sets the value, but not as expected |
 | `NotConfigured` | No applying GPO sets the value |
-| `Accepted` | `Fail` or `NotConfigured`, but a documented, justified deviation exists (counts as met) |
+| `Accepted` | "Justified deviation" (shown in German as "Begründete Abweichung"): the check would be `Fail` or `NotConfigured`, but the customer decided so on purpose and documented it in the deviation register (`-DeviationFile`, see below), for example because an application does not tolerate the desired value. Counts as met; the justification and approver appear in the report. An expired entry no longer counts |
+
+The report explains every status in the section "So lesen Sie diesen Bericht" and in tooltips on the status badges and filter buttons.
 
 Each check has a severity (High 3, Medium 2, Low 1). **Score** is the weighted share of `Pass` and `Accepted` of all checks
 (`NotConfigured` counts against it). **ScoreConfigured** leaves the `NotConfigured` checks out and measures only what the GPOs configure.

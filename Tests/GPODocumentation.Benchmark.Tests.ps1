@@ -384,10 +384,20 @@ Describe 'Benchmark report and CSV files' {
         $html | Should -Match 'class="st st-Fail"'
         $html | Should -Match 'Methodik und Grenzen'
         $html | Should -Match 'id="bq"'
-        $html | Should -Match 'data-g="st" onclick="bSet\(''st'',''Fail'',this\)"'
+        $html | Should -Match 'data-g="st" title="[^"]+" onclick="bSet\(''st'',''Fail'',this\)"'
         $html | Should -Match 'Einstellungen \(<span class="cnt" data-t="\d+">\d+</span>\)' -Because 'the headings show how many rows the filter leaves'
         $html | Should -Match 'von "\+total\+" Pr'
         $html | Should -Match '<div id="bench">'
+    }
+
+    It 'explains the statuses and says where a justification is stored' {
+        $html = Get-Content -LiteralPath $script:Files.Html -Raw
+        $html | Should -Match 'So lesen Sie diesen Bericht'
+        $html | Should -Match 'Begr&uuml;ndete Abweichung'
+        $html | Should -Match 'Wo hinterlegen\?'
+        $html | Should -Match 'RuleId;Reason;Target;Profile;ApprovedBy;ExpiresOn'
+        $html | Should -Match 'Begr&uuml;ndete Abweichung \(0\)' -Because 'the chip shows how many checks have a documented deviation'
+        $html | Should -Match 'keine begr&uuml;ndete Abweichung hinterlegt'
     }
 
     It 'lets the category bars follow the filters' {

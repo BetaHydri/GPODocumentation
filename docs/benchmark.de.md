@@ -144,7 +144,9 @@ von Systemdiensten. Administrative Vorlagen werden über ihren Registry-Wert zug
 | `Pass` | Eine GPO setzt den Wert wie erwartet |
 | `Fail` | Eine GPO setzt den Wert, aber nicht wie erwartet |
 | `NotConfigured` | Keine wirksame GPO setzt den Wert |
-| `Accepted` | `Fail` oder `NotConfigured`, aber eine dokumentierte, begründete Abweichung liegt vor (zählt als erfüllt) |
+| `Accepted` | „Begründete Abweichung“: die Prüfung wäre `Fail` oder `NotConfigured`, aber der Kunde hat sich bewusst so entschieden und das im Abweichungsregister dokumentiert (`-DeviationFile`, siehe unten), zum Beispiel weil eine Anwendung den Sollwert nicht verkraftet. Zählt als erfüllt; Begründung und Freigabe stehen im Bericht. Ein abgelaufener Eintrag zählt nicht mehr |
+
+Der Bericht erklärt jeden Status im Abschnitt „So lesen Sie diesen Bericht“ und in Tooltips an den Status-Kennzeichen und Filterschaltern.
 
 Jede Prüfung hat eine Kritikalität (Hoch 3, Mittel 2, Niedrig 1). **Score** ist der gewichtete Anteil von `Pass` und `Accepted` an
 allen Prüfungen (`NotConfigured` zählt dagegen). **ScoreConfigured** lässt die `NotConfigured`-Prüfungen weg und misst nur, was die
