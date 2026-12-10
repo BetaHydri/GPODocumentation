@@ -2942,8 +2942,15 @@ function Add-GPOChangeLog {
             } catch {
                 $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
                 $reason = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
-                throw ("The change log '{0}' cannot be written as {1}: {2} The file or folder is probably owned by another account (for example from an earlier run), read-only, open in another program, or blocked by a virus scanner. " +
-                    "Give {1} write access, or delete or rename the file (the history of the change log is then lost), or choose another -OutputPath.") -f $Path, $account, $reason
+                $state = 'the file does not exist'
+                if (Test-Path -LiteralPath $Path -PathType Container) { $state = 'the path is a FOLDER, not a file' }
+                elseif (Test-Path -LiteralPath $Path) {
+                    $item = Get-Item -LiteralPath $Path -Force
+                    $owner = try { (Get-Acl -LiteralPath $Path).Owner } catch { 'unknown' }
+                    $state = 'attributes: {0}, owner: {1}, size: {2} bytes' -f $item.Attributes, $owner, $item.Length
+                }
+                throw ("The change log '{0}' cannot be written as {1}: {2} ({3}). Possible causes: owned by another account or without write access for {1}, read-only, open in another program, " +
+                    "or blocked by a virus scanner or endpoint protection. Fix the access, or rename the file (the history of the change log is then lost), or choose another -OutputPath.") -f $Path, $account, $reason, $state
             }
         }
     }
