@@ -365,6 +365,20 @@ Describe 'Get-GPOEffectiveOrder' {
     }
 }
 
+Describe 'Add-GPOChangeLog' {
+    It 'appends to the change log and names file, account and causes when the file cannot be written' {
+        $path = Join-Path $TestDrive 'ChangeLog.csv'
+        $change = [pscustomobject]@{ Date = '2026-12-10'; Type = 'Added'; GpoId = 'g1'; GpoName = 'A'; Target = ''; Detail = 'x'; RecordedBy = 'me'; ChangedAt = ''; ChangedOnDc = ''; ChangedBy = '' }
+        @(Add-GPOChangeLog -Path $path -Change $change).Count | Should -Be 1
+        Set-ItemProperty -LiteralPath $path -Name IsReadOnly -Value $true
+        try {
+            { Add-GPOChangeLog -Path $path -Change $change } | Should -Throw '*ChangeLog.csv*cannot be written as*write access*'
+        } finally {
+            Set-ItemProperty -LiteralPath $path -Name IsReadOnly -Value $false
+        }
+    }
+}
+
 Describe 'Compare-GPOSnapshot' {
     BeforeAll {
         $script:Old = [pscustomobject]@{

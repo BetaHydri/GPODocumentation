@@ -5,6 +5,13 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- A failing documentation run (for example when `ChangeLog.csv` cannot be written) no longer ends with three follow-up errors ("The variable '$result' cannot be retrieved because it has not been set") that hid the real cause; the original error now stops the command.
+- The error for an unwritable `ChangeLog.csv` names the file, the account that ran the command and the usual causes (file owned by another account, read-only, open in another program, virus scanner) and what to do about it.
+
 ## [1.14.2] - 2026-12-10
 
 Version 1.14.1 was tagged on GitHub but never published to the PowerShell Gallery (its CI run failed on Windows PowerShell 5.1); its changes ship with 1.14.2.

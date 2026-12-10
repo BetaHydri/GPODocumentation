@@ -2937,7 +2937,14 @@ function Add-GPOChangeLog {
         $log += $Change
         if ($PSCmdlet.ShouldProcess($Path, 'Append change log')) {
             $lines = @(ConvertTo-CsvLine -InputObject @($log | Select-Object Date, Type, GpoId, GpoName, Target, Detail, RecordedBy, ChangedAt, ChangedOnDc, ChangedBy))
-            [System.IO.File]::WriteAllLines($Path, $lines, [System.Text.UTF8Encoding]::new($true))
+            try {
+                [System.IO.File]::WriteAllLines($Path, $lines, [System.Text.UTF8Encoding]::new($true))
+            } catch {
+                $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+                $reason = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
+                throw ("The change log '{0}' cannot be written as {1}: {2} The file or folder is probably owned by another account (for example from an earlier run), read-only, open in another program, or blocked by a virus scanner. " +
+                    "Give {1} write access, or delete or rename the file (the history of the change log is then lost), or choose another -OutputPath.") -f $Path, $account, $reason
+            }
         }
     }
     $log
@@ -6516,11 +6523,15 @@ function New-GPODocumentation {
     }
 
     $script:RecordedBy = $runAs
+    $result = $null
     try {
         $result = @(Invoke-AsCredential -Credential $Credential -ArgumentList (, $parameters) -ScriptBlock {
                 param($p)
                 Invoke-GPODocumentationCore @p
             }) | Where-Object { $_.PSObject.Properties['RunPath'] } | Select-Object -Last 1
+    } catch {
+        # Without this a statement-terminating error would only skip the try statement and the lines below would add confusing follow-up errors.
+        throw
     } finally {
         $script:RecordedBy = $null
     }
