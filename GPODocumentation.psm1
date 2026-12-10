@@ -6556,7 +6556,10 @@ function New-GPODocumentation {
             Write-ConsoleSection -Title 'Forest summary'
             Write-ConsoleTable -Column 'Domain', 'GPOs', 'Findings', 'Status' -Row $table.ToArray() -RowColor @($table | ForEach-Object { if ($_[3] -eq 'OK') { 'Green' } else { 'Red' } })
         }
-        if ($failed.Count -gt 0) { throw "Forest documentation finished, but $($failed.Count) of $($forestDomain.Count) domain(s) failed: $($failed -join ' | ')" }
+        if ($failed.Count -gt 0) {
+            $failedName = @($table | Where-Object { $_[3] -ne 'OK' } | ForEach-Object { "'$($_[0])'" })
+            throw "Forest documentation finished, but $($failed.Count) of $($forestDomain.Count) domain(s) failed: $($failed -join ' | ') All other domains were documented. To skip a domain that is known to be unreachable, add -ExcludeDomain $($failedName -join ', ')."
+        }
         return
     }
     if ($ResolveChangedBy -and $SkipChangeOrigin) {

@@ -480,6 +480,7 @@ Describe 'End to end with contract-enforcing mocks' {
         $thrown = $null
         try { $null = New-GPODocumentation -Forest -Domain 'f.local' -OutputPath (Join-Path $TestDrive 'forest') -Quiet -WarningAction SilentlyContinue } catch { $thrown = $_.Exception.Message }
         $thrown | Should -Match '1 of 3 domain\(s\) failed: broken\.f\.local: no access to the domain'
+        $thrown | Should -Match "-ExcludeDomain 'broken\.f\.local'"
         foreach ($name in 'f.local', 'child.f.local', 'broken.f.local') {
             Should -Invoke -ModuleName GPODocumentation New-GPODocumentation -Times 1 -Exactly -ParameterFilter { $Domain -eq $name -and -not $Forest } -Because $name
         }
