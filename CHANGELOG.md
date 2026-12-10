@@ -5,6 +5,12 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Documentation
+
+- The quick start of the READMEs and of [docs/getting-started.md](docs/getting-started.md) now shows `Install-Module GPODocumentation` (the module is on the PowerShell Gallery) and `Update-Module`; the import from a clone stays as the alternative.
+
 ## [1.14.7] - 2026-12-10
 
 ### Changed

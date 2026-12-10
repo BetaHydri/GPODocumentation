@@ -45,7 +45,10 @@ Details: [Erste Schritte](docs/getting-started.de.md).
 ## Schnellstart
 
 ```powershell
-Import-Module .\GPODocumentation.psd1
+# Aus der PowerShell Gallery installieren (später aktualisieren mit Update-Module GPODocumentation)
+Install-Module GPODocumentation -Scope CurrentUser
+Import-Module GPODocumentation
+# Stattdessen aus einem Klon dieses Repositorys: Import-Module .\GPODocumentation.psd1
 
 # Komplette Dokumentation (Index, eine Seite je GPO, native Reports, Backup, CSV, Change Log)
 New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Verbose
