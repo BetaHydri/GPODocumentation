@@ -486,6 +486,15 @@ Describe 'End to end with contract-enforcing mocks' {
         Should -Invoke -ModuleName GPODocumentation New-GPODocumentation -Times 1 -Exactly -ParameterFilter { $Domain -eq 'f.local' }
     }
 
+    It 'skips the domains named in -ExcludeDomain and needs -Forest for it' {
+        Mock -ModuleName GPODocumentation Get-ADForest { [pscustomobject]@{ Domains = @('f.local', 'child.f.local', 'broken.f.local') } }
+        Mock -ModuleName GPODocumentation New-GPODocumentation { [pscustomobject]@{ RunPath = "x\$Domain"; GpoCount = 3; FindingCount = 1; Domain = $Domain } }
+        $null = New-GPODocumentation -Forest -Domain 'f.local' -ExcludeDomain 'broken.f.local' -OutputPath (Join-Path $TestDrive 'forest2') -Quiet -WarningAction SilentlyContinue
+        Should -Invoke -ModuleName GPODocumentation New-GPODocumentation -Times 2 -Exactly -ParameterFilter { $Domain -in 'f.local', 'child.f.local' -and -not $ExcludeDomain }
+        Should -Invoke -ModuleName GPODocumentation New-GPODocumentation -Times 0 -Exactly -ParameterFilter { $Domain -eq 'broken.f.local' }
+        { New-GPODocumentation -Domain 'f.local' -ExcludeDomain 'x.f.local' -OutputPath (Join-Path $TestDrive 'forest3') -Quiet } | Should -Throw '*-ExcludeDomain needs -Forest*'
+    }
+
     It 'documents without any warning (warnings would hide failing cmdlet calls)' {
         $script:Warnings | Should -BeNullOrEmpty -Because (($script:Warnings | ForEach-Object { "$_" }) -join '; ')
     }

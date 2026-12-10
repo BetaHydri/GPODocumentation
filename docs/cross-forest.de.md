@@ -32,7 +32,16 @@ Batch-Ziel.
 
 ```powershell
 New-GPODocumentation -Forest -OutputPath D:\Docs -Credential (Get-Credential 'adm-jt@adminforest.local')
+
+# Eine Domäne überspringen, von der bekannt ist, dass sie nicht erreichbar ist
+New-GPODocumentation -Forest -ExcludeDomain 'old-branch.corp.local' -OutputPath D:\Docs
 ```
+
+**Ein nicht erreichbarer Domain Controller.** Für jede Domäne wird ein Domain Controller mit Active Directory Web Services (TCP 9389) gesucht. Antwortet er nicht, fragt das
+Modul den Locator noch einmal, liest die DNS-SRV-Einträge der Domäne, überspringt Hosts ohne Antwort auf TCP 9389 und nimmt den ersten Domain Controller, der
+funktioniert (eine Warnung nennt ihn). Funktioniert keiner, listet der Fehler jeden versuchten Host mit seinem Grund und die üblichen Ursachen auf (DNS, Firewall für
+TCP 9389, der Dienst „Active Directory Web Services“ auf den Domain Controllern); dann kannst du mit `-Server` einen erreichbaren nennen. Falsche Anmeldedaten werden
+als solche gemeldet und starten keine Suche. Mit `-Server` wird kein anderer Domain Controller versucht.
 
 **Welches Konto wird verwendet?**
 

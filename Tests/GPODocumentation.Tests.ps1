@@ -178,6 +178,53 @@ Describe 'Resolve-GPOTarget' {
         Mock -ModuleName GPODocumentation Get-CimInstance { [pscustomobject]@{ PartOfDomain = $false; Domain = 'WORKGROUP'; Name = 'PC' } }
         { Resolve-GPOTarget } | Should -Throw '*not domain joined*'
     }
+
+    Context 'a domain controller that cannot be reached' {
+        BeforeEach {
+            Mock -ModuleName GPODocumentation Get-ADDomainController { [pscustomobject]@{ HostName = 'dead.computer.local' } }
+            Mock -ModuleName GPODocumentation Get-ADDomain {
+                if ($Server -like 'dead*') { throw 'Unable to contact the server. This may be because this server does not exist.' }
+                [pscustomobject]@{ DNSRoot = 'computer.local'; NetBIOSName = 'COMPUTER'; Forest = 'computer.local'; DomainSID = [pscustomobject]@{ Value = 'S-1-5-21-1' } }
+            }
+            Mock -ModuleName GPODocumentation Get-GPODomainControllerCandidate { 'silent.computer.local', 'good.computer.local' }
+            Mock -ModuleName GPODocumentation Test-GPOAdwsPort { $HostName -notlike 'silent*' }
+        }
+
+        It 'falls back to another domain controller of the domain and says which one it uses' {
+            $target = Resolve-GPOTarget -Domain 'computer.local' -WarningVariable warn -WarningAction SilentlyContinue
+            $target.Server | Should -Be 'good.computer.local'
+            "$warn" | Should -Match "'dead.computer.local'.*cannot be reached; using 'good.computer.local'"
+            Should -Invoke -ModuleName GPODocumentation Get-ADDomain -Times 0 -Exactly -ParameterFilter { $Server -eq 'silent.computer.local' } -Because 'a host without ADWS port is not tried'
+        }
+
+        It 'lists every tried domain controller and the usual causes when none answers' {
+            Mock -ModuleName GPODocumentation Test-GPOAdwsPort { $false }
+            $message = try { Resolve-GPOTarget -Domain 'computer.local' -WarningAction SilentlyContinue; '' } catch { $_.Exception.Message }
+            $message | Should -Match "Cannot query domain 'computer.local' as"
+            $message | Should -Match 'dead\.computer\.local \(Unable to contact'
+            $message | Should -Match 'silent\.computer\.local \(no answer on TCP 9389\)'
+            $message | Should -Match 'TCP 9389.*Active Directory Web Services'
+        }
+
+        It 'does not look for other domain controllers when -Server was given or the credentials are wrong' {
+            { Resolve-GPOTarget -Domain 'computer.local' -Server 'dead.computer.local' } | Should -Throw '*Cannot query domain*'
+            Should -Invoke -ModuleName GPODocumentation Get-GPODomainControllerCandidate -Times 0 -Exactly
+            Mock -ModuleName GPODocumentation Get-ADDomain { throw 'The user name or password is incorrect.' }
+            $message = try { Resolve-GPOTarget -Domain 'computer.local' -WarningAction SilentlyContinue; '' } catch { $_.Exception.Message }
+            $message | Should -Match 'Check the account and password'
+            Should -Invoke -ModuleName GPODocumentation Get-GPODomainControllerCandidate -Times 0 -Exactly
+        }
+    }
+}
+
+Describe 'Get-GPODomainControllerCandidate' {
+    It 'combines the forced locator result with the SRV records, without duplicates and tried hosts' {
+        Mock -ModuleName GPODocumentation Get-ADDomainController { [pscustomobject]@{ HostName = 'DC2.f.local' } }
+        Mock -ModuleName GPODocumentation Resolve-DnsName {
+            [pscustomobject]@{ NameTarget = 'dc1.f.local.' }, [pscustomobject]@{ NameTarget = 'dc2.f.local.' }, [pscustomobject]@{ NameTarget = 'dc3.f.local.' }
+        }
+        @(Get-GPODomainControllerCandidate -Domain 'f.local' -Exclude 'dc1.f.local') | Should -Be @('DC2.f.local', 'dc3.f.local')
+    }
 }
 
 Describe 'Get-GPOSettingRow' {

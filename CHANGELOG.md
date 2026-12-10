@@ -5,6 +5,13 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Unreachable domain controllers are handled better. When the located domain controller of a domain does not answer, `Resolve-GPOTarget` (used by every command) asks the DC locator again and reads the DNS SRV records, skips hosts without an answer on TCP 9389 (ADWS) and uses the first working domain controller (a warning names it). If none works, the error lists every tried host with its reason and the usual causes instead of one cryptic message. Wrong credentials are reported as such, and with `-Server` no other domain controller is tried.
+- `New-GPODocumentation -ExcludeDomain` skips domains in a `-Forest` run, for example a domain that is known to be unreachable.
+
 ## [1.14.3] - 2026-12-10
 
 ### Changed

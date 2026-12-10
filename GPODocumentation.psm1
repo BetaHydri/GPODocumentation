@@ -469,6 +469,58 @@ public static extern bool CloseHandle(System.IntPtr handle);
     }
 }
 
+function Test-GPOAdwsPort {
+    # True when the host answers on the Active Directory Web Services port (TCP 9389) within the timeout.
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory)][string]$HostName, [int]$TimeoutMs = 2500)
+
+    $client = [System.Net.Sockets.TcpClient]::new()
+    try {
+        $async = $client.BeginConnect($HostName, 9389, $null, $null)
+        if (-not $async.AsyncWaitHandle.WaitOne($TimeoutMs)) { return $false }
+        $client.EndConnect($async)
+        $true
+    } catch {
+        $false
+    } finally {
+        $client.Close()
+    }
+}
+
+function Get-GPODomainControllerCandidate {
+    <#
+    .SYNOPSIS
+        Lists domain controllers of a domain to try when the one that the locator picked cannot be reached.
+    .DESCRIPTION
+        Asks the DC locator again without the ADWS preference and with a forced rediscovery, then reads the DNS SRV records
+        (_ldap._tcp.dc._msdcs.<domain>) for all domain controllers. Names that were already tried are left out.
+    .PARAMETER Domain
+        DNS name of the domain.
+    .PARAMETER Exclude
+        Host names that were already tried.
+    .OUTPUTS
+        System.String
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Domain, [string[]]$Exclude = @())
+
+    $seen = @{}
+    foreach ($name in $Exclude) { if ($name) { $seen[$name.ToLowerInvariant()] = $true } }
+    $found = [System.Collections.Generic.List[string]]::new()
+    try { $found.Add([string](Get-ADDomainController -Discover -ForceDiscover -DomainName $Domain -ErrorAction Stop).HostName) } catch { Write-Verbose "DC locator (forced): $($_.Exception.Message)" }
+    try {
+        foreach ($record in (Resolve-DnsName -Name ('_ldap._tcp.dc._msdcs.{0}' -f $Domain) -Type SRV -ErrorAction Stop)) {
+            if ($record.PSObject.Properties['NameTarget'] -and $record.NameTarget) { $found.Add([string]$record.NameTarget) }
+        }
+    } catch { Write-Verbose "DNS SRV lookup: $($_.Exception.Message)" }
+    foreach ($name in $found) {
+        $clean = $name.Trim().TrimEnd('.')
+        if ($clean -and -not $seen.ContainsKey($clean.ToLowerInvariant())) { $seen[$clean.ToLowerInvariant()] = $true; $clean }
+    }
+}
+
 function Resolve-GPOTarget {
     <#
     .SYNOPSIS
@@ -517,6 +569,7 @@ function Resolve-GPOTarget {
     $adParams = @{}
     if ($Credential) { $adParams.Credential = $Credential }
 
+    $serverGiven = [bool]$Server
     if (-not $Server) {
         try {
             $locator = @{ Discover = $true; DomainName = $Domain; Service = 'ADWS'; ErrorAction = 'Stop' }
@@ -527,11 +580,37 @@ function Resolve-GPOTarget {
         }
     }
 
+    $who = if ($Credential) { $Credential.UserName } else { '{0}\{1}' -f $env:USERDOMAIN, $env:USERNAME }
     try {
         $domainObject = Get-ADDomain -Server $Server @adParams -ErrorAction Stop
     } catch {
-        $who = if ($Credential) { $Credential.UserName } else { '{0}\{1}' -f $env:USERDOMAIN, $env:USERNAME }
-        throw "Cannot query domain '$Domain' on '$Server' as '$who': $($_.Exception.Message)"
+        $firstError = $_.Exception.Message
+        # Wrong credentials are not a reachability problem: another domain controller would refuse them as well.
+        $credentialProblem = $firstError -match 'password|credential|logon failure|access is denied|unauthorized|not permitted'
+        $domainObject = $null
+        $tried = [System.Collections.Generic.List[string]]::new()
+        $tried.Add(('{0} ({1})' -f $Server, ($firstError -replace '\s+', ' ').Trim()))
+        if (-not $serverGiven -and -not $credentialProblem) {
+            $triedName = @($Server)
+            foreach ($candidate in @(Get-GPODomainControllerCandidate -Domain $Domain -Exclude $triedName | Select-Object -First 6)) {
+                if (-not (Test-GPOAdwsPort -HostName $candidate)) { $tried.Add(('{0} (no answer on TCP 9389)' -f $candidate)); continue }
+                try {
+                    $domainObject = Get-ADDomain -Server $candidate @adParams -ErrorAction Stop
+                    Write-Warning "Domain controller '$Server' of '$Domain' cannot be reached; using '$candidate' instead."
+                    $Server = $candidate
+                    break
+                } catch {
+                    $tried.Add(('{0} ({1})' -f $candidate, ($_.Exception.Message -replace '\s+', ' ').Trim()))
+                }
+            }
+        }
+        if (-not $domainObject) {
+            $advice = if ($credentialProblem) { 'Check the account and password.' } else {
+                'Check the DNS name, the network path and the firewall (TCP 9389 for Active Directory Web Services), and that the service "Active Directory Web Services" runs on a domain controller of the domain. ' +
+                'You can also name a reachable domain controller with -Server.'
+            }
+            throw "Cannot query domain '$Domain' as '$who'. Tried: $($tried -join '; '). $advice"
+        }
     }
 
     if ($Domain -and $domainObject.DNSRoot -ne $Domain -and $domainObject.NetBIOSName -ne $Domain) {
@@ -6304,6 +6383,8 @@ function New-GPODocumentation {
         allowed to read the GPOs of every domain; -Server only applies to the start domain, a domain controller is located for each other
         domain. A domain that fails (unreachable, no permission) does not stop the others; after all domains the command throws
         and lists the failed ones.
+    .PARAMETER ExcludeDomain
+        With -Forest: DNS names of domains to skip, for example a domain that is known to be unreachable.
     .PARAMETER Benchmark
         Also rate the hardening of the GPOs against security benchmarks: writes SecurityBenchmark.html (own layout with scores and grades)
         and the CSV files BenchmarkResults.csv, BenchmarkScores.csv and BenchmarkRules.csv (for Excel and pivot tables) into the run folder
@@ -6375,6 +6456,9 @@ function New-GPODocumentation {
 
         [switch]$Forest,
 
+        [ValidateScript({ Assert-DnsHostName $_ 'domain name' })]
+        [string[]]$ExcludeDomain,
+
         [switch]$Benchmark,
 
         [ValidateNotNullOrEmpty()]
@@ -6418,9 +6502,10 @@ function New-GPODocumentation {
     if ($Benchmark -and $SkipRegistryPol) {
         Write-Warning 'With -SkipRegistryPol the registry based benchmark checks cannot be evaluated and are reported as not configured.'
     }
+    if ($ExcludeDomain -and -not $Forest) { throw '-ExcludeDomain needs -Forest.' }
     if ($Forest) {
         $forestParameter = @{}
-        foreach ($key in $PSBoundParameters.Keys) { if ($key -notin 'Forest', 'Domain', 'Server') { $forestParameter[$key] = $PSBoundParameters[$key] } }
+        foreach ($key in $PSBoundParameters.Keys) { if ($key -notin 'Forest', 'Domain', 'Server', 'ExcludeDomain') { $forestParameter[$key] = $PSBoundParameters[$key] } }
         $forestParameter.Quiet = [bool]$Quiet
         foreach ($required in 'GroupPolicy', 'ActiveDirectory') {
             if (-not (Get-Module -ListAvailable -Name $required)) {
@@ -6435,6 +6520,12 @@ function New-GPODocumentation {
             } | ForEach-Object { [string]$_ } | Where-Object { $_ })
         if ($forestDomain.Count -eq 0) { throw "The forest of '$($start.Domain)' reports no domains." }
         if ($forestDomain -notcontains $start.Domain) { $forestDomain = @($start.Domain) + $forestDomain }
+        if ($ExcludeDomain) {
+            $skipped = @($forestDomain | Where-Object { $_ -in $ExcludeDomain })
+            $forestDomain = @($forestDomain | Where-Object { $_ -notin $ExcludeDomain })
+            foreach ($name in $skipped) { Write-Warning "Domain $name is skipped (-ExcludeDomain)." }
+            if ($forestDomain.Count -eq 0) { throw 'All domains of the forest are excluded.' }
+        }
         if (-not $Quiet) {
             Write-ConsoleBox -Title ('GPODocumentation {0} - forest {1}, {2} domain(s)' -f $ExecutionContext.SessionState.Module.Version, $start.Forest, $forestDomain.Count) -Line @(
                 ('Domains: {0}' -f ($forestDomain -join ', ')), ('Start domain: {0} via {1}' -f $start.Domain, $start.Server))

@@ -31,7 +31,16 @@ not followed; document another forest with its own call or batch target.
 
 ```powershell
 New-GPODocumentation -Forest -OutputPath D:\Docs -Credential (Get-Credential 'adm-jt@adminforest.local')
+
+# Skip a domain that is known to be unreachable
+New-GPODocumentation -Forest -ExcludeDomain 'old-branch.corp.local' -OutputPath D:\Docs
 ```
+
+**An unreachable domain controller.** For each domain a domain controller with Active Directory Web Services (TCP 9389) is located. If it does not answer, the
+module asks the locator again and reads the DNS SRV records of the domain, skips hosts that do not answer on TCP 9389 and uses the first domain controller that
+works (a warning names it). If none works, the error lists every tried host with its reason and the usual causes (DNS, firewall for TCP 9389, the service
+"Active Directory Web Services" on the domain controllers); you can then name a reachable one with `-Server`. Wrong credentials are reported as such and do not
+start a search. With `-Server` no other domain controller is tried.
 
 **Which account is used?**
 
