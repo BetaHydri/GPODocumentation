@@ -7025,6 +7025,32 @@ $script:WellKnownSid = @{
     'S-1-5-19' = 'LOCAL SERVICE'; 'S-1-5-20' = 'NETWORK SERVICE'; 'S-1-5-18' = 'SYSTEM'; 'S-1-5-113' = 'Local account'
     'S-1-5-114' = 'Local account and member of Administrators'; 'S-1-5-32-544' = 'Administrators'; 'S-1-5-32-545' = 'Users'
     'S-1-5-32-546' = 'Guests'; 'S-1-5-32-549' = 'Server Operators'; 'S-1-5-32-550' = 'Print Operators'; 'S-1-5-32-551' = 'Backup Operators'
+    'S-1-0-0' = 'Nobody'; 'S-1-2-0' = 'Local'; 'S-1-2-1' = 'Console Logon'; 'S-1-3-0' = 'Creator Owner'; 'S-1-3-1' = 'Creator Group'
+    'S-1-5-1' = 'Dialup'; 'S-1-5-2' = 'Network'; 'S-1-5-3' = 'Batch'; 'S-1-5-4' = 'Interactive'; 'S-1-5-7' = 'Anonymous Logon'
+    'S-1-5-8' = 'Proxy'; 'S-1-5-10' = 'Self'; 'S-1-5-12' = 'Restricted Code'; 'S-1-5-13' = 'Terminal Server User'
+    'S-1-5-14' = 'Remote Interactive Logon'; 'S-1-5-15' = 'This Organization'; 'S-1-5-17' = 'IUSR'; 'S-1-5-1000' = 'Other Organization'
+    'S-1-5-32' = 'BUILTIN'; 'S-1-5-64-10' = 'NTLM Authentication'; 'S-1-5-64-14' = 'SChannel Authentication'
+    'S-1-5-64-21' = 'Digest Authentication'; 'S-1-5-80-0' = 'All Services'; 'S-1-5-83-0' = 'NT VIRTUAL MACHINE\Virtual Machines'
+    'S-1-5-90-0' = 'Window Manager Group'; 'S-1-16-4096' = 'Low Mandatory Level'; 'S-1-16-8192' = 'Medium Mandatory Level'
+    'S-1-16-12288' = 'High Mandatory Level'; 'S-1-16-16384' = 'System Mandatory Level'
+    'S-1-5-32-547' = 'Power Users'; 'S-1-5-32-548' = 'Account Operators'; 'S-1-5-32-552' = 'Replicators'
+    'S-1-5-32-554' = 'Pre-Windows 2000 Compatible Access'; 'S-1-5-32-555' = 'Remote Desktop Users'
+    'S-1-5-32-556' = 'Network Configuration Operators'; 'S-1-5-32-557' = 'Incoming Forest Trust Builders'
+    'S-1-5-32-558' = 'Performance Monitor Users'; 'S-1-5-32-559' = 'Performance Log Users'
+    'S-1-5-32-560' = 'Windows Authorization Access Group'; 'S-1-5-32-561' = 'Terminal Server License Servers'
+    'S-1-5-32-562' = 'Distributed COM Users'; 'S-1-5-32-568' = 'IIS_IUSRS'; 'S-1-5-32-569' = 'Cryptographic Operators'
+    'S-1-5-32-573' = 'Event Log Readers'; 'S-1-5-32-574' = 'Certificate Service DCOM Access'; 'S-1-5-32-575' = 'RDS Remote Access Servers'
+    'S-1-5-32-576' = 'RDS Endpoint Servers'; 'S-1-5-32-577' = 'RDS Management Servers'; 'S-1-5-32-578' = 'Hyper-V Administrators'
+    'S-1-5-32-579' = 'Access Control Assistance Operators'; 'S-1-5-32-580' = 'Remote Management Users'
+    'S-1-5-32-581' = 'System Managed Accounts Group'; 'S-1-5-32-582' = 'Storage Replica Administrators'
+}
+# Names of domain SIDs (S-1-5-21-...-RID); a catalog pattern such as "*-512" matches the RID in any domain.
+$script:DomainRidName = @{
+    498 = 'Enterprise Read-only Domain Controllers'; 500 = 'Administrator'; 501 = 'Guest'; 502 = 'krbtgt'; 512 = 'Domain Admins'
+    513 = 'Domain Users'; 514 = 'Domain Guests'; 515 = 'Domain Computers'; 516 = 'Domain Controllers'; 517 = 'Cert Publishers'
+    518 = 'Schema Admins'; 519 = 'Enterprise Admins'; 520 = 'Group Policy Creator Owners'; 521 = 'Read-only Domain Controllers'
+    522 = 'Cloneable Domain Controllers'; 525 = 'Protected Users'; 526 = 'Key Admins'; 527 = 'Enterprise Key Admins'
+    553 = 'RAS and IAS Servers'; 571 = 'Allowed RODC Password Replication Group'; 572 = 'Denied RODC Password Replication Group'
 }
 
 function ConvertFrom-GPOSettingValue {
@@ -7063,14 +7089,8 @@ function Get-GPOSidDisplayName {
     param([Parameter(Mandatory)][string]$Sid)
 
     if ($script:WellKnownSid.ContainsKey($Sid)) { return $script:WellKnownSid[$Sid] }
-    switch -Regex ($Sid) {
-        '^\*?-?(S-1-5-21-[\d-]+)?-512$' { return 'Domain Admins' }
-        '-518$' { return 'Schema Admins' }
-        '-519$' { return 'Enterprise Admins' }
-        '-513$' { return 'Domain Users' }
-        '-515$' { return 'Domain Computers' }
-        '-516$' { return 'Domain Controllers' }
-        '-521$' { return 'Read-only Domain Controllers' }
+    if ($Sid -match '^(?:\*|S-1-5-21-\d+-\d+-\d+)?-(?<rid>\d+)$' -and $script:DomainRidName.ContainsKey([int]$Matches['rid'])) {
+        return $script:DomainRidName[[int]$Matches['rid']]
     }
     $Sid
 }
@@ -7736,6 +7756,375 @@ function Invoke-GPOBenchmarkTarget {
     }
 }
 
+#region System state (secedit, auditpol, registry, services as seen by the system itself)
+
+# Runs ON the target computer (remoting or locally) and returns raw data only; the module is not installed there. Needs an elevated session:
+# secedit /export and auditpol /backup fail without administrator rights (exit codes 740 and 1314). auditpol /backup is used instead of
+# "/get /r" because it adds the subcategory GUID and a numeric value, so the result does not depend on the display language.
+$script:GPOSystemStateCollector = {
+    param($Registry, $Service)
+
+    $ErrorActionPreference = 'Stop'
+    $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'Local administrator rights in an elevated session are required (secedit and auditpol are denied otherwise).'
+    }
+    $folder = Join-Path ([IO.Path]::GetTempPath()) ('GPODoc-' + [guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType Directory -Path $folder
+    try {
+        $system32 = Join-Path $env:SystemRoot 'System32'
+        $inf = Join-Path $folder 'secedit.inf'
+        $null = & (Join-Path $system32 'secedit.exe') /export /cfg $inf /areas SECURITYPOLICY USER_RIGHTS /quiet 2>&1
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $inf)) { throw "secedit /export failed (exit code $LASTEXITCODE)." }
+        $secedit = [IO.File]::ReadAllText($inf, [Text.Encoding]::Unicode)
+
+        $csv = Join-Path $folder 'auditpol.csv'
+        $null = & (Join-Path $system32 'auditpol.exe') /backup "/file:$csv" 2>&1
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $csv)) { throw "auditpol /backup failed (exit code $LASTEXITCODE)." }
+        $audit = [IO.File]::ReadAllText($csv, [Text.Encoding]::GetEncoding(28591))
+
+        # Rights of accounts that secedit lists by (localized) name instead of SID are translated to SIDs here, on the system that knows them.
+        $sidMap = [System.Collections.Generic.List[object]]::new()
+        $seen = @{}
+        $section = [regex]::Match($secedit, '(?ms)^\[Privilege Rights\]\s*\r?\n(?<body>.*?)(?=^\[|\z)')
+        if ($section.Success) {
+            foreach ($line in ($section.Groups['body'].Value -split '\r?\n')) {
+                $index = $line.IndexOf('=')
+                if ($index -lt 1) { continue }
+                foreach ($token in ($line.Substring($index + 1) -split ',')) {
+                    $name = $token.Trim()
+                    if (-not $name -or $name.StartsWith('*') -or $seen.ContainsKey($name)) { continue }
+                    $seen[$name] = $true
+                    try {
+                        $sid = ([Security.Principal.NTAccount]$name).Translate([Security.Principal.SecurityIdentifier]).Value
+                        $sidMap.Add([pscustomobject]@{ Name = $name; Sid = $sid })
+                    } catch {
+                        Write-Verbose "The account '$name' could not be translated to a SID: $($_.Exception.Message)"
+                    }
+                }
+            }
+        }
+
+        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+        $registryRow = [System.Collections.Generic.List[object]]::new()
+        foreach ($request in @($Registry)) {
+            $found = $false
+            $kind = ''
+            $value = $null
+            $key = $base.OpenSubKey([string]$request.SubKey)
+            if ($key) {
+                try {
+                    $valueName = [string]$request.ValueName
+                    $actual = @($key.GetValueNames() | Where-Object { [string]::Equals($_, $valueName, [StringComparison]::OrdinalIgnoreCase) })
+                    if ($actual.Count -gt 0) {
+                        $found = $true
+                        $kind = [string]$key.GetValueKind($actual[0])
+                        $data = $key.GetValue($actual[0], $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                        $value = switch ($kind) {
+                            'DWord' { $number = [int64]$data; if ($number -lt 0) { $number += 4294967296 }; $number }
+                            'QWord' { [int64]$data }
+                            'MultiString' { @($data) -join ',' }
+                            'Binary' { (@($data) | ForEach-Object { '{0:x2}' -f $_ }) -join '' }
+                            default { [string]$data }
+                        }
+                    }
+                } finally { $key.Close() }
+            }
+            $registryRow.Add([pscustomobject]@{ Key = [string]$request.Key; Found = $found; Kind = $kind; Value = $value })
+        }
+        $base.Close()
+
+        $wanted = @{}
+        foreach ($name in @($Service)) { $wanted[([string]$name).ToLowerInvariant()] = $true }
+        $serviceRow = @()
+        if ($wanted.Count -gt 0) {
+            $serviceRow = @(Get-CimInstance -ClassName Win32_Service | Where-Object { $wanted.ContainsKey($_.Name.ToLowerInvariant()) } |
+                    ForEach-Object { [pscustomobject]@{ Name = [string]$_.Name; StartMode = [string]$_.StartMode } })
+        }
+        [pscustomobject]@{
+            ComputerName = [string]$env:COMPUTERNAME; Culture = [string][Globalization.CultureInfo]::CurrentUICulture.Name
+            Secedit = $secedit; Audit = $audit; SidMap = $sidMap.ToArray(); Registry = $registryRow.ToArray(); Service = $serviceRow
+        }
+    } finally {
+        Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Get-GPOSystemStateRequest {
+    <#
+    .SYNOPSIS
+        Lists the registry values and services that the rules need from a system.
+    .DESCRIPTION
+        Registry rules (HKLM) and service rules are read live from the system. Account policy, user rights and the audit policy come
+        from secedit and auditpol in any case.
+    .PARAMETER Rule
+        Benchmark rules (Get-GPOBenchmarkCatalog, ConvertFrom-GPOBaseline).
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject with Registry (Key, SubKey, ValueName) and Service (names)
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rule)
+
+    $registry = @{}
+    $service = @{}
+    foreach ($entry in $Rule) {
+        $key = [string]$entry.Key
+        if ($key.StartsWith('reg:hklm\', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $path = $key.Substring('reg:hklm\'.Length)
+            $slash = $path.LastIndexOf('\')
+            if ($slash -lt 1) { continue }
+            $registry[$key] = [pscustomobject]@{ Key = $key; SubKey = $path.Substring(0, $slash); ValueName = $path.Substring($slash + 1) }
+        } elseif ($key.StartsWith('service:', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $service[$key.Substring('service:'.Length)] = $true
+        }
+    }
+    [pscustomobject]@{ Registry = @($registry.Values); Service = @($service.Keys) }
+}
+
+function ConvertFrom-GPOSecedit {
+    <#
+    .SYNOPSIS
+        Turns the INF file of "secedit /export" into normalized settings with the same keys as the GPO settings.
+    .DESCRIPTION
+        [System Access] becomes sys: and account: settings (the GPO report lists some of them under either name), [Kerberos Policy]
+        becomes account: settings and [Privilege Rights] becomes right: settings with the member SIDs. A privilege that is not listed
+        has no member. Accounts that secedit lists by name are resolved with the name to SID map the collector made on the system.
+    .PARAMETER Text
+        Content of the exported INF file.
+    .PARAMETER SidMap
+        Objects with Name and Sid for accounts that appear by name.
+    .OUTPUTS
+        System.Collections.Hashtable (key to setting)
+    #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Text,
+        [AllowEmptyCollection()][object[]]$SidMap = @()
+    )
+
+    $map = @{}
+    $nameToSid = @{}
+    foreach ($entry in $SidMap) {
+        if ($entry.Name -and $entry.Sid) { $nameToSid[([string]$entry.Name).ToLowerInvariant()] = [string]$entry.Sid }
+    }
+    $section = ''
+    foreach ($raw in ($Text -split '\r?\n')) {
+        $line = $raw.Trim()
+        if (-not $line -or $line.StartsWith(';')) { continue }
+        if ($line -match '^\[(.+)\]$') { $section = $Matches[1]; continue }
+        $index = $line.IndexOf('=')
+        if ($index -lt 1) { continue }
+        $name = $line.Substring(0, $index).Trim()
+        $value = $line.Substring($index + 1).Trim()
+        $lower = $name.ToLowerInvariant()
+        if ($section -eq 'System Access' -or $section -eq 'Kerberos Policy') {
+            $typed = $null
+            if (-not $value.StartsWith('"')) { $typed = ConvertTo-GPOBenchmarkNumber $value }
+            $content = if ($null -ne $typed) { $typed } else { $value.Trim('"') }
+            $map['account:' + $lower] = New-GPOBenchmarkSetting -Key ('account:' + $lower) -Kind 'Account' -Value $content -Display $name
+            if ($section -eq 'System Access') {
+                $map['sys:' + $lower] = New-GPOBenchmarkSetting -Key ('sys:' + $lower) -Kind 'SysAccess' -Value $content -Display $name
+            }
+        } elseif ($section -eq 'Privilege Rights') {
+            $sid = [System.Collections.Generic.List[string]]::new()
+            $label = [System.Collections.Generic.List[string]]::new()
+            foreach ($token in ($value -split ',')) {
+                $item = $token.Trim()
+                if (-not $item) { continue }
+                if ($item.StartsWith('*')) {
+                    $sid.Add($item.Substring(1))
+                    $label.Add((Get-GPOSidDisplayName -Sid $item.Substring(1)))
+                } elseif ($nameToSid.ContainsKey($item.ToLowerInvariant())) {
+                    $sid.Add($nameToSid[$item.ToLowerInvariant()])
+                    $label.Add($item)
+                } else {
+                    $sid.Add($item)
+                    $label.Add($item)
+                }
+            }
+            $map['right:' + $lower] = New-GPOBenchmarkSetting -Key ('right:' + $lower) -Kind 'Right' -Value ($sid -join ',') -Member $sid.ToArray() -MemberName $label.ToArray() -Display $name
+        }
+    }
+    $map
+}
+
+function ConvertFrom-GPOAuditpol {
+    <#
+    .SYNOPSIS
+        Turns the CSV file of "auditpol /backup" into audit settings (key audit:{guid}, value 0 to 3).
+    .DESCRIPTION
+        Language independent: only the subcategory GUID and the numeric value in the last column are used, never the localized names,
+        headers or texts. 0 = no auditing, 1 = success, 2 = failure, 3 = success and failure. The first row of a GUID wins.
+    .PARAMETER Text
+        Content of the backup file.
+    .OUTPUTS
+        System.Collections.Hashtable (key to setting)
+    #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Text)
+
+    $map = @{}
+    $pattern = '(\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}),[^,]*,[^,]*,(\d+)\s*$'
+    foreach ($line in ($Text -split '\r?\n')) {
+        $match = [regex]::Match($line, $pattern)
+        if (-not $match.Success) { continue }
+        $key = 'audit:' + $match.Groups[1].Value.ToLowerInvariant()
+        if ($map.ContainsKey($key)) { continue }
+        $map[$key] = New-GPOBenchmarkSetting -Key $key -Kind 'Audit' -Value ([int64]([int]$match.Groups[2].Value -band 3)) -Display $match.Groups[1].Value
+    }
+    $map
+}
+
+function ConvertTo-GPOSystemState {
+    <#
+    .SYNOPSIS
+        Turns the raw data of the collector into settings with the same keys as the GPO settings.
+    .PARAMETER Raw
+        Output of the collector (Secedit, Audit, SidMap, Registry, Service).
+    .OUTPUTS
+        System.Collections.Hashtable (key to setting)
+    #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param([Parameter(Mandatory)]$Raw)
+
+    $map = ConvertFrom-GPOSecedit -Text ([string]$Raw.Secedit) -SidMap @($Raw.SidMap)
+    $audit = ConvertFrom-GPOAuditpol -Text ([string]$Raw.Audit)
+    foreach ($key in $audit.Keys) { $map[$key] = $audit[$key] }
+    foreach ($row in @($Raw.Registry)) {
+        if (-not $row.Found) { continue }
+        $content = if ([string]$row.Kind -in 'DWord', 'QWord') { ConvertTo-GPOBenchmarkNumber $row.Value } else { [string]$row.Value }
+        $map[[string]$row.Key] = New-GPOBenchmarkSetting -Key ([string]$row.Key) -Kind 'Registry' -Value $content -Display ([string]$row.Key)
+    }
+    foreach ($row in @($Raw.Service)) {
+        $mode = switch ([string]$row.StartMode) { 'Auto' { 'Automatic' } default { [string]$row.StartMode } }
+        $key = 'service:' + ([string]$row.Name).ToLowerInvariant()
+        $map[$key] = New-GPOBenchmarkSetting -Key $key -Kind 'Service' -Value $mode -Display ([string]$row.Name)
+    }
+    $map
+}
+
+function Get-GPOSystemState {
+    <#
+    .SYNOPSIS
+        Reads the effective security settings of one computer from the computer itself.
+    .DESCRIPTION
+        Runs the collector on the computer (PowerShell remoting, or directly when it is the local computer) and normalizes the result.
+        Needs local administrator rights on the computer: secedit and auditpol are denied otherwise. A failure (not reachable, access
+        denied) does not throw; Ok is $false and Error says why, so a benchmark can continue with the other computers.
+    .PARAMETER ComputerName
+        Computer name or DNS host name.
+    .PARAMETER Rule
+        Benchmark rules; they decide which registry values and services are read.
+    .PARAMETER Credential
+        Administrator account for the remoting connection (default: the current user).
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject with Computer, Ok, Error and Setting
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$ComputerName,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rule,
+        [pscredential]$Credential
+    )
+
+    $short = ($ComputerName.Trim() -split '\.')[0]
+    try {
+        $request = Get-GPOSystemStateRequest -Rule $Rule
+        if ($short -ieq $env:COMPUTERNAME) {
+            $raw = & $script:GPOSystemStateCollector $request.Registry $request.Service
+        } else {
+            $parameters = @{ ComputerName = $ComputerName; ScriptBlock = $script:GPOSystemStateCollector; ArgumentList = @($request.Registry, $request.Service); ErrorAction = 'Stop' }
+            if ($Credential) { $parameters.Credential = $Credential }
+            $raw = Invoke-Command @parameters
+        }
+        [pscustomobject]@{ Computer = $short; Ok = $true; Error = ''; Setting = (ConvertTo-GPOSystemState -Raw $raw) }
+    } catch {
+        [pscustomobject]@{ Computer = $short; Ok = $false; Error = (([string]$_.Exception.Message) -replace '\s+', ' ').Trim(); Setting = @{} }
+    }
+}
+
+function Add-GPOBenchmarkSystemResult {
+    <#
+    .SYNOPSIS
+        Adds the view of the system itself to the benchmark result rows of a computer.
+    .DESCRIPTION
+        Evaluates every check against the setting that the system really has (Get-GPOSystemState) and adds three columns to the row:
+        SystemStatus (Pass, Fail, NotConfigured, Accepted, or NotRead when the system could not be read), SystemActual (the value on the system)
+        and Consistency, which compares the GPO view with the system view: Confirmed (GPO and system meet the check), Drift (the GPO
+        meets it, the system does not: the GPO does not take effect), SystemBetter (the GPO does not meet it, the system does: default
+        or local setting) and Gap (neither does). Documented deviations turn a failed system check into Accepted as well.
+    .PARAMETER Result
+        Rows of Invoke-GPOBenchmarkTarget for one computer.
+    .PARAMETER State
+        Output of Get-GPOSystemState.
+    .PARAMETER Rule
+        The rules that were evaluated.
+    .PARAMETER Deviation
+        Output of Import-GPOBenchmarkDeviation.
+    .PARAMETER TargetName
+        Name of the computer (matches the Target column of the deviation register).
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject (the rows, extended)
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Result,
+        [Parameter(Mandatory)][pscustomobject]$State,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rule,
+        [AllowEmptyCollection()][object[]]$Deviation = @(),
+        [Parameter(Mandatory)][string]$TargetName
+    )
+
+    $ruleById = @{}
+    foreach ($entry in $Rule) { if (-not $ruleById.ContainsKey([string]$entry.Id)) { $ruleById[[string]$entry.Id] = $entry } }
+    foreach ($row in $Result) {
+        $status = 'NotRead'
+        $actual = ''
+        $consistency = ''
+        if (-not $State.Ok) {
+            $actual = 'not read: ' + $State.Error
+        } elseif (-not $ruleById.ContainsKey([string]$row.RuleId)) {
+            $actual = 'not read: unknown rule'
+        } else {
+            $entry = $ruleById[[string]$row.RuleId]
+            $expect = Select-GPOBenchmarkExpectation -Rule $entry -Profile ([string]$row.Profile)
+            $setting = $State.Setting[$entry.Key]
+            if (-not $setting -and $entry.MatchType -eq 'Right') { $setting = New-GPOBenchmarkSetting -Key $entry.Key -Kind 'Right' -Value '' }
+            if (-not $expect) {
+                $actual = 'not read: no expectation for the profile'
+            } elseif ($setting) {
+                $check = Test-GPOBenchmarkExpectation -Expect $expect -Setting $setting
+                $status = if ($check.Pass) { 'Pass' } else { 'Fail' }
+                $actual = $check.Actual
+            } else {
+                $status = 'NotConfigured'
+                $actual = '(not set on the system)'
+            }
+            if ($status -in 'Fail', 'NotConfigured') {
+                $hit = @($Deviation | Where-Object { $_.RuleId -eq $row.RuleId -and $_.Target -in '*', $TargetName -and $_.Profile -in '*', $row.Profile -and -not $_.Expired })
+                if ($hit.Count -gt 0) { $status = 'Accepted' }
+            }
+        }
+        if ($status -ne 'NotRead') {
+            $gpoMet = [bool]($row.Status -eq 'Pass')
+            $systemMet = [bool]($status -eq 'Pass')
+            $consistency = if ($gpoMet -and $systemMet) { 'Confirmed' } elseif ($gpoMet) { 'Drift' } elseif ($systemMet) { 'SystemBetter' } else { 'Gap' }
+        }
+        $row | Add-Member -NotePropertyName 'SystemStatus' -NotePropertyValue $status -Force
+        $row | Add-Member -NotePropertyName 'SystemActual' -NotePropertyValue $actual -Force
+        $row | Add-Member -NotePropertyName 'Consistency' -NotePropertyValue $consistency -Force
+        $row
+    }
+}
+
+#endregion
+
 function Get-GPOBenchmarkScore {
     <#
     .SYNOPSIS
@@ -7767,12 +8156,23 @@ function Get-GPOBenchmarkScore {
         $configured = $total - $wNot
         $score = if ($total -gt 0) { [math]::Round(100 * ($wPass + $wAccepted) / $total, 1) } else { $null }
         $scoreConfigured = if ($configured -gt 0) { [math]::Round(100 * ($wPass + $wAccepted) / $configured, 1) } else { $null }
-        [pscustomobject]@{
+        $summary = [pscustomobject]@{
             Target = $target.Target; TargetType = $target.TargetType; Role = $target.Role; Profile = $profileName; Category = $categoryName
             Checks = $rows.Count; Pass = @($rows | Where-Object Status -eq 'Pass').Count; Fail = @($rows | Where-Object Status -eq 'Fail').Count
             NotConfigured = @($rows | Where-Object Status -eq 'NotConfigured').Count; Accepted = @($rows | Where-Object Status -eq 'Accepted').Count
             Score = $score; ScoreConfigured = $scoreConfigured; Grade = (& $grade $score)
         }
+        # View of the system itself (-ReadSystemState): the same weighted score over the settings read from the system.
+        $systemRows = @($rows | Where-Object { $_.PSObject.Properties['SystemStatus'] -and $_.SystemStatus -in 'Pass', 'Fail', 'NotConfigured', 'Accepted' })
+        if ($systemRows.Count -gt 0) {
+            $systemWeight = { param($status) $sum = 0; foreach ($r in @($systemRows | Where-Object { $_.SystemStatus -eq $status })) { $sum += [int]$r.Weight }; $sum }
+            $sTotal = (& $systemWeight 'Pass') + (& $systemWeight 'Accepted') + (& $systemWeight 'NotConfigured') + (& $systemWeight 'Fail')
+            $systemScore = if ($sTotal -gt 0) { [math]::Round(100 * ((& $systemWeight 'Pass') + (& $systemWeight 'Accepted')) / $sTotal, 1) } else { $null }
+            $summary | Add-Member -NotePropertyName 'SystemScore' -NotePropertyValue $systemScore
+            $summary | Add-Member -NotePropertyName 'SystemGrade' -NotePropertyValue (& $grade $systemScore)
+            $summary | Add-Member -NotePropertyName 'Drift' -NotePropertyValue @($systemRows | Where-Object { $_.Consistency -eq 'Drift' }).Count
+        }
+        $summary
     }
     foreach ($group in ($Result | Group-Object Target, Profile)) {
         $first = $group.Group[0]
@@ -7915,6 +8315,10 @@ function Invoke-GPOBenchmarkAssessment {
         given, the role of every computer.
     .PARAMETER GetSetting
         Script block that receives a GPO id (lower case) and returns the setting rows of the GPO.
+    .PARAMETER ReadSystemState
+        Also reads the effective settings from each computer target (Get-GPOSystemState) and adds SystemStatus, SystemActual and Consistency to its rows.
+    .PARAMETER Credential
+        Account for the remoting connection of -ReadSystemState.
     .OUTPUTS
         System.Management.Automation.PSCustomObject with Result, Score and Target
     #>
@@ -7933,7 +8337,9 @@ function Invoke-GPOBenchmarkAssessment {
         [Parameter(Mandatory)][scriptblock]$GetSetting,
         [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rule,
         [Parameter(Mandatory)][string[]]$Profile,
-        [AllowEmptyCollection()][object[]]$Deviation = @()
+        [AllowEmptyCollection()][object[]]$Deviation = @(),
+        [switch]$ReadSystemState,
+        [pscredential]$Credential
     )
 
     Assert-GPOBenchmarkProfile -Rule $Rule -Profile $Profile
@@ -7943,7 +8349,8 @@ function Invoke-GPOBenchmarkAssessment {
         $policy = @(Get-GPOAppliedPolicy -Principal $context -EffectiveOrder $EffectiveOrder -ContainerDn $ContainerDn -Inventory $Inventory `
                 -WmiFilter $WmiFilter -EvaluateWmi:$EvaluateWmi)
         $basis = if ($EvaluateWmi) { 'Computer: Modell aus dem AD mit Sicherheitsfilterung und WMI-Filter' } else { 'Computer: Modell aus dem AD mit Sicherheitsfilterung (WMI-Filter nicht ausgewertet)' }
-        $targets.Add([pscustomobject]@{ Target = [pscustomobject]@{ Name = $context.Name; Kind = 'Computer'; Role = $computerRole; Basis = $basis }; Policy = $policy })
+        $address = if ($context.PSObject.Properties['DnsHostName'] -and $context.DnsHostName) { [string]$context.DnsHostName } else { [string]$context.Name }
+        $targets.Add([pscustomobject]@{ Target = [pscustomobject]@{ Name = $context.Name; Kind = 'Computer'; Role = $computerRole; Basis = $basis; Address = $address }; Policy = $policy })
     }
     foreach ($dn in $TargetOu) {
         $ouRole = if ($Role) { $Role } elseif ($dn -match '^OU=Domain Controllers,') { 'DomainController' } else { 'MemberServer' }
@@ -7963,7 +8370,18 @@ function Invoke-GPOBenchmarkAssessment {
         }
     }
     $result = @(foreach ($entry in $targets) {
-            Invoke-GPOBenchmarkTarget -Target $entry.Target -Policy $entry.Policy -SettingsByGpoId $cache -Rule $Rule -Profile $Profile -DomainDn $DomainDn -Deviation $Deviation
+            $rows = @(Invoke-GPOBenchmarkTarget -Target $entry.Target -Policy $entry.Policy -SettingsByGpoId $cache -Rule $Rule -Profile $Profile -DomainDn $DomainDn -Deviation $Deviation)
+            if ($ReadSystemState -and $entry.Target.Kind -eq 'Computer') {
+                $state = Get-GPOSystemState -ComputerName $entry.Target.Address -Rule $Rule -Credential $Credential
+                if ($state.Ok) {
+                    $entry.Target.Basis += '; Ist-Zustand am System gelesen (secedit, auditpol, Registry, Dienste)'
+                } else {
+                    Write-Warning "The state of '$($entry.Target.Name)' could not be read from the system: $($state.Error)"
+                    $entry.Target.Basis += '; Ist-Zustand am System konnte nicht gelesen werden'
+                }
+                $rows = @(Add-GPOBenchmarkSystemResult -Result $rows -State $state -Rule $Rule -Deviation $Deviation -TargetName $entry.Target.Name)
+            }
+            $rows
         })
     [pscustomobject]@{
         Result = $result
@@ -8098,9 +8516,9 @@ h4{margin:18px 0 6px;font-size:15px;color:var(--acc)}
 .legend{font-size:12.5px;color:var(--muted);margin-top:8px}
 .legend b{color:var(--ink)}
 table{border-collapse:collapse;width:100%;background:#fff;font-size:13.5px}
-th{background:#eef2f7;text-align:left;padding:7px 10px;border-bottom:2px solid var(--line);position:sticky;top:0}
+th{background:#eef2f7;text-align:left;padding:7px 10px;border-bottom:2px solid var(--line);position:sticky;top:var(--tb,0px)}
 td{padding:6px 10px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
-tr:hover td{background:#f8fafc}
+tr:hover td:not(.cell){background:#f8fafc}
 .matrix td.cell{text-align:center;font-weight:700;color:#fff;min-width:110px}
 .matrix td.cell.gC{color:#1f2933}
 .st{display:inline-block;padding:1px 9px;border-radius:10px;font-size:12px;font-weight:600;white-space:nowrap}
@@ -8117,14 +8535,16 @@ summary{cursor:pointer;font-weight:600;padding:7px 0}
 code{background:#eef2f7;padding:1px 5px;border-radius:4px;font-family:Consolas,monospace;font-size:12.5px}
 .tag{display:inline-block;background:#eef2f7;border-radius:4px;padding:0 6px;font-size:12px;margin-left:4px}
 .cond{color:#b26a00;font-weight:600}
-.toolbar{position:sticky;top:0;z-index:5;background:var(--bg);padding:10px 0;margin:6px 0 0;display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;border-bottom:1px solid var(--line)}
-.toolbar input{padding:7px 14px;min-width:280px;border:1px solid var(--line);border-radius:18px;font:inherit}
+.cons-Confirmed{color:#1b5e20}.cons-Drift{color:#b71c1c;font-weight:600}.cons-SystemBetter{color:#0d47a1}.cons-Gap{color:#44505c}
+.toolbar{position:sticky;top:0;z-index:10;background:var(--bg);padding:8px 0;margin:0 0 14px;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;border-bottom:1px solid var(--line);box-shadow:0 4px 8px -6px rgba(0,0,0,.25)}
+.toolbar input{padding:6px 14px;min-width:240px;border:1px solid var(--line);border-radius:18px;font:inherit}
 .fchips{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center}
 .fchips .lbl{color:var(--muted);font-size:12.5px;margin-right:2px}
 .chip{border:1px solid var(--line);background:#fff;border-radius:14px;padding:3px 12px;font:inherit;font-size:13px;cursor:pointer;color:var(--ink)}
 .chip:hover{background:#eef2f7}
 .chip.on{background:var(--acc);border-color:var(--acc);color:#fff}
 @media print{.toolbar{display:none}}
+@media (max-height:520px){.toolbar{position:static}}
 @media print{body{background:#fff}.hero{-webkit-print-color-adjust:exact;print-color-adjust:exact}details{break-inside:avoid}th{position:static}}
 '@
 
@@ -8170,6 +8590,8 @@ function New-GPOBenchmarkPage {
     $gradeClass = { param($g) if ($g -in 'A', 'B', 'C', 'D', 'E') { "g$g" } else { 'gX' } }
     $overall = @($Score | Where-Object { $_.Category -eq '(All)' })
     $profiles = @($overall | ForEach-Object { $_.Profile } | Select-Object -Unique)
+    $hasSystem = @($Result | Where-Object { $_.PSObject.Properties['SystemStatus'] }).Count -gt 0
+    $consistencyLabel = @{ Confirmed = 'am System best&auml;tigt'; Drift = 'GPO wirkt am System nicht'; SystemBetter = 'System besser als die GPO'; Gap = 'L&uuml;cke best&auml;tigt' }
     $sb = [System.Text.StringBuilder]::new()
 
     $title = 'Security Benchmark ' + [string]$Info.Domain
@@ -8179,10 +8601,11 @@ function New-GPOBenchmarkPage {
     if ($Info.CustomerName) { $meta = @('Kunde: ' + (& $e $Info.CustomerName)) + $meta }
     [void]$sb.AppendLine('<div class="meta">' + ($meta -join ' &middot; ') + '</div>')
     [void]$sb.AppendLine('</div></div><div class="wrap">')
+    $toolbarAt = $sb.Length
     [void]$sb.AppendLine('<div class="notice"><b>Hinweis:</b> Diese Auswertung pr&uuml;ft, was die auf das System wirkenden Gruppenrichtlinien konfigurieren. ' +
         'Sie ist eine technische Vorpr&uuml;fung und kein zertifiziertes Audit (zum Beispiel CIS-CAT oder DISA-STIG-Pr&uuml;fung). ' +
         '&bdquo;Nicht konfiguriert&ldquo; hei&szlig;t nur, dass keine GPO den Wert setzt: der Betriebssystem-Standard oder eine lokale Einstellung kann trotzdem sicher sein. ' +
-        'Den tats&auml;chlichen Ist-Zustand eines Systems zeigt diese Pr&uuml;fung nicht.</div>')
+        $(if ($hasSystem) { 'Zus&auml;tzlich wurde der Ist-Zustand der Computer am System gelesen (secedit, auditpol, Registry, Dienste): die Spalte &bdquo;Am System&ldquo; zeigt ihn und ob die GPO dort wirkt.' } else { 'Den tats&auml;chlichen Ist-Zustand eines Systems zeigt diese Pr&uuml;fung nicht.' }) + '</div>')
 
     # Legend: what the statuses and the bar colors mean
     $acceptedTotal = @($Result | Where-Object { $_.Status -eq 'Accepted' }).Count
@@ -8192,7 +8615,10 @@ function New-GPOBenchmarkPage {
         , @('<span class="st st-NotConfigured">Nicht konfiguriert</span>', 'grau', 'Keine wirksame GPO setzt den Wert. Es gilt dann der Betriebssystem-Standard oder eine lokale Einstellung. Im Score z&auml;hlt das als nicht erf&uuml;llt.')
         , @('<span class="st st-Accepted">Begr&uuml;ndete Abweichung</span>', 'blau', 'Die Pr&uuml;fung ist nicht erf&uuml;llt (Abweichung oder nicht konfiguriert), die Abweichung ist aber <b>bewusst gewollt</b> und im <b>Abweichungsregister</b> dokumentiert (CSV-Datei, die beim Lauf mit <code>-DeviationFile</code> angegeben wird), mit Begr&uuml;ndung, Freigabe und optionalem Ablaufdatum, zum Beispiel weil eine Anwendung den Sollwert nicht verkraftet. Im Score z&auml;hlt sie als erf&uuml;llt. Der Bericht zeigt Begr&uuml;ndung und in Klammern die freigebende Person. Ein abgelaufener Eintrag z&auml;hlt nicht mehr.<br><b>Wo hinterlegen?</b> In einer CSV-Datei (Abweichungsregister) mit den Spalten <code>RuleId;Reason;Target;Profile;ApprovedBy;ExpiresOn</code>. Die <code>RuleId</code> steht im Bericht unter dem Titel der Pr&uuml;fung, <code>Reason</code> ist die Begr&uuml;ndung, <code>Target</code> und <code>Profile</code> grenzen ein (leer oder * = alle), <code>ApprovedBy</code> und <code>ExpiresOn</code> sind optional. Die Datei geben Sie beim Lauf an: <code>New-GPODocumentation -Benchmark -DeviationFile .\abweichungen.csv</code> oder <code>Invoke-GPOSecurityBenchmark -RunPath ... -DeviationFile .\abweichungen.csv</code> (Stapelbetrieb: <code>deviationFile</code>). Vorlage: <code>Examples\benchmark-deviations.sample.csv</code>.')
     )
-    [void]$sb.AppendLine('<details open><summary>So lesen Sie diesen Bericht: Status und Farben</summary>')
+    if ($hasSystem) {
+        $legendRows += , @('<b>Am System</b>', '-', 'Der Wert, den das System selbst hat (gelesen mit secedit, auditpol, Registry und Dienste-Abfrage), gepr&uuml;ft gegen denselben Sollwert. <b>am System best&auml;tigt</b>: GPO und System erf&uuml;llen die Pr&uuml;fung. <b>GPO wirkt am System nicht</b>: die GPO erf&uuml;llt sie, das System nicht (zum Beispiel GPO nicht angewendet, noch nicht aktualisiert oder lokal &uuml;berschrieben). <b>System besser als die GPO</b>: das System erf&uuml;llt sie, die GPO nicht (Standardwert oder lokale Einstellung). <b>L&uuml;cke best&auml;tigt</b>: beide erf&uuml;llen sie nicht. Domain Controller zeigen die Kontorichtlinie der Dom&auml;ne, Member Server ihre lokale.')
+    }
+    [void]$sb.AppendLine('<details><summary>So lesen Sie diesen Bericht: Status und Farben</summary>')
     [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Status', 'Balkenfarbe', 'Bedeutung' -Row $legendRows -ColumnWidth '20%', '10%', '70%'))
     $legendNote = '<p class="small muted">Kritikalit&auml;t: Hoch z&auml;hlt dreifach, Mittel zweifach, Niedrig einfach im Score. &bdquo;Bedingt&ldquo; hei&szlig;t: die wirksame GPO hat einen Filter (Sicherheitsfilterung oder WMI-Filter), ob sie wirkt, h&auml;ngt vom einzelnen System ab.'
     if ($acceptedTotal -eq 0) { $legendNote += ' <b>In diesem Bericht ist keine begr&uuml;ndete Abweichung hinterlegt</b> (kein Abweichungsregister angegeben oder alle Eintr&auml;ge abgelaufen), deshalb bleibt dieser Status leer.' }
@@ -8231,12 +8657,20 @@ function New-GPOBenchmarkPage {
             [void]$sb.AppendLine('<div class="bar"><i class="p" style="width:' + (& $pct $s.Pass) + '%"></i><i class="a" style="width:' + (& $pct $s.Accepted) + '%"></i><i class="n" style="width:' + (& $pct $s.NotConfigured) + '%"></i><i class="f" style="width:' + (& $pct $s.Fail) + '%"></i></div>')
             $legend = '<b>' + $s.Pass + '</b> erf&uuml;llt &middot; <b>' + $s.Fail + '</b> Abweichung &middot; <b>' + $s.NotConfigured + '</b> nicht konfiguriert &middot; <b>' + $s.Accepted + '</b> begr&uuml;ndete Abweichung'
             if ($conditional -gt 0) { $legend += ' &middot; <span class="cond">' + $conditional + ' bedingt (GPO mit Filter)</span>' }
-            [void]$sb.AppendLine('<div class="legend">' + $legend + '</div></div>')
+            $systemLine = ''
+            if ($s.PSObject.Properties['SystemScore']) {
+                $systemLine = '<div class="legend">Am System gelesen: <b>' + (Format-GPOBenchmarkScore $s.SystemScore) + ' %</b> <span class="grade ' + (& $gradeClass $s.SystemGrade) + '">' + $s.SystemGrade + '</span>' +
+                $(if ([int]$s.Drift -gt 0) { ' &middot; <span class="cond"><b>' + $s.Drift + '</b> GPO-Einstellungen wirken am System nicht</span>' } else { '' }) + '</div>'
+            } elseif ($hasSystem -and $t.Kind -eq 'Computer') {
+                $systemLine = '<div class="legend cond">Der Ist-Zustand am System konnte nicht gelesen werden (siehe Spalte &bdquo;Am System&ldquo;).</div>'
+            }
+            [void]$sb.AppendLine('<div class="legend">' + $legend + '</div>' + $systemLine + '</div>')
         }
     }
     [void]$sb.AppendLine('</div>')
 
-    # Search and filter (status and severity) over all check tables
+    # Search and filter (status and severity) over all check tables; built here, placed at the top of the page so that it is pinned from the start
+    $toolbarFrom = $sb.Length
     [void]$sb.AppendLine('<div class="toolbar"><input type="search" id="bq" placeholder="Pr&uuml;fung, Kategorie, GPO, Wert ..." oninput="bSet(''q'',this.value)">' +
         '<span class="fchips"><span class="lbl">Status:</span>' +
         '<button class="chip on" data-g="st" onclick="bSet(''st'',''all'',this)">Alle (' + $Result.Count + ')</button>' +
@@ -8270,7 +8704,12 @@ function New-GPOBenchmarkPage {
         'for(var key in KEY){if(tr.querySelector(".st-"+KEY[key])){cn[key]++;}}}' +
         'for(var b2=0;b2<seg.length;b2++){seg[b2].style.width=(sh?100*cn[seg[b2].className]/sh:0)+"%";}' +
         'lab.innerHTML="<b>"+sh+" von "+all+"</b> <span class=muted>angezeigt</span>";}' +
-        'document.getElementById("bcount").textContent=active?shown+" von "+total+" Pr\u00fcfungen angezeigt":"";}</script>')
+        'document.getElementById("bcount").textContent=active?shown+" von "+total+" Pr\u00fcfungen angezeigt":"";}' +
+        'function bTb(){var t=document.querySelector(".toolbar");if(t){document.documentElement.style.setProperty("--tb",t.offsetHeight+"px");}}' +
+        'window.addEventListener("load",bTb);window.addEventListener("resize",bTb);</script>')
+    $toolbarHtml = $sb.ToString($toolbarFrom, $sb.Length - $toolbarFrom)
+    $sb.Length = $toolbarFrom
+    [void]$sb.Insert($toolbarAt, $toolbarHtml)
 
     # Details per target and profile
     [void]$sb.AppendLine('<h2>Details</h2><div id="bench">')
@@ -8302,14 +8741,24 @@ function New-GPOBenchmarkPage {
                 if ($r.Remediation -and $r.Status -in 'Fail', 'NotConfigured') { $hint += & $e $r.Remediation }
                 if ($r.DeviationReason) { $hint += '<div class="small">Begr&uuml;ndung: ' + (& $e $r.DeviationReason) + '</div>' }
                 if ($r.Note) { $hint += '<div class="small muted">' + (& $e $r.Note) + '</div>' }
-                @(
+                $cells = @(
                     ('<b>' + (& $e $r.Title) + '</b><div class="small muted">' + (& $e $r.RuleId) + $(if ($r.Reference) { ' &middot; ' + (& $e $r.Reference) } else { '' }) + '</div>'),
                     (& $e $r.Category), ('<span class="sev-' + $r.Severity + '">' + $severityLabel[$r.Severity] + '</span>'),
                     ('<span class="st st-' + $r.Status + '">' + $statusLabel[$r.Status] + '</span>'),
-                    ('<code>' + (& $e $r.Expected) + '</code>'), ('<code>' + (& $e $r.Actual) + '</code>'), $gpo, $hint
+                    ('<code>' + (& $e $r.Expected) + '</code>'), ('<code>' + (& $e $r.Actual) + '</code>')
                 )
+                if ($hasSystem) {
+                    $systemCell = '<span class="muted">-</span>'
+                    if ($r.PSObject.Properties['SystemStatus']) {
+                        $systemCell = '<code>' + (& $e $r.SystemActual) + '</code>'
+                        if ($r.Consistency) { $systemCell += '<div class="small cons cons-' + $r.Consistency + '">' + $consistencyLabel[$r.Consistency] + '</div>' }
+                    }
+                    $cells += $systemCell
+                }
+                $cells + @($gpo, $hint)
             }
             $header = 'Pr&uuml;fung', 'Kategorie', 'Kritikalit&auml;t', 'Status', 'Soll', 'Ist', 'Wirksame GPO', 'Empfehlung'
+            if ($hasSystem) { $header = @($header[0..5]) + 'Am System' + @($header[6..7]) }
             $open = @($rows | Where-Object { $_.Status -in 'Fail', 'NotConfigured' } | Sort-Object @{ Expression = { $rank[$_.Status] } }, @{ Expression = { -$_.Weight } }, Category, Title)
             $done = @($rows | Where-Object { $_.Status -in 'Pass', 'Accepted' } | Sort-Object Category, Title)
             [void]$sb.AppendLine('<h3>Abweichungen und nicht konfigurierte Einstellungen (<span class="cnt" data-t="' + $open.Count + '">' + $open.Count + '</span>)</h3>')
@@ -8366,6 +8815,7 @@ function New-GPOBenchmarkPage {
         '<li><b>Kontorichtlinien</b> von Domain Controllern z&auml;hlen nur aus GPOs, die an der Dom&auml;ne verkn&uuml;pft sind.</li>' +
         '<li><b>Gewichtung:</b> Hoch = 3, Mittel = 2, Niedrig = 1. Der Score z&auml;hlt nicht konfigurierte Pr&uuml;fungen als nicht erf&uuml;llt; &bdquo;Nur Konfiguriertes&ldquo; l&auml;sst sie weg.</li>' +
         '<li><b>Begr&uuml;ndete Abweichungen</b> (Abweichungsregister) z&auml;hlen als erf&uuml;llt und stehen mit Begr&uuml;ndung im Bericht.</li>' +
+        $(if ($hasSystem) { '<li><b>Am System gelesen:</b> Kontorichtlinie, Benutzerrechte und Kerberos-Richtlinie mit <code>secedit</code>, die erweiterte &Uuml;berwachungsrichtlinie mit <code>auditpol</code> (&uuml;ber die GUID der Unterkategorie, unabh&auml;ngig von der Anzeigesprache), Registry-Werte und Dienste direkt. Das ist eine Momentaufnahme des gelesenen Systems; eine nicht gelesene Zeile bleibt beim GPO-Ergebnis.</li>' } else { '' }) +
         '<li>Alle Ergebnisse stehen zus&auml;tzlich als CSV f&uuml;r Excel und Pivot-Tabellen bereit (BenchmarkResults.csv, BenchmarkScores.csv).</li></ul>')
     [void]$sb.AppendLine('</div>')
 
@@ -8425,15 +8875,28 @@ function Write-GPOBenchmarkFile {
 
     $domain = [string]$Info.Domain
     $generated = [string]$Info.Generated
-    Write-CsvFile -Path $resultPath -InputObject @(
-        $Assessment.Result | Select-Object @{ n = 'Domain'; e = { $domain } }, @{ n = 'Generated'; e = { $generated } }, Target, TargetType, Role, Profile,
-        RuleId, Category, Title, Severity, Weight, Status, Compliant, Expected, Actual, SourceGpo, OverriddenGpo, Conditional, Reference, DeviationReason, Note, Setting, Remediation, Origin
+    # The system columns exist only when -ReadSystemState was used, so the files of a normal run keep their layout.
+    $hasSystem = @($Assessment.Result | Where-Object { $_.PSObject.Properties['SystemStatus'] }).Count -gt 0
+    $resultColumn = @(
+        @{ n = 'Domain'; e = { $domain } }, @{ n = 'Generated'; e = { $generated } }
+        'Target', 'TargetType', 'Role', 'Profile', 'RuleId', 'Category', 'Title', 'Severity', 'Weight', 'Status', 'Compliant', 'Expected', 'Actual', 'SourceGpo', 'OverriddenGpo', 'Conditional',
+        'Reference', 'DeviationReason', 'Note', 'Setting', 'Remediation', 'Origin'
+        if ($hasSystem) { 'SystemStatus', 'SystemActual', 'Consistency' }
     )
-    Write-CsvFile -Path $scorePath -InputObject @(
-        $Assessment.Score | Select-Object @{ n = 'Domain'; e = { $domain } }, @{ n = 'Generated'; e = { $generated } }, Target, TargetType, Role, Profile, Category, Checks, Pass, Fail,
-        NotConfigured, Accepted, @{ n = 'Score'; e = { if ($null -ne $_.Score) { Format-GPOBenchmarkScore $_.Score } else { '' } } },
-        @{ n = 'ScoreConfigured'; e = { if ($null -ne $_.ScoreConfigured) { Format-GPOBenchmarkScore $_.ScoreConfigured } else { '' } } }, Grade
+    Write-CsvFile -Path $resultPath -InputObject @($Assessment.Result | Select-Object $resultColumn)
+    $scoreColumn = @(
+        @{ n = 'Domain'; e = { $domain } }, @{ n = 'Generated'; e = { $generated } }
+        'Target', 'TargetType', 'Role', 'Profile', 'Category', 'Checks', 'Pass', 'Fail', 'NotConfigured', 'Accepted'
+        @{ n = 'Score'; e = { if ($null -ne $_.Score) { Format-GPOBenchmarkScore $_.Score } else { '' } } }
+        @{ n = 'ScoreConfigured'; e = { if ($null -ne $_.ScoreConfigured) { Format-GPOBenchmarkScore $_.ScoreConfigured } else { '' } } }
+        'Grade'
+        if ($hasSystem) {
+            @{ n = 'SystemScore'; e = { if ($_.PSObject.Properties['SystemScore'] -and $null -ne $_.SystemScore) { Format-GPOBenchmarkScore $_.SystemScore } else { '' } } }
+            @{ n = 'SystemGrade'; e = { if ($_.PSObject.Properties['SystemGrade']) { $_.SystemGrade } else { '' } } }
+            @{ n = 'Drift'; e = { if ($_.PSObject.Properties['Drift']) { $_.Drift } else { '' } } }
+        }
     )
+    Write-CsvFile -Path $scorePath -InputObject @($Assessment.Score | Select-Object $scoreColumn)
     Write-CsvFile -Path $rulePath -InputObject @(
         foreach ($entry in $Rule) {
             foreach ($expect in $entry.Expect) {
@@ -8501,6 +8964,11 @@ function Invoke-GPOSecurityBenchmark {
         CSV with documented deviations (RuleId, Reason, optional Target, Profile, ApprovedBy, ExpiresOn).
     .PARAMETER EvaluateWmiFilter
         Evaluate the WMI filters on the computers (live, needs administrator rights on them).
+    .PARAMETER ReadSystemState
+        Additionally reads the effective settings from each computer itself (live, computers only): account policy, user rights and Kerberos policy
+        with secedit, the advanced audit policy with auditpol, and the registry values and services of the checks. The report then shows, per check, the
+        value on the system next to the GPO result and whether the GPO really took effect. Needs PowerShell remoting and local administrator rights
+        on every computer (secedit and auditpol are denied otherwise); -Credential is used for the connection. A computer that cannot be read keeps its GPO result.
     .PARAMETER OutputPath
         Folder for the report and CSV files. Default: a Benchmark_<timestamp> folder in the run folder or in the current folder.
     .PARAMETER CustomerName
@@ -8521,6 +8989,8 @@ function Invoke-GPOSecurityBenchmark {
         Invoke-GPOSecurityBenchmark -Computer SRV01 -Profile MS-Baseline, CIS-L1, CIS-L2, STIG, BSI
     .EXAMPLE
         Invoke-GPOSecurityBenchmark -TargetOu 'OU=Server,DC=corp,DC=local' -Recurse -Role MemberServer -Profile MS-Baseline, CIS-L1
+    .EXAMPLE
+        Invoke-GPOSecurityBenchmark -Computer DC01, SRV01 -Profile MS-Baseline, CIS-L1 -ReadSystemState -Credential (Get-Credential)
     .OUTPUTS
         System.Management.Automation.PSCustomObject
     #>
@@ -8557,6 +9027,8 @@ function Invoke-GPOSecurityBenchmark {
 
         [switch]$EvaluateWmiFilter,
 
+        [switch]$ReadSystemState,
+
         [ValidateScript({ Assert-FolderPath $_ })]
         [string]$OutputPath,
 
@@ -8574,8 +9046,11 @@ function Invoke-GPOSecurityBenchmark {
         [switch]$Quiet
     )
 
-    if ($RunPath -and ($Computer -or $Domain -or $Server -or $Credential -or $EvaluateWmiFilter)) {
-        throw 'A run folder is evaluated offline: it cannot be combined with -Computer, -Domain, -Server, -Credential or -EvaluateWmiFilter. Evaluate computers live without -RunPath.'
+    if ($RunPath -and ($Computer -or $Domain -or $Server -or $Credential -or $EvaluateWmiFilter -or $ReadSystemState)) {
+        throw 'A run folder is evaluated offline: it cannot be combined with -Computer, -Domain, -Server, -Credential, -EvaluateWmiFilter or -ReadSystemState. Evaluate computers live without -RunPath.'
+    }
+    if ($ReadSystemState -and -not $Computer -and -not $Recurse) {
+        throw '-ReadSystemState reads the computers themselves: specify -Computer, or -TargetOu together with -Recurse. An OU as a whole has no system to read.'
     }
     Assert-ValidCredential -Credential $Credential
     if ($Recurse -and -not $TargetOu) { throw '-Recurse needs -TargetOu: the OUs (including all OUs below them) whose Windows Server computers are rated.' }
@@ -8640,7 +9115,7 @@ function Invoke-GPOSecurityBenchmark {
         $info.Domain = $target.Domain
         $parameters = @{
             Domain = $target.Domain; Server = $target.Server; Credential = $Credential; Computer = $Computer; TargetOu = $TargetOu; Role = $Role; Recurse = $Recurse
-            EvaluateWmiFilter = $EvaluateWmiFilter; Rule = $set.Rule; Profile = $set.Profile; Deviation = $deviation
+            EvaluateWmiFilter = $EvaluateWmiFilter; ReadSystemState = $ReadSystemState; Rule = $set.Rule; Profile = $set.Profile; Deviation = $deviation
         }
         $assessment = Invoke-AsCredential -Credential $Credential -ArgumentList (, $parameters) -ScriptBlock {
             param($p)
@@ -8653,7 +9128,13 @@ function Invoke-GPOSecurityBenchmark {
     if (-not $Quiet) { Show-GPOBenchmarkSummary -Assessment $assessment -Path $files.Html }
     [pscustomobject]@{
         Domain = $info.Domain;         Profile = $set.Profile; ReportPath = $files.Html; ResultsPath = $files.Results; ScoresPath = $files.Scores; RulesPath = $files.Rules; BsiPath = $files.Bsi
-        Score = @($assessment.Score | Where-Object { $_.Category -eq '(All)' } | Select-Object Target, Role, Profile, Checks, Pass, Fail, NotConfigured, Accepted, Score, ScoreConfigured, Grade)
+        Score = @($assessment.Score | Where-Object { $_.Category -eq '(All)' } | ForEach-Object {
+                if ($_.PSObject.Properties['SystemScore']) {
+                    $_ | Select-Object Target, Role, Profile, Checks, Pass, Fail, NotConfigured, Accepted, Score, ScoreConfigured, Grade, SystemScore, SystemGrade, Drift
+                } else {
+                    $_ | Select-Object Target, Role, Profile, Checks, Pass, Fail, NotConfigured, Accepted, Score, ScoreConfigured, Grade
+                }
+            })
         Result = $assessment.Result
     }
 }
@@ -8789,6 +9270,7 @@ function Invoke-GPOBenchmarkCore {
         [string]$Role,
         [switch]$Recurse,
         [switch]$EvaluateWmiFilter,
+        [switch]$ReadSystemState,
         [Parameter(Mandatory)][object[]]$Rule,
         [Parameter(Mandatory)][string[]]$Profile,
         [object[]]$Deviation = @()
@@ -8810,6 +9292,10 @@ function Invoke-GPOBenchmarkCore {
         -NoTargetMessage 'No target: specify -Computer or -TargetOu (the Domain Controllers OU was not found, or no Windows Server computer was found below the OU).'
     $context = @($liveTarget.Context)
     $ou = @($liveTarget.Ou)
+    if ($ReadSystemState -and $context.Count -eq 0) {
+        throw '-ReadSystemState reads the computers themselves: specify -Computer, or -TargetOu together with -Recurse. An OU as a whole has no system to read.'
+    }
+    $nameById = @{}
     foreach ($gpo in $inventory) { $nameById[([string]$gpo.Id).ToLowerInvariant()] = $gpo.DisplayName }
     $reader = {
         param($id)
@@ -8818,7 +9304,12 @@ function Invoke-GPOBenchmarkCore {
     }
     $roleParameter = @{}
     if ($Role) { $roleParameter.Role = $Role }
-    Invoke-GPOBenchmarkAssessment -Computer $context -TargetOu $ou @roleParameter -Inventory $inventory -EffectiveOrder $effective -ContainerDn $containerDn -DomainDn $domainDn `
+    $systemParameter = @{}
+    if ($ReadSystemState) {
+        $systemParameter.ReadSystemState = $true
+        if ($Credential) { $systemParameter.Credential = $Credential }
+    }
+    Invoke-GPOBenchmarkAssessment -Computer $context -TargetOu $ou @roleParameter @systemParameter -Inventory $inventory -EffectiveOrder $effective -ContainerDn $containerDn -DomainDn $domainDn `
         -WmiFilter $wmiFilter -EvaluateWmi:$EvaluateWmiFilter -GetSetting $reader -Rule $Rule -Profile $Profile -Deviation $Deviation
 }
 
@@ -8884,11 +9375,19 @@ function Show-GPOBenchmarkSummary {
 
     Write-ConsoleSection -Title 'Security benchmark'
     $overall = @($Assessment.Score | Where-Object { $_.Category -eq '(All)' })
+    $hasSystem = @($overall | Where-Object { $_.PSObject.Properties['SystemScore'] }).Count -gt 0
     $row = @($overall | ForEach-Object {
-            , @($_.Target, $_.Role, $_.Profile, ('{0} %' -f (Format-GPOBenchmarkScore $_.Score)), $_.Grade, $_.Pass, $_.Fail, $_.NotConfigured, $_.Accepted)
+            $cells = @($_.Target, $_.Role, $_.Profile, ('{0} %' -f (Format-GPOBenchmarkScore $_.Score)), $_.Grade, $_.Pass, $_.Fail, $_.NotConfigured, $_.Accepted)
+            if ($hasSystem) {
+                $cells += $(if ($_.PSObject.Properties['SystemScore']) { '{0} % ({1})' -f (Format-GPOBenchmarkScore $_.SystemScore), $_.SystemGrade } else { '-' })
+                $cells += $(if ($_.PSObject.Properties['Drift']) { [string]$_.Drift } else { '-' })
+            }
+            , $cells
         })
     $color = @($overall | ForEach-Object { switch ($_.Grade) { 'A' { 'Green' } 'B' { 'Green' } 'C' { 'Yellow' } default { 'Red' } } })
-    Write-ConsoleTable -Column 'System', 'Role', 'Profile', 'Score', 'Grade', 'Pass', 'Fail', 'NotCfg', 'Accepted' -Row $row -RowColor $color
+    $column = @('System', 'Role', 'Profile', 'Score', 'Grade', 'Pass', 'Fail', 'NotCfg', 'Accepted')
+    if ($hasSystem) { $column += 'System-Ist', 'Drift' }
+    Write-ConsoleTable -Column $column -Row $row -RowColor $color
     Write-ConsoleLine ''
     Write-ConsoleLine ('  Report: {0}' -f $Path)
 }

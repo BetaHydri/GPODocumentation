@@ -335,6 +335,27 @@ Describe 'Invoke-GPOBenchmarkTarget and Get-GPOBenchmarkScore' {
     }
 }
 
+Describe 'Get-GPOSidDisplayName' {
+    It 'names built-in and other well-known SIDs' {
+        Get-GPOSidDisplayName -Sid 'S-1-5-32-554' | Should -Be 'Pre-Windows 2000 Compatible Access'
+        Get-GPOSidDisplayName -Sid 'S-1-5-32-555' | Should -Be 'Remote Desktop Users'
+        Get-GPOSidDisplayName -Sid 'S-1-5-32-580' | Should -Be 'Remote Management Users'
+        Get-GPOSidDisplayName -Sid 'S-1-5-7' | Should -Be 'Anonymous Logon'
+        Get-GPOSidDisplayName -Sid 'S-1-5-80-0' | Should -Be 'All Services'
+    }
+
+    It 'names domain SIDs by their RID and the catalog pattern' {
+        Get-GPOSidDisplayName -Sid 'S-1-5-21-1111111111-2222222222-3333333333-512' | Should -Be 'Domain Admins'
+        Get-GPOSidDisplayName -Sid 'S-1-5-21-1111111111-2222222222-3333333333-525' | Should -Be 'Protected Users'
+        Get-GPOSidDisplayName -Sid '*-519' | Should -Be 'Enterprise Admins'
+    }
+
+    It 'keeps an unknown SID as it is' {
+        Get-GPOSidDisplayName -Sid 'S-1-5-21-1111111111-2222222222-3333333333-1105' | Should -Be 'S-1-5-21-1111111111-2222222222-3333333333-1105'
+        Get-GPOSidDisplayName -Sid 'S-1-5-32-999' | Should -Be 'S-1-5-32-999'
+    }
+}
+
 Describe 'Get-GPOOuPolicy' {
     It 'marks GPOs filtered to groups or with a WMI filter as Conditional and drops disabled ones' {
         $order = @(
@@ -393,6 +414,7 @@ Describe 'Benchmark report and CSV files' {
     It 'explains the statuses and says where a justification is stored' {
         $html = Get-Content -LiteralPath $script:Files.Html -Raw
         $html | Should -Match 'So lesen Sie diesen Bericht'
+        $html | Should -Match '<details><summary>So lesen Sie diesen Bericht'
         $html | Should -Match 'Begr&uuml;ndete Abweichung'
         $html | Should -Match 'Wo hinterlegen\?'
         $html | Should -Match 'RuleId;Reason;Target;Profile;ApprovedBy;ExpiresOn'
@@ -468,6 +490,14 @@ Describe 'Invoke-GPOSecurityBenchmark with a documentation run (offline)' {
         ($result.Result | Where-Object { $_.RuleId -eq 'UR-014' -and $_.Profile -eq 'CIS-L1' }).Status | Should -Be 'Fail'
         Test-Path (Join-Path $out 'SecurityBenchmark.html') | Should -BeTrue
         Test-Path $result.ResultsPath | Should -BeTrue
+    }
+
+    It 'keeps the color of the score cells when the mouse is over the row' {
+        $out = Join-Path $TestDrive 'out-hover'
+        $null = Invoke-GPOSecurityBenchmark -RunPath $script:Run -Profile CIS-L1 -OutputPath $out -Quiet
+        $html = Get-Content -LiteralPath (Join-Path $out 'SecurityBenchmark.html') -Raw
+        $html | Should -Match 'tr:hover td:not\(\.cell\)'
+        $html | Should -Not -Match 'tr:hover td\{'
     }
 
     It 'applies the deviation register and uses the imported baseline as default profile' {

@@ -22,7 +22,7 @@ Admin-Forest einen anderen Forest bzw. eine andere Domäne dokumentieren.
 - **Wirksame Richtlinie** eines Computers oder Benutzers aus dem AD: Sicherheitsfilterung (Gruppen, Deny), WMI-Filter, deaktivierte Bereiche
   ([Wirksame Richtlinie](docs/effective-policy.de.md))
 - **Security-Benchmark** für Domain Controller und Member Server (Microsoft-Baseline, CIS, STIG, BSI IT-Grundschutz mit Anforderungs-IDs
-  oder eigene Baseline), bewertet in einem HTML-Bericht und CSV-Dateien für Excel ([Security-Benchmark](docs/benchmark.de.md))
+  oder eigene Baseline), bewertet in einem HTML-Bericht und CSV-Dateien für Excel; optional mit dem tatsächlichen Zustand jedes Systems (`-ReadSystemState`) ([Security-Benchmark](docs/benchmark.de.md))
 - **Anderer Forest oder andere Domäne** mit einem Admin-Forest-Konto; mit `-Forest` der ganze Forest mit allen Child-Domänen
   ([Cross-Forest](docs/cross-forest.de.md))
 - **Batch-Betrieb**: mehrere Domänen und Forests von einem Admin-Host mit einer JSON-Datei
@@ -33,6 +33,17 @@ Admin-Forest einen anderen Forest bzw. eine andere Domäne dokumentieren.
 - **Integrität und Aufräumen**: `Summary.json`, SHA-256-Manifest, `-KeepRuns`
   ([Automatisierung](docs/automation.de.md))
 - **Performance-Schalter** für große Forests ([Performance](docs/performance.de.md))
+
+## Neu
+
+Änderungen seit dem letzten Release (Einzelheiten im [Änderungsprotokoll](CHANGELOG.md)):
+
+| Neu | Beispiel | Dokumentation |
+| --- | --- | --- |
+| Der Benchmark liest den **tatsächlichen Zustand jedes Systems** (`secedit`, `auditpol`, Registry, Dienste) und vergleicht ihn mit dem GPO-Ergebnis (`Confirmed`, `Drift`, `SystemBetter`, `Gap`); braucht lokalen Admin und WinRM je System | `Invoke-GPOSecurityBenchmark -Computer DC01, SRV01 -ReadSystemState` | [Systemzustand lesen](docs/benchmark.de.md#systemzustand-lesen) |
+| Dasselbe für einen Server einer anderen Domäne mit einem Admin-Konto | `Invoke-GPOSecurityBenchmark -Domain child.corp.local -Server dc1.child.corp.local -Computer SRV07 -ReadSystemState -Credential (Get-Credential)` | [Security-Benchmark](docs/benchmark.de.md) |
+| Benchmark-Bericht: **Filterleiste oben angeheftet** beim Scrollen, Tabellenköpfe darunter, Score-Farben bleiben beim Überfahren, Legende eingeklappt | `SecurityBenchmark.html` öffnen | [Ausgabe](docs/benchmark.de.md#ausgabe) |
+| Mehr **bekannte SIDs mit Namen** in Benutzerrechten (zum Beispiel `S-1-5-32-554` = Pre-Windows 2000 Compatible Access) | Spalte „Ist“ der Recht-Prüfungen | [Security-Benchmark](docs/benchmark.de.md) |
 
 ## Voraussetzungen
 

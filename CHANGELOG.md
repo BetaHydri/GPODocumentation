@@ -5,6 +5,22 @@ All notable changes to GPODocumentation are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [1.15.0] - 2026-12-11
+
+### Added
+
+- `Invoke-GPOSecurityBenchmark -ReadSystemState` (with `-Credential`): additionally reads the real security settings of each computer from the system itself (`secedit` for account policy, security options, user rights and Kerberos; `auditpol /backup` by subcategory GUID, so it is independent of the Windows language; the registry values and services of the checks) and evaluates every check a second time. New columns `SystemStatus`, `SystemActual` and `Consistency` (`Confirmed`, `Drift`, `SystemBetter`, `Gap`) in `BenchmarkResults.csv`, `SystemScore`, `SystemGrade` and `Drift` in `BenchmarkScores.csv`, a column "Am System" and a second score line in the report, and `System-Ist` and `Drift` in the console summary. Needs local administrator rights and PowerShell remoting on each system; a system that cannot be read is marked `NotRead`. Not available with `-RunPath`. See [docs/benchmark.md](docs/benchmark.md).
+
+### Fixed
+
+- Live benchmark (`-Computer`, `-Recurse`): the lookup of GPO names by id was not initialized, which failed under strict mode in some paths.
+- Benchmark report: the search field and the status/severity filter buttons sat below the scorecards and only stuck to the top of the window after scrolling past them. The filter bar now sits at the top of the page and stays pinned while you scroll (more compact, with a shadow); the table headers stick directly below it. On windows lower than 520 px the bar is not pinned.
+- Benchmark report: the colored score cells of the overview no longer lose their color when the mouse is over the row.
+- Benchmark report: the legend "So lesen Sie diesen Bericht" is collapsed by default.
+- More well-known SIDs are shown by name in user rights (for example `S-1-5-32-554` as "Pre-Windows 2000 Compatible Access", Remote Desktop Users, Event Log Readers, Anonymous Logon, All Services) and more domain groups by their RID (Protected Users, Cert Publishers, Key Admins and others).
+
 ## [1.14.9] - 2026-12-10
 
 ### Changed

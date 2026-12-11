@@ -10,7 +10,8 @@ system and profile, a report of its own (`SecurityBenchmark.html`) and flat CSV 
 
 > The built-in catalog is a **curated starter set** with the module's own wording. It is a technical pre-check, not a
 > certified CIS, DISA STIG or BSI assessment. "Not configured" only means that no GPO sets the value; the operating system
-> default or a local setting can still be secure. The real state of a system (registry, `secedit`, `auditpol`) is not read.
+> default or a local setting can still be secure. The real state of a system (registry, `secedit`, `auditpol`) is only read with
+> `-ReadSystemState` (see [Reading the system state](#reading-the-system-state)); without it the result is a model from Active Directory.
 
 ## Quick start
 
@@ -23,6 +24,12 @@ Invoke-GPOSecurityBenchmark -Computer DC01, SRV01 -Profile MS-Baseline, CIS-L1, 
 
 # Test against the official Microsoft baseline (GPO backups of the Security Compliance Toolkit)
 Invoke-GPOSecurityBenchmark -Computer DC01 -BaselinePath D:\Baselines\WS2022 -BaselineName MS-WS2022
+
+# Additionally read what the systems really have (secedit, auditpol, registry, services); elevated session, local admin and WinRM on each system
+Invoke-GPOSecurityBenchmark -Computer DC01, SRV01 -Profile MS-Baseline, STIG -ReadSystemState
+
+# The same for a server of another domain, with an admin account
+Invoke-GPOSecurityBenchmark -Domain child.corp.local -Server dc1.child.corp.local -Computer SRV07 -ReadSystemState -Credential (Get-Credential)
 
 # As part of every documentation run
 New-GPODocumentation -OutputPath D:\Docs -Benchmark -BenchmarkProfile MS-Baseline, CIS-L1 `
@@ -184,6 +191,8 @@ use the decimal separator of the machine that wrote the file.
 
 In a documentation run the files are written into the run folder, `index.html` links the report and `Summary.json` has a `Benchmark` section.
 
+The search field and the status and severity buttons of the report sit in a bar at the top of the page that stays pinned while you scroll; the table headers stick directly below it. Example: click `Deviation` and type `smb` to see only the failed SMB checks; the bars of the categories follow the filter.
+
 ## BSI IT-Grundschutz view
 
 `-Profile BSI` (alone or together with other profiles) adds a requirement view. The building blocks **SYS.1.2.3 Windows Server** and
@@ -207,6 +216,47 @@ SMBv1, anonymous access, LDAP signing and channel binding and Kerberos AES (A9),
 servers (A17) and the right to add computers (A18). The report shows the table per system; `BenchmarkBsi.csv` has one row per system and requirement
 (`Requirement`, `Block`, `Level`, `Mode`, `Status`, `Checks`, `Pass`, `Fail`, `NotConfigured`, `Hint`). The requirement list is `Benchmarks\BSI.requirements.json`, the
 checks are `Benchmarks\BSI.catalog.json` (the `Reference` of a check is its requirement id).
+
+## Reading the system state
+
+The GPO view is a model. `-ReadSystemState` additionally asks each computer what it really has, from the view of the system itself:
+
+```powershell
+# Run in an elevated session; the computer must be reachable by PowerShell remoting
+Invoke-GPOSecurityBenchmark -Computer SRV01, DC01 -ReadSystemState
+
+# With an admin account for the remote systems
+Invoke-GPOSecurityBenchmark -Computer SRV01 -ReadSystemState -Credential (Get-Credential)
+```
+
+Per computer the module runs a read-only script (`Invoke-Command`; on the local computer directly) that reads:
+
+- `secedit /export` (areas `SECURITYPOLICY` and `USER_RIGHTS`): password and lockout policy, security options, user rights assignment and, on domain controllers, the Kerberos policy;
+- `auditpol /backup`: the advanced audit policy. The module uses the GUID of the subcategory and the numeric value, so it works the same on English, German and every other language of Windows;
+- the registry values and services that the evaluated checks need.
+
+The files are written to a temporary folder of the system and deleted afterwards. Nothing is changed on the system.
+
+**Rights.** Both `secedit` and `auditpol` need **local administrator rights on every system that is read** (not elevated: `secedit` ends with 740, `auditpol` with 1314).
+The account therefore has to be a local administrator there (on domain controllers: a Domain Admin or a delegated account with that right), and WinRM (TCP 5985/5986) must be reachable.
+A system that cannot be read gets `SystemStatus` = `NotRead` with the reason in `SystemActual`; the other systems are still evaluated and a warning names the failed one.
+
+Every check is evaluated a second time against the value of the system. The column `Consistency` compares both views:
+
+| `Consistency` | GPO view | System view | Meaning |
+| --- | --- | --- | --- |
+| `Confirmed` | met | met | The GPO takes effect |
+| `Drift` | met | not met | The GPO says yes, the system does not: the GPO does not take effect (not applied yet, overridden locally, replication, wrong scope) |
+| `SystemBetter` | not met | met | No GPO sets it, but the default or a local setting is fine |
+| `Gap` | not met | not met | Real gap |
+
+New columns: `BenchmarkResults.csv` gets `SystemStatus`, `SystemActual` and `Consistency`; `BenchmarkScores.csv` gets `SystemScore`, `SystemGrade` and `Drift` (number of `Drift` checks).
+The report adds the column "On the system", a legend row and a second score line; the console summary shows `System-Ist` (system score) and `Drift`.
+Documented deviations also turn a failed system check into `Accepted`.
+
+Limits: the value is a snapshot of the system at the time of the run. A member server only has its local account policy in `secedit`; domain account policy comes from the domain controller.
+`-ReadSystemState` works only with computers (`-Computer` or `-Recurse`), not with `-RunPath` (an existing run has no system data), and is not yet part of `New-GPODocumentation -Benchmark` or batch mode.
+It is a technical pre-check and not a certified audit.
 
 ## Several domains and batch mode
 
@@ -249,4 +299,4 @@ An error in a catalog names the rule.
 - The BSI checks are the module's own reading of what a requirement means as a Group Policy setting (the requirement ids and levels were checked against the
   IT-Grundschutz-Kompendium). Most BSI requirements are process and concept requirements and stay manual (see below); the BSI view is an evidence list, not
   an IT-Grundschutz check or certification.
-- Site links are not modeled. The result is a model from Active Directory, not a measurement of the client (see [Effective policy](effective-policy.md)).
+- Site links are not modeled. Without `-ReadSystemState` the result is a model from Active Directory, not a measurement of the client (see [Effective policy](effective-policy.md)).

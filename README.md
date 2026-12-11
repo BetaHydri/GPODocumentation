@@ -21,7 +21,7 @@ It can document another forest/domain from an admin forest account.
 - **Effective policy** of a computer or user from AD: security filtering (groups, deny), WMI filters, disabled sections
   ([Effective policy](docs/effective-policy.md))
 - **Security benchmark** of domain controllers and member servers (Microsoft baseline, CIS, STIG, BSI IT-Grundschutz with requirement ids
-  or your own baseline), scored in an HTML report and CSV files for Excel ([Security benchmark](docs/benchmark.md))
+  or your own baseline), scored in an HTML report and CSV files for Excel; optionally with the real state of each system (`-ReadSystemState`) ([Security benchmark](docs/benchmark.md))
 - **Another forest or domain** from an admin forest account; with `-Forest` the whole forest with all child domains
   ([Cross-forest](docs/cross-forest.md))
 - **Batch operation**: several domains and forests from one admin host with one JSON file
@@ -32,6 +32,17 @@ It can document another forest/domain from an admin forest account.
 - **Integrity and housekeeping**: `Summary.json`, SHA-256 manifest, `-KeepRuns`
   ([Automation](docs/automation.md))
 - **Performance switches** for big forests ([Performance](docs/performance.md))
+
+## What's new
+
+Changes since the last release (details in the [Changelog](CHANGELOG.md)):
+
+| New | Example | Documentation |
+| --- | --- | --- |
+| Benchmark reads the **real state of each system** (`secedit`, `auditpol`, registry, services) and compares it with the GPO result (`Confirmed`, `Drift`, `SystemBetter`, `Gap`); needs local admin and WinRM per system | `Invoke-GPOSecurityBenchmark -Computer DC01, SRV01 -ReadSystemState` | [Reading the system state](docs/benchmark.md#reading-the-system-state) |
+| The same for a server of another domain with an admin account | `Invoke-GPOSecurityBenchmark -Domain child.corp.local -Server dc1.child.corp.local -Computer SRV07 -ReadSystemState -Credential (Get-Credential)` | [Security benchmark](docs/benchmark.md) |
+| Benchmark report: **filter bar pinned** at the top while scrolling, table headers below it, score colors stay on hover, legend collapsed | Open `SecurityBenchmark.html` | [Output](docs/benchmark.md#output) |
+| More **well-known SIDs by name** in user rights (for example `S-1-5-32-554` = Pre-Windows 2000 Compatible Access) | Column "Actual" of the right checks | [Security benchmark](docs/benchmark.md) |
 
 ## Requirements
 

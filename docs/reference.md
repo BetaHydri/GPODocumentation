@@ -29,7 +29,7 @@ need no domain. Details per comparison command: [Comparing](compare.md).
 | `Get-GPOCpassword` | SYSVOL scan for GPP `cpassword` (MS14-025) | [Findings](findings.md) |
 | `Get-GPORegistryPolicy` | Reads a `registry.pol` file (key, value name, type, data) | [Settings](settings.md) |
 | `Get-GPOEffectivePolicy` | Shows which GPOs apply to computers or users, with security filtering (groups, deny entries), disabled sections and WMI filters; from AD, no access to the client | [Effective policy](effective-policy.md) |
-| `Invoke-GPOSecurityBenchmark` | Rates the hardening of domain controllers and member servers against Microsoft baseline, CIS, STIG or an imported baseline; score and grade, HTML report, CSV files for Excel | [Security benchmark](benchmark.md) |
+| `Invoke-GPOSecurityBenchmark` | Rates the hardening of domain controllers and member servers against Microsoft baseline, CIS, STIG or an imported baseline; score and grade, HTML report, CSV files for Excel; with `-ReadSystemState` also the real state of each system (`secedit`, `auditpol`) | [Security benchmark](benchmark.md) |
 | `Test-GPODocumentationIntegrity`, `Write-GPORunManifest` | Verify or write the SHA-256 manifest of a run | [Automation](automation.md) |
 | `Remove-GPOOldRun` | Deletes old runs, keeps the newest n | [Automation](automation.md) |
 | `Send-GPODocumentationNotification` | Sends changes and new critical findings to Teams, Slack, ServiceNow, Jira, PagerDuty, Opsgenie, Splunk or any JSON webhook | [Notifications](notifications.md) |
@@ -46,7 +46,8 @@ and `InModuleScope`. If you really need one, call it with `& (Get-Module GPODocu
 | --- | --- | --- |
 | Data collection | `Get-GPOInventory`, `Get-GPOContainerInventory`, `Get-GPOSiteContainerInventory`, `ConvertFrom-GPLink`, `ConvertTo-GPOLinkRow`, `Get-GPOEffectiveOrder`, `Get-GPOWmiFilterInventory`, `ConvertFrom-GPOWmiFilterRule` | Read GPOs, links, link targets (domain, OUs, sites) and WMI filters; compute the effective order |
 | Effective policy | `Get-GPOComputerContext`, `Get-GPOUserContext`, `Test-GPOSecurityFilter`, `Test-GPOWmiFilter`, `Get-GPOAppliedPolicy`, `Invoke-GPOEffectivePolicyCore` | Token groups of a computer or user, security filtering, WMI filter evaluation, GPOs that apply to one computer or user |
-| Security benchmark | `Get-GPOBenchmarkCatalog`, `ConvertFrom-GPOBaseline`, `Import-GPOBenchmarkDeviation`, `ConvertTo-GPOBenchmarkSetting`, `Get-GPOBenchmarkEffectiveSetting`, `Test-GPOBenchmarkExpectation`, `Get-GPOOuPolicy`, `Invoke-GPOBenchmarkTarget`, `Invoke-GPOBenchmarkAssessment`, `Invoke-GPOBenchmarkCore`, `Invoke-GPOBenchmarkForRun`, `Get-GPOBenchmarkScore`, `New-GPOBenchmarkPage`, `Write-GPOBenchmarkFile` | Catalog and baseline import, normalized settings, evaluation, scores, report and CSV files |
+| Security benchmark | `Get-GPOBenchmarkCatalog`, `ConvertFrom-GPOBaseline`, `Import-GPOBenchmarkDeviation`, `ConvertTo-GPOBenchmarkSetting`, `Get-GPOBenchmarkEffectiveSetting`, `Test-GPOBenchmarkExpectation`, `Get-GPOOuPolicy`, `Invoke-GPOBenchmarkTarget`, `Invoke-GPOBenchmarkAssessment`, `Invoke-GPOBenchmarkCore`, `Invoke-GPOBenchmarkForRun`, `Get-GPOBenchmarkScore`, `New-GPOBenchmarkPage`, `Write-GPOBenchmarkFile`, `Get-GPOSidDisplayName` | Catalog and baseline import, normalized settings, evaluation, scores, report and CSV files, SID names |
+| System state | `Get-GPOSystemState`, `Get-GPOSystemStateRequest`, `ConvertFrom-GPOSecedit`, `ConvertFrom-GPOAuditpol`, `ConvertTo-GPOSystemState`, `Add-GPOBenchmarkSystemResult` | `-ReadSystemState`: read `secedit`, `auditpol /backup`, registry and services of a system, parse them language independent, compare with the GPO result |
 | Reports and backup | `Export-GPOReportSet`, `ConvertFrom-GPOReportXml`, `Backup-GPOSet` | Native HTML/XML reports, report parsing, GPO backup |
 | Settings | `Get-GPOSettingRow`, `Compare-GPOSettingRow`, `Get-GPORegistrySettingRow`, `Get-GPOReportRegistryRow`, `Get-GPORegistryRowBatch`, `Get-GroupPolicySettings`, `Get-AppliedGroupPolicies` | Flatten and compare settings, read registry values (also in parallel), remote RSoP: which GPOs apply to a server |
 | Analysis | `Get-GPOFinding`, `Get-GPOSettingConflict` | Security findings and setting conflicts |
@@ -91,6 +92,7 @@ the German/English twin of every document). All test scripts are in the [Tests](
 - `Tests/GPODocumentation.Batch.Tests.ps1`: batch operation (JSON configuration, secret references, targets, notifications).
 - `Tests/GPODocumentation.EffectivePolicy.Tests.ps1`: effective policy (security filtering, WMI filters, token groups).
 - `Tests/GPODocumentation.Benchmark.Tests.ps1`: security benchmark (catalog, evaluation, score, report, BSI view, recursion).
+- `Tests/GPODocumentation.SystemState.Tests.ps1`: `-ReadSystemState` (parsers for `secedit` and `auditpol` with German and English samples, consistency, score, CSV and report).
 - `Tests/GPODocumentation.Contract.Tests.ps1`: protects against calling `GroupPolicy`/`ActiveDirectory` cmdlets with
   parameters that do not exist. A static check parses the module and verifies every named and splatted parameter
   against the real cmdlet (or the documented parameter list when RSAT is not installed). End-to-end tests run the

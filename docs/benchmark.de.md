@@ -11,7 +11,8 @@ System und Profil, ein eigener Bericht (`SecurityBenchmark.html`) und flache CSV
 > Der eingebaute Katalog ist ein **kuratierter Startersatz** mit eigenen Formulierungen. Er ist eine technische Vorprüfung und kein
 > zertifiziertes Audit nach CIS, DISA STIG oder BSI. „Nicht konfiguriert“ heißt nur, dass keine GPO den Wert setzt; der
 > Betriebssystem-Standard oder eine lokale Einstellung kann trotzdem sicher sein. Der tatsächliche Zustand eines Systems
-> (Registry, `secedit`, `auditpol`) wird nicht gelesen.
+> (Registry, `secedit`, `auditpol`) wird nur mit `-ReadSystemState` gelesen (siehe [Systemzustand lesen](#systemzustand-lesen));
+> ohne diese Option ist das Ergebnis ein Modell aus dem Active Directory.
 
 ## Schnellstart
 
@@ -24,6 +25,12 @@ Invoke-GPOSecurityBenchmark -Computer DC01, SRV01 -Profile MS-Baseline, CIS-L1, 
 
 # Gegen die offizielle Microsoft-Baseline testen (GPO-Backups des Security Compliance Toolkit)
 Invoke-GPOSecurityBenchmark -Computer DC01 -BaselinePath D:\Baselines\WS2022 -BaselineName MS-WS2022
+
+# Zusätzlich lesen, was die Systeme wirklich haben (secedit, auditpol, Registry, Dienste); erhöhte Sitzung, lokaler Admin und WinRM auf jedem System
+Invoke-GPOSecurityBenchmark -Computer DC01, SRV01 -Profile MS-Baseline, STIG -ReadSystemState
+
+# Dasselbe für einen Server einer anderen Domäne, mit einem Admin-Konto
+Invoke-GPOSecurityBenchmark -Domain child.corp.local -Server dc1.child.corp.local -Computer SRV07 -ReadSystemState -Credential (Get-Credential)
 
 # Als Teil jedes Dokumentationslaufs
 New-GPODocumentation -OutputPath D:\Docs -Benchmark -BenchmarkProfile MS-Baseline, CIS-L1 `
@@ -185,6 +192,8 @@ das Dezimaltrennzeichen des Rechners, der die Datei geschrieben hat.
 
 In einem Dokumentationslauf landen die Dateien im Lauf-Ordner, `index.html` verlinkt den Bericht und `Summary.json` hat einen Abschnitt `Benchmark`.
 
+Suchfeld und Knöpfe für Status und Kritikalität des Berichts sitzen in einer Leiste am Seitenanfang, die beim Scrollen angeheftet bleibt; die Tabellenköpfe haften direkt darunter. Beispiel: `Abweichung` anklicken und `smb` eintippen, um nur die fehlgeschlagenen SMB-Prüfungen zu sehen; die Balken der Kategorien folgen dem Filter.
+
 ## BSI-IT-Grundschutz-Sicht
 
 `-Profile BSI` (allein oder zusammen mit anderen Profilen) ergänzt eine Anforderungssicht. Die Bausteine **SYS.1.2.3 Windows Server** und
@@ -208,6 +217,47 @@ SMB-Signierung, SMBv1, anonyme Zugriffe, LDAP-Signierung und Channel Binding und
 und Schema-Admins auf Mitgliedsservern (A17) und das Recht, Computer hinzuzufügen (A18). Der Bericht zeigt die Tabelle je System; `BenchmarkBsi.csv` hat eine Zeile je
 System und Anforderung (`Requirement`, `Block`, `Level`, `Mode`, `Status`, `Checks`, `Pass`, `Fail`, `NotConfigured`, `Hint`). Die Anforderungsliste ist
 `Benchmarks\BSI.requirements.json`, die Prüfungen sind `Benchmarks\BSI.catalog.json` (die `Reference` einer Prüfung ist ihre Anforderungs-ID).
+
+## Systemzustand lesen
+
+Die GPO-Sicht ist ein Modell. `-ReadSystemState` fragt zusätzlich jeden Computer, was er tatsächlich hat, aus Sicht des Systems selbst:
+
+```powershell
+# In einer erhöhten Sitzung; der Computer muss per PowerShell-Remoting erreichbar sein
+Invoke-GPOSecurityBenchmark -Computer SRV01, DC01 -ReadSystemState
+
+# Mit einem Admin-Konto für die entfernten Systeme
+Invoke-GPOSecurityBenchmark -Computer SRV01 -ReadSystemState -Credential (Get-Credential)
+```
+
+Je Computer führt das Modul ein rein lesendes Skript aus (`Invoke-Command`; auf dem lokalen Computer direkt), das liest:
+
+- `secedit /export` (Bereiche `SECURITYPOLICY` und `USER_RIGHTS`): Kennwort- und Sperrrichtlinie, Sicherheitsoptionen, Zuweisung von Benutzerrechten und auf Domain Controllern die Kerberos-Richtlinie;
+- `auditpol /backup`: die erweiterte Überwachungsrichtlinie. Das Modul nutzt die GUID der Unterkategorie und den Zahlenwert, deshalb funktioniert es auf englischen, deutschen und allen anderen Windows-Sprachen gleich;
+- die Registry-Werte und Dienste, die die bewerteten Prüfungen brauchen.
+
+Die Dateien liegen kurz in einem temporären Ordner des Systems und werden danach gelöscht. Am System wird nichts geändert.
+
+**Rechte.** `secedit` und `auditpol` brauchen beide **lokale Administratorrechte auf jedem gelesenen System** (ohne Erhöhung endet `secedit` mit 740, `auditpol` mit 1314).
+Das Konto muss dort also lokaler Administrator sein (auf Domain Controllern: Domänen-Admin oder ein delegiertes Konto mit diesem Recht), und WinRM (TCP 5985/5986) muss erreichbar sein.
+Ein System, das sich nicht lesen lässt, bekommt `SystemStatus` = `NotRead` mit dem Grund in `SystemActual`; die anderen Systeme werden trotzdem bewertet und eine Warnung nennt das fehlgeschlagene.
+
+Jede Prüfung wird ein zweites Mal gegen den Wert des Systems bewertet. Die Spalte `Consistency` vergleicht beide Sichten:
+
+| `Consistency` | GPO-Sicht | System-Sicht | Bedeutung |
+| --- | --- | --- | --- |
+| `Confirmed` | erfüllt | erfüllt | Die GPO greift |
+| `Drift` | erfüllt | nicht erfüllt | Die GPO sagt ja, das System nicht: die GPO greift nicht (noch nicht angewendet, lokal überschrieben, Replikation, falscher Geltungsbereich) |
+| `SystemBetter` | nicht erfüllt | erfüllt | Keine GPO setzt es, aber Standard oder lokale Einstellung sind in Ordnung |
+| `Gap` | nicht erfüllt | nicht erfüllt | Echte Lücke |
+
+Neue Spalten: `BenchmarkResults.csv` bekommt `SystemStatus`, `SystemActual` und `Consistency`; `BenchmarkScores.csv` bekommt `SystemScore`, `SystemGrade` und `Drift` (Anzahl der `Drift`-Prüfungen).
+Der Bericht ergänzt die Spalte „Am System“, eine Legendenzeile und eine zweite Score-Zeile; die Konsolenübersicht zeigt `System-Ist` (System-Score) und `Drift`.
+Dokumentierte Abweichungen machen eine fehlgeschlagene System-Prüfung ebenfalls zu `Accepted`.
+
+Grenzen: Der Wert ist eine Momentaufnahme des Systems zum Zeitpunkt des Laufs. Ein Member Server hat in `secedit` nur seine lokale Kontorichtlinie; die Domänen-Kontorichtlinie kommt vom Domain Controller.
+`-ReadSystemState` funktioniert nur mit Computern (`-Computer` oder `-Recurse`), nicht mit `-RunPath` (ein vorhandener Lauf enthält keine Systemdaten) und ist noch nicht Teil von `New-GPODocumentation -Benchmark` oder des Batch-Betriebs.
+Es ist eine technische Vorprüfung und kein zertifiziertes Audit.
 
 ## Mehrere Domänen und Batch-Betrieb
 
@@ -251,5 +301,5 @@ Ein Fehler in einem Katalog nennt die Regel.
 - Die BSI-Prüfungen sind die eigene Lesart des Moduls, was eine Anforderung als Gruppenrichtlinien-Einstellung bedeutet (Anforderungs-IDs und Stufen wurden
   am IT-Grundschutz-Kompendium geprüft). Die meisten BSI-Anforderungen sind Prozess- und Konzeptanforderungen und bleiben manuell (siehe unten); die BSI-Sicht ist
   eine Nachweisliste, keine IT-Grundschutz-Prüfung und keine Zertifizierung.
-- Site-Links werden nicht modelliert. Das Ergebnis ist ein Modell aus dem Active Directory und keine Messung des Clients (siehe
+- Site-Links werden nicht modelliert. Ohne `-ReadSystemState` ist das Ergebnis ein Modell aus dem Active Directory und keine Messung des Clients (siehe
   [Wirksame Richtlinie](effective-policy.de.md)).
