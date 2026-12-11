@@ -178,6 +178,8 @@ Kunden bauen ihre Härtung auf einer Baseline auf und weichen bewusst ab. Das wi
 
 ## Ausgabe
 
+![Security-Benchmark-Bericht mit angehefteter Filterleiste, Ergebnismatrix, Scorecards und Details](images/benchmark-report.png)
+
 | Datei | Inhalt |
 | --- | --- |
 | `SecurityBenchmark.html` | Eigenes Layout mit Suchfeld und Filtern nach Status und Kritikalität: Übersichtsmatrix, Scorecards, Kategorien, Abweichungen mit Soll und Ist, wirksamer GPO und Empfehlung, Methodik |

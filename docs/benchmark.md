@@ -177,6 +177,8 @@ Customers build their own hardening on a baseline and deviate on purpose. Docume
 
 ## Output
 
+![Security benchmark report with pinned filter bar, overview matrix, scorecards and details](images/benchmark-report.png)
+
 | File | Content |
 | --- | --- |
 | `SecurityBenchmark.html` | Own layout with search field and status/severity filters: overview matrix, scorecards, categories, deviations with desired and actual value, effective GPO and recommendation, methodology |

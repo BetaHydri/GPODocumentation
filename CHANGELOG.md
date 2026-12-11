@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- Screenshots of real reports (documentation index, GPO page, security benchmark) in [README.md](README.md), [docs/output.md](docs/output.md) and [docs/benchmark.md](docs/benchmark.md) and their German counterparts (`docs/images/`).
 - [docs/output.md](docs/output.md) lists the benchmark files (`SecurityBenchmark.html`, `Benchmark*.csv`) and explains the deviation register (`-DeviationFile`) as the input file of the benchmark, with examples.
 
 ## [1.15.0] - 2026-12-11

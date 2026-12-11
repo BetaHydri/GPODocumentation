@@ -33,6 +33,16 @@ It can document another forest/domain from an admin forest account.
   ([Automation](docs/automation.md))
 - **Performance switches** for big forests ([Performance](docs/performance.md))
 
+## Screenshots
+
+Reports from a test environment (the report language follows the system language, here German):
+
+| Documentation index (`index.html`) | Security benchmark (`SecurityBenchmark.html`) |
+| --- | --- |
+| [![Documentation index with scope, inventory, notes and links per domain, OU and site](docs/images/documentation-index.png)](docs/output.md) | [![Security benchmark with pinned filter bar, overview matrix, scorecards and details](docs/images/benchmark-report.png)](docs/benchmark.md#output) |
+
+More: [one page per GPO](docs/output.md#output-of-new-gpodocumentation).
+
 ## What's new
 
 Changes since the last release (details in the [Changelog](CHANGELOG.md)):

@@ -31,6 +31,10 @@ Was `New-GPODocumentation` schreibt und wohin. Weiterführende Themen: [Vergleic
 
 ## Ausgabe von `New-GPODocumentation`
 
+Die Indexseite eines Laufs (Scope, Inventar, Hinweise, Verknüpfungen je Domäne, OU und Site, Change Log):
+
+![Dokumentationsindex eines Laufs](images/documentation-index.png)
+
 | Pfad | Inhalt |
 | --- | --- |
 | `<OutputPath>\<Domäne>\<Lauf>\index.html` | Scope des Laufs (Forest, Domäne, DC, Konto), Inventar, Verknüpfungen und Link-Order je Domäne/OU/Site, effektive Reihenfolge, Change Log |
@@ -48,6 +52,8 @@ Eine GPO-Seite enthält: allgemeine Informationen, Verknüpfung (OUs, Domäne, S
 Durchsetzung, Vererbungsblockade), Konfiguration nach Kategorien (Windows-Einstellungen,
 Sicherheitseinstellungen, Administrative Vorlagen, Softwareinstallation, Skripts, Ordnerumleitung), Zweck,
 Auswirkungen, Test und Freigabe, Change Log sowie Rollback.
+
+![GPO-Seite der Default Domain Controllers Policy](images/gpo-page.png)
 
 ## Eingabedatei des Benchmarks: das Abweichungsregister
 

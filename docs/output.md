@@ -31,6 +31,10 @@ What `New-GPODocumentation` writes and where. Follow-up topics: [Comparing](comp
 
 ## Output of `New-GPODocumentation`
 
+The index page of a run (scope, inventory, notes, links per domain, OU and site, change log):
+
+![Documentation index of a run](images/documentation-index.png)
+
 | Path | Content |
 | --- | --- |
 | `<OutputPath>\<domain>\<run>\index.html` | Scope of the run (forest, domain, DC, account), inventory, links and Link Order per domain/OU/site, effective precedence, change log |
@@ -48,6 +52,8 @@ A GPO page contains: general information, scope (OUs, domain, security filtering
 block inheritance), configuration by category (Windows settings, security settings, administrative
 templates, software installation, scripts, folder redirection), purpose, impact, test and approval, change
 log, and rollback.
+
+![GPO page of the Default Domain Controllers Policy](images/gpo-page.png)
 
 ## Input file of the benchmark: the deviation register
 

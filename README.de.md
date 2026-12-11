@@ -34,6 +34,16 @@ Admin-Forest einen anderen Forest bzw. eine andere Domäne dokumentieren.
   ([Automatisierung](docs/automation.de.md))
 - **Performance-Schalter** für große Forests ([Performance](docs/performance.de.md))
 
+## Screenshots
+
+Berichte aus einer Testumgebung:
+
+| Dokumentationsindex (`index.html`) | Security-Benchmark (`SecurityBenchmark.html`) |
+| --- | --- |
+| [![Dokumentationsindex mit Scope, Inventar, Hinweisen und Verknüpfungen je Domäne, OU und Site](docs/images/documentation-index.png)](docs/output.de.md) | [![Security-Benchmark mit angehefteter Filterleiste, Ergebnismatrix, Scorecards und Details](docs/images/benchmark-report.png)](docs/benchmark.de.md#ausgabe) |
+
+Weiteres: [eine Seite je GPO](docs/output.de.md#ausgabe-von-new-gpodocumentation).
+
 ## Neu
 
 Änderungen seit dem letzten Release (Einzelheiten im [Änderungsprotokoll](CHANGELOG.md)):
