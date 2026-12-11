@@ -23,6 +23,8 @@ What `New-GPODocumentation` writes and where. Follow-up topics: [Comparing](comp
         |-- Backup\            Backup-GPO -All
         |-- Inventory.csv, Links.csv, LinkTargets.csv, EffectivePolicy.csv
         |-- Settings.csv, RegistryValues.csv, Findings.csv, Conflicts.csv, Delegations.csv, Permissions.csv, WmiFilters.csv
+        |-- SecurityBenchmark.html, BenchmarkResults.csv, BenchmarkScores.csv, BenchmarkRules.csv   only with -Benchmark
+        |-- BenchmarkBsi.csv       only with -Benchmark and profile BSI
         |-- Summary.json
         `-- Manifest.sha256
 ```
@@ -37,6 +39,7 @@ What `New-GPODocumentation` writes and where. Follow-up topics: [Comparing](comp
 | `<run>\AllGPOs.html` | Native report of all GPOs |
 | `<run>\Backup\` | `Backup-GPO -All` (restore commands are printed on each GPO page) |
 | `<run>\*.csv` | `Inventory`, `Links`, `LinkTargets`, `EffectivePolicy`, `Settings`, `RegistryValues`, `Findings`, `Conflicts` |
+| `<run>\SecurityBenchmark.html`, `<run>\Benchmark*.csv` | Only with `-Benchmark`: score and report of the hardening and the flat CSV files (see [Security benchmark](benchmark.md)) |
 | `<OutputPath>\<domain>\GPOMetadata.csv` | Manually maintained: owner, purpose, affected users/computers, side effects, test, approval |
 | `<OutputPath>\<domain>\ChangeLog.csv` | Changes detected between runs (settings, links, status, WMI filter, inheritance) |
 | `<OutputPath>\<domain>\State\` | Snapshots used for change detection |
@@ -46,6 +49,28 @@ block inheritance), configuration by category (Windows settings, security settin
 templates, software installation, scripts, folder redirection), purpose, impact, test and approval, change
 log, and rollback.
 
+## Input file of the benchmark: the deviation register
+
+The module writes the benchmark files above, but it also reads one file that you maintain yourself: the **deviation register**, a CSV
+with deliberate deviations from the benchmark. A check listed there counts as met and appears in the report as "justified deviation"
+(German: "Begründete Abweichung") with the reason and the approver. The module never creates or overwrites this file; start from
+[Examples/benchmark-deviations.sample.csv](../Examples/benchmark-deviations.sample.csv).
+
+```text
+RuleId;Reason;Target;Profile;ApprovedBy;ExpiresOn
+UR-014;Print operators need debug rights for the vendor tool;SRV01;*;J. Smith;2027-06-30
+```
+
+```powershell
+# Documentation run with benchmark and deviation register
+New-GPODocumentation -OutputPath D:\Docs -Benchmark -DeviationFile D:\Docs\deviations.csv
+
+# Rate an existing run again with the register
+Invoke-GPOSecurityBenchmark -RunPath D:\Docs\corp.local\20261209-080000 -DeviationFile D:\Docs\deviations.csv
+```
+
+In batch mode the key is `deviationFile` ([Batch operation](batch.md)). Columns and rules: [Deviation register](benchmark.md#deviation-register).
+
 ## See also
 
 - [Manually maintained fields](metadata.md) (`GPOMetadata.csv`)
@@ -53,3 +78,4 @@ log, and rollback.
 - [Registry values and comments](settings.md) (`RegistryValues.csv`)
 - [Automation, integrity and housekeeping](automation.md) (`Summary.json`, `Manifest.sha256`, `-KeepRuns`)
 - [Who changed a GPO?](change-origin.md) (`ChangeLog.csv`)
+- [Security benchmark](benchmark.md) (`SecurityBenchmark.html`, `Benchmark*.csv`, deviation register)

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- [docs/output.md](docs/output.md) lists the benchmark files (`SecurityBenchmark.html`, `Benchmark*.csv`) and explains the deviation register (`-DeviationFile`) as the input file of the benchmark, with examples.
+
 ## [1.15.0] - 2026-12-11
 
 ### Added
