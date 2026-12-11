@@ -111,13 +111,16 @@ New-GPODocumentation -OutputPath D:\Docs -Benchmark -BenchmarkProfile MS-Baselin
 
 ## Profiles and sources
 
-| Profile | Meaning |
-| --- | --- |
-| `MS-Baseline` (default) | Settings that the Microsoft security baseline for Windows Server recommends (curated catalog) |
-| `CIS-L1`, `CIS-L2` | CIS Benchmark levels; Level 2 contains Level 1 |
-| `STIG` | DISA STIG values (stricter than CIS in some places, for example lockout after at most 3 attempts) |
-| `BSI` | BSI IT-Grundschutz: GPO checks for requirements of SYS.1.2.3 Windows Server and APP.2.2 Active Directory Domain Services, with a requirement view (see below) |
-| name of an imported baseline | `-BaselinePath`: **every** computer setting of the baseline GPO backups becomes a check that expects exactly the baseline value |
+| Profile | Origin | Character |
+| --- | --- | --- |
+| `MS-Baseline` (default) | Microsoft security baselines (Security Compliance Toolkit); the built-in catalog is a curated starter set, the authoritative values come with `-BaselinePath` | Microsoft's own recommendation per Windows Server version |
+| `CIS-L1` | CIS Benchmarks (Center for Internet Security), Level 1 | Basic hardening with low risk for operations, suitable for almost every system |
+| `CIS-L2` | CIS Benchmarks, Level 2 (contains Level 1) | For high protection needs; stricter, can restrict functions or compatibility |
+| `STIG` | DISA STIG (US Department of Defense), free and public, rules with severity CAT I to III | Mandatory for US agencies; stricter than CIS in some places, for example lockout after at most 3 attempts |
+| `BSI` | BSI IT-Grundschutz Compendium: building blocks SYS.1.2.3 Windows Server and APP.2.2 Active Directory Domain Services | Mostly process and concept requirements; GPO checks plus a requirement view (see below) |
+| name of an imported baseline | `-BaselinePath`: GPO backups of a baseline | **Every** computer setting of the backups becomes a check that expects exactly the baseline value |
+
+The built-in catalog is the module's own wording, not a copy of CIS or STIG (no rule ids). For binding evidence use CIS-CAT or the DISA tools.
 
 `-Profile` (and `-BenchmarkProfile`) take several profiles separated by commas, for example `-Profile MS-Baseline, CIS-L1, BSI`; each profile gets its own score. The shell
 completes the names with the Tab key (also after a comma). Profiles of your own catalogs (`-CatalogPath`) and the name of an imported baseline can be typed as well.

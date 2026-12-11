@@ -45,6 +45,21 @@ Admin-Forest einen anderen Forest bzw. eine andere Domäne dokumentieren.
 | Benchmark-Bericht: **Filterleiste oben angeheftet** beim Scrollen, Tabellenköpfe darunter, Score-Farben bleiben beim Überfahren, Legende eingeklappt | `SecurityBenchmark.html` öffnen | [Ausgabe](docs/benchmark.de.md#ausgabe) |
 | Mehr **bekannte SIDs mit Namen** in Benutzerrechten (zum Beispiel `S-1-5-32-554` = Pre-Windows 2000 Compatible Access) | Spalte „Ist“ der Recht-Prüfungen | [Security-Benchmark](docs/benchmark.de.md) |
 
+## Benchmark-Profile im Überblick
+
+Der Security-Benchmark bewertet gegen diese Profile (`-Profile MS-Baseline, CIS-L1, STIG`; Einzelheiten unter [Security-Benchmark](docs/benchmark.de.md#profile-und-quellen)):
+
+| Profil | Herkunft | Charakter |
+| --- | --- | --- |
+| `MS-Baseline` (Standard) | Microsoft Security Baselines | Microsofts eigene Empfehlung je Windows-Server-Version |
+| `CIS-L1` | CIS Benchmarks, Level 1 | Basis-Härtung, geringes Betriebsrisiko |
+| `CIS-L2` | CIS Benchmarks, Level 2 | Hoher Schutzbedarf, strenger (enthält Level 1) |
+| `STIG` | DISA STIG (US-Verteidigungsministerium) | Streng, verbindlich für US-Behörden |
+| `BSI` | BSI IT-Grundschutz (SYS.1.2.3, APP.2.2) | Überwiegend Prozessanforderungen; GPO-Prüfungen plus Anforderungssicht |
+| importierte Baseline | `-BaselinePath` (GPO-Backups) | Erwartet genau die Werte der Baseline |
+
+Der eingebaute Katalog ist ein kuratierter Startersatz und eine technische Vorprüfung, kein zertifiziertes CIS- oder STIG-Audit.
+
 ## Voraussetzungen
 
 - PowerShell 5.1 oder 7

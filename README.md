@@ -44,6 +44,21 @@ Changes since the last release (details in the [Changelog](CHANGELOG.md)):
 | Benchmark report: **filter bar pinned** at the top while scrolling, table headers below it, score colors stay on hover, legend collapsed | Open `SecurityBenchmark.html` | [Output](docs/benchmark.md#output) |
 | More **well-known SIDs by name** in user rights (for example `S-1-5-32-554` = Pre-Windows 2000 Compatible Access) | Column "Actual" of the right checks | [Security benchmark](docs/benchmark.md) |
 
+## Benchmark profiles at a glance
+
+The security benchmark rates against these profiles (`-Profile MS-Baseline, CIS-L1, STIG`; details in [Security benchmark](docs/benchmark.md#profiles-and-sources)):
+
+| Profile | Origin | Character |
+| --- | --- | --- |
+| `MS-Baseline` (default) | Microsoft security baselines | Microsoft's own recommendation per Windows Server version |
+| `CIS-L1` | CIS Benchmarks, Level 1 | Basic hardening, low risk for operations |
+| `CIS-L2` | CIS Benchmarks, Level 2 | High protection needs, stricter (contains Level 1) |
+| `STIG` | DISA STIG (US Department of Defense) | Strict, mandatory for US agencies |
+| `BSI` | BSI IT-Grundschutz (SYS.1.2.3, APP.2.2) | Mostly process requirements; GPO checks plus requirement view |
+| imported baseline | `-BaselinePath` (GPO backups) | Expects exactly the baseline values |
+
+The built-in catalog is a curated starter set and a technical pre-check, not a certified CIS or STIG audit.
+
 ## Requirements
 
 - PowerShell 5.1 or 7
