@@ -196,7 +196,7 @@ use the decimal separator of the machine that wrote the file.
 
 In a documentation run the files are written into the run folder, `index.html` links the report and `Summary.json` has a `Benchmark` section.
 
-The search field and the status and severity buttons of the report sit in a bar at the top of the page that stays pinned while you scroll; the table headers stick directly below it. Example: click `Deviation` and type `smb` to see only the failed SMB checks; the bars of the categories follow the filter.
+The search field and the status and severity buttons of the report sit in a bar at the top of the page that stays pinned while you scroll; the table headers stick directly below it. With several profiles or systems the bar also has "Profil" and "System" buttons; the status numbers then count only the selected profile or system (without a selection they add up all profiles and systems, so the same check is counted once per profile). Example: click `Deviation` and type `smb` to see only the failed SMB checks; the bars of the categories follow the filter.
 
 ## BSI IT-Grundschutz view
 

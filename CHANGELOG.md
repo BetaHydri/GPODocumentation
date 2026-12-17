@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.15.1] - 2026-12-17
+
+### Fixed
+
+- Benchmark report: with several profiles or systems the status buttons (Alle, Abweichung, Nicht konfiguriert, Begründete Abweichung, Erfüllt) summed all profiles and systems, so the same check was counted once per profile and system. New filter buttons "Profil" and "System" (shown when there is more than one) restrict the tables, and the status counts are recalculated for the selection. The scorecards already counted per profile.
+
 ### Documentation
 
 - Screenshots of real reports (documentation index, GPO page, security benchmark) in [README.md](README.md), [docs/output.md](docs/output.md) and [docs/benchmark.md](docs/benchmark.md) and their German counterparts (`docs/images/`).

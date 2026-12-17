@@ -8671,25 +8671,39 @@ function New-GPOBenchmarkPage {
 
     # Search and filter (status and severity) over all check tables; built here, placed at the top of the page so that it is pinned from the start
     $toolbarFrom = $sb.Length
-    [void]$sb.AppendLine('<div class="toolbar"><input type="search" id="bq" placeholder="Pr&uuml;fung, Kategorie, GPO, Wert ..." oninput="bSet(''q'',this.value)">' +
+    # Profile and system chips (only with more than one): the status counts below follow them, so they never mix profiles
+    $scopeChips = ''
+    foreach ($g in @((, @('pr', 'Profil', @($profiles))), (, @('tg', 'System', @($Target | ForEach-Object { $_.Name }))))) {
+        $key, $caption, $values = $g[0]
+        if (@($values).Count -lt 2) { continue }
+        $scopeChips += '<span class="fchips"><span class="lbl" title="Status-Zahlen und Tabellen beziehen sich nur auf die Auswahl">' + $caption + ':</span>' +
+            '<button class="chip on" data-g="' + $key + '" onclick="bSet(''' + $key + ''',''all'',this)">Alle</button>' +
+            ((@($values) | ForEach-Object { '<button class="chip" data-g="' + $key + '" data-v="' + (& $e $_) + '" onclick="bSet(''' + $key + ''',this.getAttribute(''data-v''),this)">' + (& $e $_) + '</button>' }) -join '') + '</span>'
+    }
+    [void]$sb.AppendLine('<div class="toolbar"><input type="search" id="bq" placeholder="Pr&uuml;fung, Kategorie, GPO, Wert ..." oninput="bSet(''q'',this.value)">' + $scopeChips +
         '<span class="fchips"><span class="lbl">Status:</span>' +
-        '<button class="chip on" data-g="st" onclick="bSet(''st'',''all'',this)">Alle (' + $Result.Count + ')</button>' +
-        '<button class="chip" data-g="st" title="Eine wirksame GPO setzt einen anderen Wert als gefordert" onclick="bSet(''st'',''Fail'',this)">Abweichung (' + @($Result | Where-Object { $_.Status -eq 'Fail' }).Count + ')</button>' +
-        '<button class="chip" data-g="st" title="Keine wirksame GPO setzt den Wert" onclick="bSet(''st'',''NotConfigured'',this)">Nicht konfiguriert (' + @($Result | Where-Object { $_.Status -eq 'NotConfigured' }).Count + ')</button>' +
-        '<button class="chip" data-g="st" title="Nicht erf&uuml;llt, aber bewusst gewollt und im Abweichungsregister dokumentiert (-DeviationFile); z&auml;hlt als erf&uuml;llt" onclick="bSet(''st'',''Accepted'',this)">Begr&uuml;ndete Abweichung (' + $acceptedTotal + ')</button>' +
-        '<button class="chip" data-g="st" title="Eine wirksame GPO setzt den Wert wie gefordert" onclick="bSet(''st'',''Pass'',this)">Erf&uuml;llt (' + @($Result | Where-Object { $_.Status -eq 'Pass' }).Count + ')</button></span>' +
+        '<button class="chip on" data-g="st" onclick="bSet(''st'',''all'',this)" data-v="all" data-l="Alle">Alle (' + $Result.Count + ')</button>' +
+        '<button class="chip" data-g="st" title="Eine wirksame GPO setzt einen anderen Wert als gefordert" onclick="bSet(''st'',''Fail'',this)" data-v="Fail" data-l="Abweichung">Abweichung (' + @($Result | Where-Object { $_.Status -eq 'Fail' }).Count + ')</button>' +
+        '<button class="chip" data-g="st" title="Keine wirksame GPO setzt den Wert" onclick="bSet(''st'',''NotConfigured'',this)" data-v="NotConfigured" data-l="Nicht konfiguriert">Nicht konfiguriert (' + @($Result | Where-Object { $_.Status -eq 'NotConfigured' }).Count + ')</button>' +
+        '<button class="chip" data-g="st" title="Nicht erf&uuml;llt, aber bewusst gewollt und im Abweichungsregister dokumentiert (-DeviationFile); z&auml;hlt als erf&uuml;llt" onclick="bSet(''st'',''Accepted'',this)" data-v="Accepted" data-l="Begr&uuml;ndete Abweichung">Begr&uuml;ndete Abweichung (' + $acceptedTotal + ')</button>' +
+        '<button class="chip" data-g="st" title="Eine wirksame GPO setzt den Wert wie gefordert" onclick="bSet(''st'',''Pass'',this)" data-v="Pass" data-l="Erf&uuml;llt">Erf&uuml;llt (' + @($Result | Where-Object { $_.Status -eq 'Pass' }).Count + ')</button></span>' +
         '<span class="fchips"><span class="lbl">Kritikalit&auml;t:</span>' +
         '<button class="chip on" data-g="sev" onclick="bSet(''sev'',''all'',this)">Alle</button>' +
         '<button class="chip" data-g="sev" onclick="bSet(''sev'',''High'',this)">Hoch</button>' +
         '<button class="chip" data-g="sev" onclick="bSet(''sev'',''Medium'',this)">Mittel</button>' +
         '<button class="chip" data-g="sev" onclick="bSet(''sev'',''Low'',this)">Niedrig</button></span>' +
         '<span class="muted small" id="bcount"></span></div>')
-    [void]$sb.AppendLine('<script>var BF={q:"",st:"all",sev:"all"};' +
+    [void]$sb.AppendLine('<script>var BF={q:"",st:"all",sev:"all",pr:"all",tg:"all"};' +
         'function bSet(k,v,btn){if(k==="q"){BF.q=v.toLowerCase();}else{BF[k]=v;if(btn){var b=document.querySelectorAll(".chip[data-g="+k+"]");for(var i=0;i<b.length;i++){b[i].className="chip";}btn.className="chip on";}}bRun();}' +
-        'function bRun(){var rows=document.querySelectorAll("#bench tr"),shown=0,total=0,active=BF.q!==""||BF.st!=="all"||BF.sev!=="all";' +
+        'function bRun(){var rows=document.querySelectorAll("#bench tr"),shown=0,total=0,active=BF.q!==""||BF.st!=="all"||BF.sev!=="all",scoped=BF.pr!=="all"||BF.tg!=="all",SK=["Fail","NotConfigured","Accepted","Pass"],sc={all:0,Fail:0,NotConfigured:0,Accepted:0,Pass:0};' +
+        'var secs=document.querySelectorAll("#bench details[data-prof]");for(var s=0;s<secs.length;s++){secs[s].style.display=(BF.pr==="all"||secs[s].getAttribute("data-prof")===BF.pr)&&(BF.tg==="all"||secs[s].getAttribute("data-tgt")===BF.tg)?"":"none";}' +
         'for(var i=0;i<rows.length;i++){var r=rows[i];if(r.querySelector("th")){continue;}' +
-        'var ok=(BF.q===""||r.textContent.toLowerCase().indexOf(BF.q)>=0)&&(BF.st==="all"||!!r.querySelector(".st-"+BF.st))&&(BF.sev==="all"||!!r.querySelector(".sev-"+BF.sev));' +
+        'var sec=r.closest("details[data-prof]");if(sec&&sec.style.display==="none"){continue;}' +
+        'var rs="";for(var z=0;z<SK.length;z++){if(r.querySelector(".st-"+SK[z])){rs=SK[z];break;}}' +
+        'var base=(BF.q===""||r.textContent.toLowerCase().indexOf(BF.q)>=0)&&(BF.sev==="all"||!!r.querySelector(".sev-"+BF.sev));if(base){sc.all++;if(rs){sc[rs]++;}}' +
+        'var ok=base&&(BF.st==="all"||rs===BF.st);' +
         'r.style.display=ok?"":"none";total++;if(ok){shown++;}}' +
+        'var ch=document.querySelectorAll(".chip[data-g=st]");for(var h=0;h<ch.length;h++){var cv=ch[h].getAttribute("data-v");ch[h].textContent=ch[h].getAttribute("data-l")+" ("+sc[cv]+")";}' +
         'var ds=document.querySelectorAll("#bench details");for(var j=0;j<ds.length;j++){if(active){ds[j].open=true;}}' +
         'var cs=document.querySelectorAll("#bench .cnt");for(var k=0;k<cs.length;k++){var c=cs[k],t=c.getAttribute("data-t"),p=c.parentNode;' +
         'var tb=p.tagName==="SUMMARY"?p.parentNode.querySelector("table"):p.nextElementSibling;var n=0;' +
@@ -8704,7 +8718,7 @@ function New-GPOBenchmarkPage {
         'for(var key in KEY){if(tr.querySelector(".st-"+KEY[key])){cn[key]++;}}}' +
         'for(var b2=0;b2<seg.length;b2++){seg[b2].style.width=(sh?100*cn[seg[b2].className]/sh:0)+"%";}' +
         'lab.innerHTML="<b>"+sh+" von "+all+"</b> <span class=muted>angezeigt</span>";}' +
-        'document.getElementById("bcount").textContent=active?shown+" von "+total+" Pr\u00fcfungen angezeigt":"";}' +
+        'document.getElementById("bcount").textContent=active||scoped?shown+" von "+total+" Pr\u00fcfungen angezeigt":"";}' +
         'function bTb(){var t=document.querySelector(".toolbar");if(t){document.documentElement.style.setProperty("--tb",t.offsetHeight+"px");}}' +
         'window.addEventListener("load",bTb);window.addEventListener("resize",bTb);</script>')
     $toolbarHtml = $sb.ToString($toolbarFrom, $sb.Length - $toolbarFrom)
@@ -8719,7 +8733,7 @@ function New-GPOBenchmarkPage {
             $rows = @($Result | Where-Object { $_.Target -eq $t.Name -and $_.Profile -eq $p })
             if ($rows.Count -eq 0) { continue }
             $s = $overall | Where-Object { $_.Target -eq $t.Name -and $_.Profile -eq $p } | Select-Object -First 1
-            [void]$sb.AppendLine('<details' + $(if ($first) { ' open' } else { '' }) + '><summary>' + (& $e $t.Name) + ' &ndash; ' + (& $e $p) + ' &nbsp;<span class="grade ' + (& $gradeClass $s.Grade) + '">' + $s.Grade + '</span> ' + (Format-GPOBenchmarkScore $s.Score) + ' %</summary>')
+            [void]$sb.AppendLine('<details' + $(if ($first) { ' open' } else { '' }) + ' data-prof="' + (& $e $p) + '" data-tgt="' + (& $e $t.Name) + '"><summary>' + (& $e $t.Name) + ' &ndash; ' + (& $e $p) + ' &nbsp;<span class="grade ' + (& $gradeClass $s.Grade) + '">' + $s.Grade + '</span> ' + (Format-GPOBenchmarkScore $s.Score) + ' %</summary>')
             $first = $false
 
             [void]$sb.AppendLine('<h3>Kategorien</h3>')

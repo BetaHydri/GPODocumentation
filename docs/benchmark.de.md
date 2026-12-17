@@ -197,7 +197,7 @@ das Dezimaltrennzeichen des Rechners, der die Datei geschrieben hat.
 
 In einem Dokumentationslauf landen die Dateien im Lauf-Ordner, `index.html` verlinkt den Bericht und `Summary.json` hat einen Abschnitt `Benchmark`.
 
-Suchfeld und Knöpfe für Status und Kritikalität des Berichts sitzen in einer Leiste am Seitenanfang, die beim Scrollen angeheftet bleibt; die Tabellenköpfe haften direkt darunter. Beispiel: `Abweichung` anklicken und `smb` eintippen, um nur die fehlgeschlagenen SMB-Prüfungen zu sehen; die Balken der Kategorien folgen dem Filter.
+Suchfeld und Knöpfe für Status und Kritikalität des Berichts sitzen in einer Leiste am Seitenanfang, die beim Scrollen angeheftet bleibt; die Tabellenköpfe haften direkt darunter. Bei mehreren Profilen oder Systemen enthält die Leiste zusätzlich Knöpfe für „Profil“ und „System“; die Status-Zahlen zählen dann nur das gewählte Profil beziehungsweise System (ohne Auswahl summieren sie alle Profile und Systeme, dieselbe Prüfung wird also je Profil einmal gezählt). Beispiel: `Abweichung` anklicken und `smb` eintippen, um nur die fehlgeschlagenen SMB-Prüfungen zu sehen; die Balken der Kategorien folgen dem Filter.
 
 ## BSI-IT-Grundschutz-Sicht
 

@@ -436,6 +436,29 @@ Describe 'Benchmark report and CSV files' {
         }
     }
 
+    It 'offers a profile filter and recounts the status chips per profile when several profiles are used' {
+        $target = $script:Assessment.Target[0]
+        $settings = @{ 'a' = @((New-TestSettingRow 'HKLM\Software\X\A' 'REG_DWORD = 1' 'Registry-Werte' -Extension 'registry.pol')) }
+        $policy = @(New-TestPolicyRow 'a' 'GPO A' 1)
+        $rules = @(
+            (New-TestRule 'R-1' 'reg:hklm\software\x\a' (New-TestExpect Equals 1))
+            (New-TestRule 'R-2' 'reg:hklm\software\x\b' (New-TestExpect Equals 1))
+        )
+        foreach ($rule in $rules) { $rule.Expect[0].Profiles = @('P1', 'P2') }
+        $result = @(
+            Invoke-GPOBenchmarkTarget -Target $target -Policy $policy -SettingsByGpoId $settings -Rule $rules -Profile 'P1'
+            Invoke-GPOBenchmarkTarget -Target $target -Policy $policy -SettingsByGpoId $settings -Rule $rules -Profile 'P2'
+        )
+        $assessment = [pscustomobject]@{ Result = $result; Score = @(Get-GPOBenchmarkScore -Result $result); Target = @($target) }
+        $files = Write-GPOBenchmarkFile -Path (Join-Path $TestDrive 'bench2') -Assessment $assessment -Rule $rules -Info @{ Domain = 'f.local'; CustomerName = ''; Generated = '2026-12-09 10:00'; Version = '1.0'; Origin = 'Test' }
+        $html = Get-Content -LiteralPath $files.Html -Raw
+        $html | Should -Match 'data-g="pr" data-v="P1"'
+        $html | Should -Match 'data-g="pr" data-v="P2"'
+        $html | Should -Match '<details open data-prof="P1" data-tgt="DC&lt;01&gt;">'
+        $html | Should -Match 'data-v="Fail" data-l="Abweichung"'
+        $html | Should -Not -Match 'data-g="tg"' -Because 'a single system needs no system filter'
+    }
+
     It 'writes flat CSV files with numeric columns for Excel pivot tables' {
         $result = @(Import-Csv -LiteralPath $script:Files.Results -Delimiter ';')
         $result.Count | Should -Be 2
