@@ -552,6 +552,38 @@ Describe 'Invoke-GPOSecurityBenchmark with a documentation run (offline)' {
         { Invoke-GPOSecurityBenchmark -RunPath (Join-Path $TestDrive 'missing') -Quiet } | Should -Throw '*does not exist*'
     }
 
+    It 'writes the whole report in English with -Language en and keeps German as default' {
+        $german = Invoke-GPOSecurityBenchmark -RunPath $script:Run -Profile CIS-L1, BSI -OutputPath (Join-Path $TestDrive 'out-de') -Quiet
+        $english = Invoke-GPOSecurityBenchmark -RunPath $script:Run -Profile CIS-L1, BSI -OutputPath (Join-Path $TestDrive 'out-en') -Language en -Quiet
+        $de = Get-Content -LiteralPath (Join-Path $TestDrive 'out-de\SecurityBenchmark.html') -Raw
+        $en = Get-Content -LiteralPath (Join-Path $TestDrive 'out-en\SecurityBenchmark.html') -Raw
+        $de | Should -Match '<html lang="de">'
+        $de | Should -Match 'Ergebnis auf einen Blick'
+        $en | Should -Match '<html lang="en">'
+        foreach ($text in 'Result at a glance', 'Rating per system and profile', 'Method and limits', 'BSI IT-Grundschutz: requirements', 'Justified deviation', 'Planning Windows Server', 'Deviations and settings that are not configured', 'Set the desired value: ', 'checks shown') {
+            $en | Should -Match ([regex]::Escape($text))
+        }
+        foreach ($text in 'Ergebnis auf einen Blick', 'Methodik und Grenzen', 'Erf&uuml;llt', 'Abweichung', 'Planung von Windows Server', 'Sollwert setzen', 'Kritikalit&auml;t', 'Pr&uuml;fungen angezeigt') {
+            $en | Should -Not -Match ([regex]::Escape($text))
+        }
+        ($english.BsiPath | Import-Csv -Delimiter ';' | Where-Object Requirement -eq 'SYS.1.2.3.A1').Title | Should -Be 'Planning Windows Server'
+        ($german.BsiPath | Import-Csv -Delimiter ';' | Where-Object Requirement -eq 'SYS.1.2.3.A1').Title | Should -Be 'Planung von Windows Server'
+    }
+
+    It 'has the same text keys in German and English' {
+        $de = Get-GPOBenchmarkText -Language de
+        $en = Get-GPOBenchmarkText -Language en
+        @($en.Keys | Where-Object { $_ -notin $de.Keys }) | Should -BeNullOrEmpty
+        @($de.Keys | Where-Object { $_ -notin $en.Keys }) | Should -BeNullOrEmpty
+        foreach ($key in $de.Keys) {
+            if ($key -in 'BasisMap', 'ColStatus', 'ColSystem', 'System', 'ColBlockName', 'StatusLabel', 'H2Details', 'LevelS') { continue }
+            $en[$key] | Should -Not -Be $de[$key] -Because "the text '$key' has to be translated"
+            if ($de[$key] -is [string]) {
+                @([regex]::Matches($en[$key], '\{\d\}') | ForEach-Object Value | Sort-Object) | Should -Be @([regex]::Matches($de[$key], '\{\d\}') | ForEach-Object Value | Sort-Object) -Because "the placeholders of '$key' must match"
+            }
+        }
+    }
+
     It 'rates the BSI requirements of the profile BSI, writes BenchmarkBsi.csv and shows them in the report' {
         $out = Join-Path $TestDrive 'out-bsi'
         $result = Invoke-GPOSecurityBenchmark -RunPath $script:Run -Profile BSI -OutputPath $out -Quiet

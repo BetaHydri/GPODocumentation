@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-12-17
+
+### Added
+
+- The benchmark report can be written completely in English: `Invoke-GPOSecurityBenchmark -Language en`, `New-GPODocumentation -BenchmarkLanguage en` and `"benchmarkLanguage": "en"` in the batch config (default `de`, so existing runs are unchanged). Interface, legend, status names, method section and the BSI requirements (new `TitleEn`, `HintEn`, `LayerEn`, `DescriptionEn` in `Benchmarks/BSI.requirements.json`) follow the language; `Title` and `Hint` in `BenchmarkBsi.csv` too. See [docs/benchmark.md](docs/benchmark.md#report-language).
+
 ## [1.15.1] - 2026-12-17
 
 ### Fixed

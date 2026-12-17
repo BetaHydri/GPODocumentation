@@ -267,7 +267,15 @@ It is a technical pre-check and not a certified audit.
 
 `New-GPODocumentation -Forest -Benchmark` rates every domain of the forest (the Domain Controllers OU of each domain unless you name targets).
 `Invoke-GPODocumentationBatch` passes the benchmark settings from the JSON file (`benchmark`, `benchmarkProfile`, `benchmarkComputer`, `benchmarkTargetOu`, `baselinePath`,
-`baselineName`, `deviationFile`, `evaluateWmiFilter`), see [Batch operation](batch.md).
+`baselineName`, `deviationFile`, `evaluateWmiFilter`, `benchmarkLanguage`), see [Batch operation](batch.md).
+
+## Report language
+
+The benchmark report `SecurityBenchmark.html` is German by default. `-Language en` (`Invoke-GPOSecurityBenchmark`), `-BenchmarkLanguage en` (`New-GPODocumentation -Benchmark`) or `"benchmarkLanguage": "en"` (batch config) write it completely in English: interface, legend, status names, method section and the BSI requirements (titles, hints, building blocks). The check titles of the catalogs are English anyway. The CSV files keep their column names and values; only the `Title` and `Hint` of `BenchmarkBsi.csv` follow the language.
+
+```powershell
+Invoke-GPOSecurityBenchmark -RunPath .\GPODocumentation\corp.local\20261209-080000 -Profile MS-Baseline, BSI -Language en
+```
 
 ## Own catalogs
 

@@ -5689,7 +5689,7 @@ function Read-GPOBatchConfig {
     $numberKey = [ordered]@{ staleAfterDays = 'StaleAfterDays'; keepRuns = 'KeepRuns'; throttleLimit = 'ThrottleLimit' }
     # Security benchmark: lists of names and single texts (paths with %ENV% are expanded); they need "benchmark": true.
     $listKey = [ordered]@{ benchmarkProfile = 'BenchmarkProfile'; benchmarkComputer = 'BenchmarkComputer'; benchmarkTargetOu = 'BenchmarkTargetOu' }
-    $textKey = [ordered]@{ baselinePath = 'BaselinePath'; baselineName = 'BaselineName'; deviationFile = 'DeviationFile' }
+    $textKey = [ordered]@{ baselinePath = 'BaselinePath'; baselineName = 'BaselineName'; deviationFile = 'DeviationFile'; benchmarkLanguage = 'BenchmarkLanguage' }
     $runKey = @($switchKey.Keys) + @($numberKey.Keys) + @($listKey.Keys) + @($textKey.Keys) + 'failOnFinding'
     $notificationKey = 'enabled', 'format', 'uri', 'credential', 'headers', 'options', 'notifyOn', 'criticalFinding', 'repeat', 'maxItem', 'onFailure'
     $formats = @((Get-Command Send-GPODocumentationNotification).Parameters['Format'].Attributes | Where-Object { $_ -is [System.Management.Automation.ValidateSetAttribute] } | ForEach-Object { $_.ValidValues })
@@ -5810,7 +5810,7 @@ function Read-GPOBatchConfig {
         if (-not $parameters.ContainsKey('Benchmark')) {
             if ($run.Contains('benchmark')) {
                 # "benchmark": false switches it off for this target, even when the defaults carry profile, baseline or deviation settings.
-                foreach ($dropped in 'BenchmarkProfile', 'BenchmarkComputer', 'BenchmarkTargetOu', 'BenchmarkRecurse', 'BaselinePath', 'BaselineName', 'DeviationFile', 'EvaluateWmiFilter') { $parameters.Remove($dropped) }
+                foreach ($dropped in 'BenchmarkProfile', 'BenchmarkComputer', 'BenchmarkTargetOu', 'BenchmarkRecurse', 'BaselinePath', 'BaselineName', 'DeviationFile', 'EvaluateWmiFilter', 'BenchmarkLanguage') { $parameters.Remove($dropped) }
             } else {
                 $orphan = @(@($listKey.Keys) + @($textKey.Keys) + 'evaluateWmiFilter' + 'benchmarkRecurse' | Where-Object { $run.Contains($_) })
                 if ($orphan.Count -gt 0) { throw "Config: target '$name' sets $($orphan -join ', ') but not 'benchmark': true." }
@@ -5819,6 +5819,7 @@ function Read-GPOBatchConfig {
         foreach ($key in 'BaselinePath', 'DeviationFile') {
             if ($parameters.ContainsKey($key) -and -not (Test-Path -LiteralPath $parameters[$key])) { throw "Config: the path '$($parameters[$key])' of $key in target '$name' does not exist." }
         }
+        if ($parameters.ContainsKey('BenchmarkLanguage') -and $parameters['BenchmarkLanguage'] -notin 'de', 'en') { throw "Config: benchmarkLanguage of target '$name' must be 'de' or 'en'." }
 
         # A notification with its own 'format' or 'uri' replaces defaults.notification completely (credentials and options of
         # another system must not leak into it); otherwise single settings override the defaults. false switches it off.
@@ -6423,6 +6424,8 @@ function New-GPODocumentation {
         CSV with documented, justified deviations (RuleId, Reason, optional Target, Profile, ApprovedBy, ExpiresOn).
     .PARAMETER EvaluateWmiFilter
         Evaluate the WMI filters on the computers of -BenchmarkComputer (needs administrator rights on them).
+    .PARAMETER BenchmarkLanguage
+        Language of the benchmark report SecurityBenchmark.html: de (German, default) or en (English). Needs -Benchmark.
     .EXAMPLE
         New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Verbose
     .EXAMPLE
@@ -6500,6 +6503,9 @@ function New-GPODocumentation {
 
         [switch]$EvaluateWmiFilter,
 
+        [ValidateSet('de', 'en')]
+        [string]$BenchmarkLanguage = 'de',
+
         [ValidateRange(1, 64)]
         [int]$ThrottleLimit = 8,
 
@@ -6512,8 +6518,8 @@ function New-GPODocumentation {
     )
 
     Assert-ValidCredential -Credential $Credential
-    if (-not $Benchmark -and ($BenchmarkProfile -or $BenchmarkComputer -or $BenchmarkTargetOu -or $BenchmarkRecurse -or $BaselinePath -or $BaselineName -or $DeviationFile -or $EvaluateWmiFilter)) {
-        throw 'The benchmark parameters (-BenchmarkProfile, -BenchmarkComputer, -BenchmarkTargetOu, -BenchmarkRecurse, -BaselinePath, -BaselineName, -DeviationFile, -EvaluateWmiFilter) need -Benchmark.'
+    if (-not $Benchmark -and ($BenchmarkProfile -or $BenchmarkComputer -or $BenchmarkTargetOu -or $BenchmarkRecurse -or $BaselinePath -or $BaselineName -or $DeviationFile -or $EvaluateWmiFilter -or $PSBoundParameters.ContainsKey('BenchmarkLanguage'))) {
+        throw 'The benchmark parameters (-BenchmarkProfile, -BenchmarkComputer, -BenchmarkTargetOu, -BenchmarkRecurse, -BaselinePath, -BaselineName, -DeviationFile, -EvaluateWmiFilter, -BenchmarkLanguage) need -Benchmark.'
     }
     if ($BenchmarkRecurse -and -not $BenchmarkTargetOu) { throw '-BenchmarkRecurse needs -BenchmarkTargetOu.' }
     if ($Benchmark -and $SkipRegistryPol) {
@@ -6625,6 +6631,7 @@ function New-GPODocumentation {
         BaselineName = $BaselineName
         DeviationFile = $DeviationFile
         EvaluateWmiFilter = $EvaluateWmiFilter
+        BenchmarkLanguage = $BenchmarkLanguage
         KeepRuns       = $KeepRuns
         Forest         = $target.Forest
         NetBiosName    = $target.NetBiosName
@@ -6687,6 +6694,7 @@ function Invoke-GPODocumentationCore {
         [string]$BaselineName,
         [string]$DeviationFile,
         [switch]$EvaluateWmiFilter,
+        [string]$BenchmarkLanguage = 'de',
         [System.Collections.Specialized.OrderedDictionary]$RunInfo
     )
 
@@ -6858,7 +6866,7 @@ function Invoke-GPODocumentationCore {
         try {
             $benchmarkRun = Invoke-GPOBenchmarkForRun -RunPath $runPath -Domain $Domain -Server $Server -CustomerName $CustomerName -Inventory $inventory -EffectiveOrder $effective `
                 -Container $containers -SettingsById $settingsById -WmiFilter $wmiFilters -Profile $BenchmarkProfile -Computer $BenchmarkComputer -TargetOu $BenchmarkTargetOu -Recurse:$BenchmarkRecurse `
-                -BaselinePath $BaselinePath -BaselineName $BaselineName -DeviationFile $DeviationFile -EvaluateWmi:$EvaluateWmiFilter
+                -BaselinePath $BaselinePath -BaselineName $BaselineName -DeviationFile $DeviationFile -EvaluateWmi:$EvaluateWmiFilter -Language $BenchmarkLanguage
             $benchmarkSummary = $benchmarkRun.Summary
         } catch {
             Write-Warning "The security benchmark failed and was skipped: $($_.Exception.Message)"
@@ -8414,6 +8422,7 @@ function Get-GPOBsiRequirement {
         [pscustomobject]@{
             Id = [string]$entry.Id; Block = [string]$entry.Block; Level = [string]$entry.Level; Mode = [string]$entry.Mode
             Roles = @(Get-GPOBenchmarkJsonValue $entry 'Roles' $script:BenchmarkRole); Title = [string]$entry.Title; Hint = [string](Get-GPOBenchmarkJsonValue $entry 'Hint' '')
+            TitleEn = [string](Get-GPOBenchmarkJsonValue $entry 'TitleEn' ''); HintEn = [string](Get-GPOBenchmarkJsonValue $entry 'HintEn' '')
         }
     }
 }
@@ -8438,6 +8447,7 @@ function Get-GPOBsiBlock {
         [pscustomobject]@{
             Id = [string]$entry.Id; Name = [string]$entry.Name; Layer = [string](Get-GPOBenchmarkJsonValue $entry 'Layer' '')
             Description = [string](Get-GPOBenchmarkJsonValue $entry 'Description' '')
+            LayerEn = [string](Get-GPOBenchmarkJsonValue $entry 'LayerEn' ''); DescriptionEn = [string](Get-GPOBenchmarkJsonValue $entry 'DescriptionEn' '')
         }
     }
 }
@@ -8469,21 +8479,22 @@ function Get-GPOBsiStatus {
 
     foreach ($entry in $Target) {
         $rows = @($Result | Where-Object { $_.Target -eq $entry.Name -and $_.Profile -eq 'BSI' })
-        foreach ($requirement in $Requirement) {
-            if ($entry.Role -notin $requirement.Roles) { continue }
-            $own = @($rows | Where-Object { $_.Reference -eq $requirement.Id })
-            if ($own.Count -eq 0 -and $requirement.Mode -ne 'Manual') { continue }
+        foreach ($item in $Requirement) {
+            if ($entry.Role -notin $item.Roles) { continue }
+            $own = @($rows | Where-Object { $_.Reference -eq $item.Id })
+            if ($own.Count -eq 0 -and $item.Mode -ne 'Manual') { continue }
             $fail = @($own | Where-Object Status -eq 'Fail').Count
             $notConfigured = @($own | Where-Object Status -eq 'NotConfigured').Count
             $status = if ($own.Count -eq 0) { 'Manual' }
             elseif ($fail -gt 0) { 'Deviation' }
             elseif ($notConfigured -gt 0) { 'NotConfigured' }
-            elseif ($requirement.Mode -eq 'Partial') { 'TechnicallyMet' }
+            elseif ($item.Mode -eq 'Partial') { 'TechnicallyMet' }
             else { 'Met' }
             [pscustomobject]@{
-                Target = $entry.Name; TargetType = $entry.Kind; Role = $entry.Role; Requirement = $requirement.Id; Block = $requirement.Block
-                Level = $requirement.Level; Title = $requirement.Title; Mode = $requirement.Mode; Status = $status; Checks = $own.Count
-                Pass = @($own | Where-Object { $_.Status -in 'Pass', 'Accepted' }).Count; Fail = $fail; NotConfigured = $notConfigured; Hint = $requirement.Hint
+                Target = $entry.Name; TargetType = $entry.Kind; Role = $entry.Role; Requirement = $item.Id; Block = $item.Block
+                Level = $item.Level; Title = $item.Title; Mode = $item.Mode; Status = $status; Checks = $own.Count
+                Pass = @($own | Where-Object { $_.Status -in 'Pass', 'Accepted' }).Count; Fail = $fail; NotConfigured = $notConfigured; Hint = $item.Hint
+                TitleEn = $(if ($item.PSObject.Properties['TitleEn']) { [string]$item.TitleEn } else { '' }); HintEn = $(if ($item.PSObject.Properties['HintEn']) { [string]$item.HintEn } else { '' })
             }
         }
     }
@@ -8558,6 +8569,139 @@ function Format-GPOBenchmarkScore {
     ([double]$Value).ToString('0.0', $culture)
 }
 
+function Get-GPOBenchmarkText {
+    <#
+    .SYNOPSIS
+        Returns the texts of the benchmark report in German (de) or English (en).
+    .DESCRIPTION
+        Values contain HTML entities and are inserted into the page unescaped. {0}, {1} and {2} are placeholders for -f.
+    .PARAMETER Language
+        de (default) or en.
+    .OUTPUTS
+        System.Collections.Hashtable
+    #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param([ValidateSet('de', 'en')][string]$Language = 'de')
+
+    $de = @{
+        HtmlLang = 'de'; Created = 'Erstellt: '; Customer = 'Kunde: '
+        NoticeIntro = '<b>Hinweis:</b> Diese Auswertung pr&uuml;ft, was die auf das System wirkenden Gruppenrichtlinien konfigurieren. Sie ist eine technische Vorpr&uuml;fung und kein zertifiziertes Audit (zum Beispiel CIS-CAT oder DISA-STIG-Pr&uuml;fung). &bdquo;Nicht konfiguriert&ldquo; hei&szlig;t nur, dass keine GPO den Wert setzt: der Betriebssystem-Standard oder eine lokale Einstellung kann trotzdem sicher sein. '
+        NoticeSystem = 'Zus&auml;tzlich wurde der Ist-Zustand der Computer am System gelesen (secedit, auditpol, Registry, Dienste): die Spalte &bdquo;Am System&ldquo; zeigt ihn und ob die GPO dort wirkt.'
+        NoticeNoSystem = 'Den tats&auml;chlichen Ist-Zustand eines Systems zeigt diese Pr&uuml;fung nicht.'
+        StatusPass = 'Erf&uuml;llt'; StatusFail = 'Abweichung'; StatusNotConfigured = 'Nicht konfiguriert'; StatusAccepted = 'Begr&uuml;ndete Abweichung'
+        SevHigh = 'Hoch'; SevMedium = 'Mittel'; SevLow = 'Niedrig'
+        ConsConfirmed = 'am System best&auml;tigt'; ConsDrift = 'GPO wirkt am System nicht'; ConsSystemBetter = 'System besser als die GPO'; ConsGap = 'L&uuml;cke best&auml;tigt'
+        ColGreen = 'gr&uuml;n'; ColRed = 'rot'; ColGrey = 'grau'; ColBlue = 'blau'
+        LegendPass = 'Eine wirksame GPO setzt den Wert wie gefordert.'
+        LegendFail = 'Eine wirksame GPO setzt einen anderen Wert als gefordert. Hier besteht Handlungsbedarf, die Spalte &bdquo;Empfehlung&ldquo; nennt die Korrektur.'
+        LegendNotConfigured = 'Keine wirksame GPO setzt den Wert. Es gilt dann der Betriebssystem-Standard oder eine lokale Einstellung. Im Score z&auml;hlt das als nicht erf&uuml;llt.'
+        LegendAccepted = 'Die Pr&uuml;fung ist nicht erf&uuml;llt (Abweichung oder nicht konfiguriert), die Abweichung ist aber <b>bewusst gewollt</b> und im <b>Abweichungsregister</b> dokumentiert (CSV-Datei, die beim Lauf mit <code>-DeviationFile</code> angegeben wird), mit Begr&uuml;ndung, Freigabe und optionalem Ablaufdatum, zum Beispiel weil eine Anwendung den Sollwert nicht verkraftet. Im Score z&auml;hlt sie als erf&uuml;llt. Der Bericht zeigt Begr&uuml;ndung und in Klammern die freigebende Person. Ein abgelaufener Eintrag z&auml;hlt nicht mehr.<br><b>Wo hinterlegen?</b> In einer CSV-Datei (Abweichungsregister) mit den Spalten <code>RuleId;Reason;Target;Profile;ApprovedBy;ExpiresOn</code>. Die <code>RuleId</code> steht im Bericht unter dem Titel der Pr&uuml;fung, <code>Reason</code> ist die Begr&uuml;ndung, <code>Target</code> und <code>Profile</code> grenzen ein (leer oder * = alle), <code>ApprovedBy</code> und <code>ExpiresOn</code> sind optional. Die Datei geben Sie beim Lauf an: <code>New-GPODocumentation -Benchmark -DeviationFile .\abweichungen.csv</code> oder <code>Invoke-GPOSecurityBenchmark -RunPath ... -DeviationFile .\abweichungen.csv</code> (Stapelbetrieb: <code>deviationFile</code>). Vorlage: <code>Examples\benchmark-deviations.sample.csv</code>.'
+        LegendSystem = 'Der Wert, den das System selbst hat (gelesen mit secedit, auditpol, Registry und Dienste-Abfrage), gepr&uuml;ft gegen denselben Sollwert. <b>am System best&auml;tigt</b>: GPO und System erf&uuml;llen die Pr&uuml;fung. <b>GPO wirkt am System nicht</b>: die GPO erf&uuml;llt sie, das System nicht (zum Beispiel GPO nicht angewendet, noch nicht aktualisiert oder lokal &uuml;berschrieben). <b>System besser als die GPO</b>: das System erf&uuml;llt sie, die GPO nicht (Standardwert oder lokale Einstellung). <b>L&uuml;cke best&auml;tigt</b>: beide erf&uuml;llen sie nicht. Domain Controller zeigen die Kontorichtlinie der Dom&auml;ne, Member Server ihre lokale.'
+        LegendSummary = 'So lesen Sie diesen Bericht: Status und Farben'
+        ColStatus = 'Status'; ColBarColor = 'Balkenfarbe'; ColMeaning = 'Bedeutung'
+        LegendNote = 'Kritikalit&auml;t: Hoch z&auml;hlt dreifach, Mittel zweifach, Niedrig einfach im Score. &bdquo;Bedingt&ldquo; hei&szlig;t: die wirksame GPO hat einen Filter (Sicherheitsfilterung oder WMI-Filter), ob sie wirkt, h&auml;ngt vom einzelnen System ab.'
+        LegendNoAccepted = ' <b>In diesem Bericht ist keine begr&uuml;ndete Abweichung hinterlegt</b> (kein Abweichungsregister angegeben oder alle Eintr&auml;ge abgelaufen), deshalb bleibt dieser Status leer.'
+        H2Overview = 'Ergebnis auf einen Blick'; ColSystem = 'System'; ColRole = 'Rolle'
+        ScoreNote = 'Score = gewichteter Anteil erf&uuml;llter (und begr&uuml;ndet akzeptierter) Pr&uuml;fungen an allen Pr&uuml;fungen; nicht konfigurierte z&auml;hlen als nicht erf&uuml;llt. Note: A ab 90, B ab 75, C ab 60, D ab 40, sonst E.'
+        H2Cards = 'Bewertung je System und Profil'; OnlyConfigured = 'Nur Konfiguriertes: '; ChecksSuffix = ' Pr&uuml;fungen'
+        CardPass = 'erf&uuml;llt'; CardFail = 'Abweichung'; CardNotConfigured = 'nicht konfiguriert'; CardAccepted = 'begr&uuml;ndete Abweichung'
+        CardConditional = '{0} bedingt (GPO mit Filter)'; SystemRead = 'Am System gelesen: '; Drift = '<b>{0}</b> GPO-Einstellungen wirken am System nicht'
+        SystemNotRead = 'Der Ist-Zustand am System konnte nicht gelesen werden (siehe Spalte &bdquo;Am System&ldquo;).'
+        SearchPlaceholder = 'Pr&uuml;fung, Kategorie, GPO, Wert ...'; Profile = 'Profil'; System = 'System'; ScopeTitle = 'Status-Zahlen und Tabellen beziehen sich nur auf die Auswahl'
+        All = 'Alle'; StatusLabel = 'Status:'; SeverityLabel = 'Kritikalit&auml;t:'
+        TitleFail = 'Eine wirksame GPO setzt einen anderen Wert als gefordert'; TitleNotConfigured = 'Keine wirksame GPO setzt den Wert'
+        TitleAccepted = 'Nicht erf&uuml;llt, aber bewusst gewollt und im Abweichungsregister dokumentiert (-DeviationFile); z&auml;hlt als erf&uuml;llt'
+        TitlePass = 'Eine wirksame GPO setzt den Wert wie gefordert'
+        JsOf = ' von '; JsShown = 'angezeigt'; JsChecksShown = ' Pr\u00fcfungen angezeigt'
+        H2Details = 'Details'; H3Categories = 'Kategorien'
+        ColCheck = 'Pr&uuml;fung'; ColCategory = 'Kategorie'; ColSeverity = 'Kritikalit&auml;t'; ColExpected = 'Soll'; ColActual = 'Ist'
+        ColSystemValue = 'Am System'; ColGpo = 'Wirksame GPO'; ColRecommendation = 'Empfehlung'
+        Overridden = '&uuml;berstimmt: '; CondGpo = 'bedingt: GPO mit Filter'; Justification = 'Begr&uuml;ndung: '
+        H3Open = 'Abweichungen und nicht konfigurierte Einstellungen ('; NoDeviations = 'Keine Abweichungen.'; NoneText = 'Keine.'
+        DoneSummary = 'Erf&uuml;llte und begr&uuml;ndet akzeptierte Pr&uuml;fungen ('
+        RemediationPrefix = 'Sollwert setzen: '; BasisMap = @()
+        H2Bsi = 'BSI IT-Grundschutz: Anforderungen'
+        BsiIntro = '<p class="muted small">Die Kennungen folgen dem IT-Grundschutz-Kompendium des BSI: <b>SYS</b> und <b>APP</b> sind die Schichten (IT-Systeme, Anwendungen), die Zahlen benennen den Baustein, <b>A</b> mit Nummer ist eine Anforderung des Bausteins (zum Beispiel SYS.1.2.3.A3 = Anforderung 3 des Bausteins SYS.1.2.3). Die Anforderungen sind zum gro&szlig;en Teil konzept- und prozessbezogen. Bewertet wird nur der Teil, den eine Gruppenrichtlinie zeigt. &bdquo;Technisch erf&uuml;llt&ldquo; hei&szlig;t: die gepr&uuml;ften GPO-Einstellungen stimmen, der Rest ist anderweitig nachzuweisen. &bdquo;Manuell nachzuweisen&ldquo; ist keine Abweichung, sondern nicht aus GPOs bewertbar. Stufen: Basis = MUSS, Standard = SOLLTE, Erh&ouml;ht = bei erh&ouml;htem Schutzbedarf.</p>'
+        ColBlock = 'Baustein'; ColBlockName = 'Name'; ColLayer = 'Schicht'; ColSubject = 'Gegenstand'
+        BsiTargetSummary = ' &ndash; {0} von {1} Anforderungen aus GPOs bewertbar, {2} davon technisch erf&uuml;llt'
+        H4Block = 'Baustein '; ColRequirement = 'Anforderung'; ColLevel = 'Stufe'; ColChecksMet = 'Pr&uuml;fungen erf&uuml;llt'; ColHint = 'Hinweis'; BsiOf = '{0} von {1}'
+        BsiMet = 'Erf&uuml;llt'; BsiTechnicallyMet = 'Technisch erf&uuml;llt'; BsiDeviation = 'Abweichung'; BsiNotConfigured = 'Nicht konfiguriert'; BsiManual = 'Manuell nachzuweisen'
+        LevelB = 'Basis'; LevelS = 'Standard'; LevelH = 'Erh&ouml;ht'
+        H2Method = 'Methodik und Grenzen'; MethodBasis = 'Grundlage:'
+        MethodEffective = '<li><b>Wirksame Richtlinie:</b> Je System werden die GPOs nach Rangfolge ausgewertet; die erste GPO, die eine Einstellung setzt, gewinnt. Bei Computern flie&szlig;en Sicherheitsfilterung, deaktivierte Computerkonfiguration und (optional) WMI-Filter ein, bei OUs gelten gefilterte GPOs als bedingt. Site-Links werden nicht ber&uuml;cksichtigt.</li>'
+        MethodAccount = '<li><b>Kontorichtlinien</b> von Domain Controllern z&auml;hlen nur aus GPOs, die an der Dom&auml;ne verkn&uuml;pft sind.</li>'
+        MethodWeight = '<li><b>Gewichtung:</b> Hoch = 3, Mittel = 2, Niedrig = 1. Der Score z&auml;hlt nicht konfigurierte Pr&uuml;fungen als nicht erf&uuml;llt; &bdquo;Nur Konfiguriertes&ldquo; l&auml;sst sie weg.</li>'
+        MethodAccepted = '<li><b>Begr&uuml;ndete Abweichungen</b> (Abweichungsregister) z&auml;hlen als erf&uuml;llt und stehen mit Begr&uuml;ndung im Bericht.</li>'
+        MethodSystem = '<li><b>Am System gelesen:</b> Kontorichtlinie, Benutzerrechte und Kerberos-Richtlinie mit <code>secedit</code>, die erweiterte &Uuml;berwachungsrichtlinie mit <code>auditpol</code> (&uuml;ber die GUID der Unterkategorie, unabh&auml;ngig von der Anzeigesprache), Registry-Werte und Dienste direkt. Das ist eine Momentaufnahme des gelesenen Systems; eine nicht gelesene Zeile bleibt beim GPO-Ergebnis.</li>'
+        MethodCsv = '<li>Alle Ergebnisse stehen zus&auml;tzlich als CSV f&uuml;r Excel und Pivot-Tabellen bereit (BenchmarkResults.csv, BenchmarkScores.csv).</li>'
+    }
+    if ($Language -eq 'de') { return $de }
+
+    $en = $de.Clone()
+    $translation = @{
+        HtmlLang = 'en'; Created = 'Created: '; Customer = 'Customer: '
+        NoticeIntro = '<b>Note:</b> This assessment checks what the Group Policies that apply to the system configure. It is a technical pre-check and not a certified audit (for example CIS-CAT or a DISA STIG check). &ldquo;Not configured&rdquo; only means that no GPO sets the value: the operating system default or a local setting can still be secure. '
+        NoticeSystem = 'In addition, the actual state of the computers was read from the system (secedit, auditpol, registry, services): the column &ldquo;On the system&rdquo; shows it and whether the GPO takes effect there.'
+        NoticeNoSystem = 'This check does not show the actual state of a system.'
+        StatusPass = 'Met'; StatusFail = 'Deviation'; StatusNotConfigured = 'Not configured'; StatusAccepted = 'Justified deviation'
+        SevHigh = 'High'; SevMedium = 'Medium'; SevLow = 'Low'
+        ConsConfirmed = 'confirmed on the system'; ConsDrift = 'GPO has no effect on the system'; ConsSystemBetter = 'system better than the GPO'; ConsGap = 'gap confirmed'
+        ColGreen = 'green'; ColRed = 'red'; ColGrey = 'grey'; ColBlue = 'blue'
+        LegendPass = 'An effective GPO sets the value as required.'
+        LegendFail = 'An effective GPO sets a different value than required. Action is needed; the column &ldquo;Recommendation&rdquo; names the correction.'
+        LegendNotConfigured = 'No effective GPO sets the value. The operating system default or a local setting applies then. In the score this counts as not met.'
+        LegendAccepted = 'The check is not met (deviation or not configured), but the deviation is <b>intended</b> and documented in the <b>deviation register</b> (a CSV file that is given with <code>-DeviationFile</code> when the run starts), with justification, approval and an optional expiry date, for example because an application cannot tolerate the desired value. In the score it counts as met. The report shows the justification and, in brackets, the approving person. An expired entry no longer counts.<br><b>Where to store it?</b> In a CSV file (deviation register) with the columns <code>RuleId;Reason;Target;Profile;ApprovedBy;ExpiresOn</code>. The <code>RuleId</code> is shown in the report below the title of the check, <code>Reason</code> is the justification, <code>Target</code> and <code>Profile</code> narrow it down (empty or * = all), <code>ApprovedBy</code> and <code>ExpiresOn</code> are optional. You give the file when you run: <code>New-GPODocumentation -Benchmark -DeviationFile .\deviations.csv</code> or <code>Invoke-GPOSecurityBenchmark -RunPath ... -DeviationFile .\deviations.csv</code> (batch mode: <code>deviationFile</code>). Template: <code>Examples\benchmark-deviations.sample.csv</code>.'
+        LegendSystem = 'The value the system itself has (read with secedit, auditpol, registry and service queries), checked against the same desired value. <b>confirmed on the system</b>: GPO and system meet the check. <b>GPO has no effect on the system</b>: the GPO meets it, the system does not (for example GPO not applied, not yet refreshed or overridden locally). <b>system better than the GPO</b>: the system meets it, the GPO does not (default value or local setting). <b>gap confirmed</b>: neither meets it. Domain controllers show the account policy of the domain, member servers their local one.'
+        LegendSummary = 'How to read this report: status and colors'
+        ColStatus = 'Status'; ColBarColor = 'Bar color'; ColMeaning = 'Meaning'
+        LegendNote = 'Severity: High counts three times, Medium twice, Low once in the score. &ldquo;Conditional&rdquo; means: the effective GPO has a filter (security filtering or WMI filter); whether it applies depends on the individual system.'
+        LegendNoAccepted = ' <b>This report contains no justified deviation</b> (no deviation register given or all entries expired), so this status stays empty.'
+        H2Overview = 'Result at a glance'; ColSystem = 'System'; ColRole = 'Role'
+        ScoreNote = 'Score = weighted share of met (and justifiably accepted) checks among all checks; not configured counts as not met. Grade: A from 90, B from 75, C from 60, D from 40, otherwise E.'
+        H2Cards = 'Rating per system and profile'; OnlyConfigured = 'Configured only: '; ChecksSuffix = ' checks'
+        CardPass = 'met'; CardFail = 'deviation'; CardNotConfigured = 'not configured'; CardAccepted = 'justified deviation'
+        CardConditional = '{0} conditional (GPO with filter)'; SystemRead = 'Read from the system: '; Drift = '<b>{0}</b> GPO settings have no effect on the system'
+        SystemNotRead = 'The actual state could not be read from the system (see column &ldquo;On the system&rdquo;).'
+        SearchPlaceholder = 'Check, category, GPO, value ...'; Profile = 'Profile'; System = 'System'; ScopeTitle = 'Status counts and tables refer to the selection only'
+        All = 'All'; StatusLabel = 'Status:'; SeverityLabel = 'Severity:'
+        TitleFail = 'An effective GPO sets a different value than required'; TitleNotConfigured = 'No effective GPO sets the value'
+        TitleAccepted = 'Not met, but intended and documented in the deviation register (-DeviationFile); counts as met'
+        TitlePass = 'An effective GPO sets the value as required'
+        JsOf = ' of '; JsShown = 'shown'; JsChecksShown = ' checks shown'
+        H2Details = 'Details'; H3Categories = 'Categories'
+        ColCheck = 'Check'; ColCategory = 'Category'; ColSeverity = 'Severity'; ColExpected = 'Desired'; ColActual = 'Actual'
+        ColSystemValue = 'On the system'; ColGpo = 'Effective GPO'; ColRecommendation = 'Recommendation'
+        Overridden = 'overridden: '; CondGpo = 'conditional: GPO with filter'; Justification = 'Justification: '
+        H3Open = 'Deviations and settings that are not configured ('; NoDeviations = 'No deviations.'; NoneText = 'None.'
+        DoneSummary = 'Met and justifiably accepted checks ('
+        RemediationPrefix = 'Set the desired value: '
+        BasisMap = @(
+            , @('Computer: Modell aus dem AD mit Sicherheitsfilterung und WMI-Filter', 'Computer: model from AD with security filtering and WMI filter')
+            , @('Computer: Modell aus dem AD mit Sicherheitsfilterung (WMI-Filter nicht ausgewertet)', 'Computer: model from AD with security filtering (WMI filter not evaluated)')
+            , @('OU: Modell aus den Verkn&uuml;pfungen (GPOs mit Sicherheits- oder WMI-Filter z&auml;hlen als bedingt)', 'OU: model from the links (GPOs with security or WMI filter count as conditional)')
+            , @('; Ist-Zustand am System gelesen (secedit, auditpol, Registry, Dienste)', '; actual state read from the system (secedit, auditpol, registry, services)')
+            , @('; Ist-Zustand am System konnte nicht gelesen werden', '; actual state could not be read from the system')
+        )
+        H2Bsi = 'BSI IT-Grundschutz: requirements'
+        BsiIntro = '<p class="muted small">The identifiers follow the IT-Grundschutz Compendium of the BSI: <b>SYS</b> and <b>APP</b> are the layers (IT systems, applications), the numbers name the building block, <b>A</b> with a number is a requirement of the building block (for example SYS.1.2.3.A3 = requirement 3 of building block SYS.1.2.3). Most requirements relate to concepts and processes. Only the part that a Group Policy shows is rated. &ldquo;Technically met&rdquo; means: the checked GPO settings are correct, the rest has to be shown otherwise. &ldquo;To be shown manually&rdquo; is not a deviation but cannot be rated from GPOs. Levels: Basic = MUST, Standard = SHOULD, Elevated = for elevated protection needs.</p>'
+        ColBlock = 'Building block'; ColBlockName = 'Name'; ColLayer = 'Layer'; ColSubject = 'Subject'
+        BsiTargetSummary = ' &ndash; {0} of {1} requirements can be rated from GPOs, {2} of them technically met'
+        H4Block = 'Building block '; ColRequirement = 'Requirement'; ColLevel = 'Level'; ColChecksMet = 'Checks met'; ColHint = 'Hint'; BsiOf = '{0} of {1}'
+        BsiMet = 'Met'; BsiTechnicallyMet = 'Technically met'; BsiDeviation = 'Deviation'; BsiNotConfigured = 'Not configured'; BsiManual = 'To be shown manually'
+        LevelB = 'Basic'; LevelS = 'Standard'; LevelH = 'Elevated'
+        H2Method = 'Method and limits'; MethodBasis = 'Basis:'
+        MethodEffective = '<li><b>Effective policy:</b> For each system the GPOs are evaluated by precedence; the first GPO that sets a setting wins. For computers, security filtering, a disabled computer configuration and (optionally) WMI filters are taken into account; for OUs, filtered GPOs count as conditional. Site links are not considered.</li>'
+        MethodAccount = '<li><b>Account policies</b> of domain controllers count only from GPOs linked at the domain.</li>'
+        MethodWeight = '<li><b>Weighting:</b> High = 3, Medium = 2, Low = 1. The score counts checks that are not configured as not met; &ldquo;Configured only&rdquo; leaves them out.</li>'
+        MethodAccepted = '<li><b>Justified deviations</b> (deviation register) count as met and appear in the report with their justification.</li>'
+        MethodSystem = '<li><b>Read from the system:</b> account policy, user rights and Kerberos policy with <code>secedit</code>, the advanced audit policy with <code>auditpol</code> (by the GUID of the subcategory, independent of the display language), registry values and services directly. This is a snapshot of the system that was read; a row that was not read keeps the GPO result.</li>'
+        MethodCsv = '<li>All results are also available as CSV for Excel and pivot tables (BenchmarkResults.csv, BenchmarkScores.csv).</li>'
+    }
+    foreach ($key in $translation.Keys) { $en[$key] = $translation[$key] }
+    $en
+}
+
 function New-GPOBenchmarkPage {
     <#
     .SYNOPSIS
@@ -8584,49 +8728,49 @@ function New-GPOBenchmarkPage {
     )
 
     $e = { param($t) ConvertTo-HtmlText $t }
-    $statusLabel = @{ Pass = 'Erf&uuml;llt'; Fail = 'Abweichung'; NotConfigured = 'Nicht konfiguriert'; Accepted = 'Begr&uuml;ndete Abweichung' }
-    $severityLabel = @{ High = 'Hoch'; Medium = 'Mittel'; Low = 'Niedrig' }
+    $language = if ($Info.ContainsKey('Language') -and $Info.Language) { [string]$Info.Language } else { 'de' }
+    $tx = Get-GPOBenchmarkText -Language $language
+    $statusLabel = @{ Pass = $tx.StatusPass; Fail = $tx.StatusFail; NotConfigured = $tx.StatusNotConfigured; Accepted = $tx.StatusAccepted }
+    $severityLabel = @{ High = $tx.SevHigh; Medium = $tx.SevMedium; Low = $tx.SevLow }
     $roleLabel = @{ DomainController = 'Domain Controller'; MemberServer = 'Member Server' }
     $gradeClass = { param($g) if ($g -in 'A', 'B', 'C', 'D', 'E') { "g$g" } else { 'gX' } }
     $overall = @($Score | Where-Object { $_.Category -eq '(All)' })
     $profiles = @($overall | ForEach-Object { $_.Profile } | Select-Object -Unique)
     $hasSystem = @($Result | Where-Object { $_.PSObject.Properties['SystemStatus'] }).Count -gt 0
-    $consistencyLabel = @{ Confirmed = 'am System best&auml;tigt'; Drift = 'GPO wirkt am System nicht'; SystemBetter = 'System besser als die GPO'; Gap = 'L&uuml;cke best&auml;tigt' }
+    $consistencyLabel = @{ Confirmed = $tx.ConsConfirmed; Drift = $tx.ConsDrift; SystemBetter = $tx.ConsSystemBetter; Gap = $tx.ConsGap }
     $sb = [System.Text.StringBuilder]::new()
 
     $title = 'Security Benchmark ' + [string]$Info.Domain
     [void]$sb.AppendLine('<div class="hero"><div class="wrap">')
     [void]$sb.AppendLine('<h1>' + (& $e $title) + '</h1>')
-    $meta = @('Erstellt: ' + (& $e $Info.Generated), 'GPODocumentation ' + (& $e $Info.Version))
-    if ($Info.CustomerName) { $meta = @('Kunde: ' + (& $e $Info.CustomerName)) + $meta }
+    $meta = @($tx.Created + (& $e $Info.Generated), 'GPODocumentation ' + (& $e $Info.Version))
+    if ($Info.CustomerName) { $meta = @($tx.Customer + (& $e $Info.CustomerName)) + $meta }
     [void]$sb.AppendLine('<div class="meta">' + ($meta -join ' &middot; ') + '</div>')
     [void]$sb.AppendLine('</div></div><div class="wrap">')
     $toolbarAt = $sb.Length
-    [void]$sb.AppendLine('<div class="notice"><b>Hinweis:</b> Diese Auswertung pr&uuml;ft, was die auf das System wirkenden Gruppenrichtlinien konfigurieren. ' +
-        'Sie ist eine technische Vorpr&uuml;fung und kein zertifiziertes Audit (zum Beispiel CIS-CAT oder DISA-STIG-Pr&uuml;fung). ' +
-        '&bdquo;Nicht konfiguriert&ldquo; hei&szlig;t nur, dass keine GPO den Wert setzt: der Betriebssystem-Standard oder eine lokale Einstellung kann trotzdem sicher sein. ' +
-        $(if ($hasSystem) { 'Zus&auml;tzlich wurde der Ist-Zustand der Computer am System gelesen (secedit, auditpol, Registry, Dienste): die Spalte &bdquo;Am System&ldquo; zeigt ihn und ob die GPO dort wirkt.' } else { 'Den tats&auml;chlichen Ist-Zustand eines Systems zeigt diese Pr&uuml;fung nicht.' }) + '</div>')
+    [void]$sb.AppendLine('<div class="notice">' + $tx.NoticeIntro +
+        $(if ($hasSystem) { $tx.NoticeSystem } else { $tx.NoticeNoSystem }) + '</div>')
 
     # Legend: what the statuses and the bar colors mean
     $acceptedTotal = @($Result | Where-Object { $_.Status -eq 'Accepted' }).Count
     $legendRows = @(
-        , @('<span class="st st-Pass">Erf&uuml;llt</span>', 'gr&uuml;n', 'Eine wirksame GPO setzt den Wert wie gefordert.')
-        , @('<span class="st st-Fail">Abweichung</span>', 'rot', 'Eine wirksame GPO setzt einen anderen Wert als gefordert. Hier besteht Handlungsbedarf, die Spalte &bdquo;Empfehlung&ldquo; nennt die Korrektur.')
-        , @('<span class="st st-NotConfigured">Nicht konfiguriert</span>', 'grau', 'Keine wirksame GPO setzt den Wert. Es gilt dann der Betriebssystem-Standard oder eine lokale Einstellung. Im Score z&auml;hlt das als nicht erf&uuml;llt.')
-        , @('<span class="st st-Accepted">Begr&uuml;ndete Abweichung</span>', 'blau', 'Die Pr&uuml;fung ist nicht erf&uuml;llt (Abweichung oder nicht konfiguriert), die Abweichung ist aber <b>bewusst gewollt</b> und im <b>Abweichungsregister</b> dokumentiert (CSV-Datei, die beim Lauf mit <code>-DeviationFile</code> angegeben wird), mit Begr&uuml;ndung, Freigabe und optionalem Ablaufdatum, zum Beispiel weil eine Anwendung den Sollwert nicht verkraftet. Im Score z&auml;hlt sie als erf&uuml;llt. Der Bericht zeigt Begr&uuml;ndung und in Klammern die freigebende Person. Ein abgelaufener Eintrag z&auml;hlt nicht mehr.<br><b>Wo hinterlegen?</b> In einer CSV-Datei (Abweichungsregister) mit den Spalten <code>RuleId;Reason;Target;Profile;ApprovedBy;ExpiresOn</code>. Die <code>RuleId</code> steht im Bericht unter dem Titel der Pr&uuml;fung, <code>Reason</code> ist die Begr&uuml;ndung, <code>Target</code> und <code>Profile</code> grenzen ein (leer oder * = alle), <code>ApprovedBy</code> und <code>ExpiresOn</code> sind optional. Die Datei geben Sie beim Lauf an: <code>New-GPODocumentation -Benchmark -DeviationFile .\abweichungen.csv</code> oder <code>Invoke-GPOSecurityBenchmark -RunPath ... -DeviationFile .\abweichungen.csv</code> (Stapelbetrieb: <code>deviationFile</code>). Vorlage: <code>Examples\benchmark-deviations.sample.csv</code>.')
+        , @(('<span class="st st-Pass">' + $tx.StatusPass + '</span>'), $tx.ColGreen, $tx.LegendPass)
+        , @(('<span class="st st-Fail">' + $tx.StatusFail + '</span>'), $tx.ColRed, $tx.LegendFail)
+        , @(('<span class="st st-NotConfigured">' + $tx.StatusNotConfigured + '</span>'), $tx.ColGrey, $tx.LegendNotConfigured)
+        , @(('<span class="st st-Accepted">' + $tx.StatusAccepted + '</span>'), $tx.ColBlue, $tx.LegendAccepted)
     )
     if ($hasSystem) {
-        $legendRows += , @('<b>Am System</b>', '-', 'Der Wert, den das System selbst hat (gelesen mit secedit, auditpol, Registry und Dienste-Abfrage), gepr&uuml;ft gegen denselben Sollwert. <b>am System best&auml;tigt</b>: GPO und System erf&uuml;llen die Pr&uuml;fung. <b>GPO wirkt am System nicht</b>: die GPO erf&uuml;llt sie, das System nicht (zum Beispiel GPO nicht angewendet, noch nicht aktualisiert oder lokal &uuml;berschrieben). <b>System besser als die GPO</b>: das System erf&uuml;llt sie, die GPO nicht (Standardwert oder lokale Einstellung). <b>L&uuml;cke best&auml;tigt</b>: beide erf&uuml;llen sie nicht. Domain Controller zeigen die Kontorichtlinie der Dom&auml;ne, Member Server ihre lokale.')
+        $legendRows += , @(('<b>' + $tx.ColSystemValue + '</b>'), '-', $tx.LegendSystem)
     }
-    [void]$sb.AppendLine('<details><summary>So lesen Sie diesen Bericht: Status und Farben</summary>')
-    [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Status', 'Balkenfarbe', 'Bedeutung' -Row $legendRows -ColumnWidth '20%', '10%', '70%'))
-    $legendNote = '<p class="small muted">Kritikalit&auml;t: Hoch z&auml;hlt dreifach, Mittel zweifach, Niedrig einfach im Score. &bdquo;Bedingt&ldquo; hei&szlig;t: die wirksame GPO hat einen Filter (Sicherheitsfilterung oder WMI-Filter), ob sie wirkt, h&auml;ngt vom einzelnen System ab.'
-    if ($acceptedTotal -eq 0) { $legendNote += ' <b>In diesem Bericht ist keine begr&uuml;ndete Abweichung hinterlegt</b> (kein Abweichungsregister angegeben oder alle Eintr&auml;ge abgelaufen), deshalb bleibt dieser Status leer.' }
+    [void]$sb.AppendLine('<details><summary>' + $tx.LegendSummary + '</summary>')
+    [void]$sb.AppendLine((ConvertTo-HtmlTable -Header $tx.ColStatus, $tx.ColBarColor, $tx.ColMeaning -Row $legendRows -ColumnWidth '20%', '10%', '70%'))
+    $legendNote = '<p class="small muted">' + $tx.LegendNote
+    if ($acceptedTotal -eq 0) { $legendNote += $tx.LegendNoAccepted }
     [void]$sb.AppendLine($legendNote + '</p></details>')
 
     # Overview matrix
-    [void]$sb.AppendLine('<h2>Ergebnis auf einen Blick</h2>')
-    $head = '<tr><th>System</th><th>Rolle</th>' + (($profiles | ForEach-Object { '<th style="text-align:center">' + (& $e $_) + '</th>' }) -join '') + '</tr>'
+    [void]$sb.AppendLine('<h2>' + $tx.H2Overview + '</h2>')
+    $head = '<tr><th>' + $tx.ColSystem + '</th><th>' + $tx.ColRole + '</th>' + (($profiles | ForEach-Object { '<th style="text-align:center">' + (& $e $_) + '</th>' }) -join '') + '</tr>'
     [void]$sb.AppendLine('<table class="matrix">' + $head)
     foreach ($t in $Target) {
         $cells = foreach ($p in $profiles) {
@@ -8636,10 +8780,10 @@ function New-GPOBenchmarkPage {
         [void]$sb.AppendLine('<tr><td><b>' + (& $e $t.Name) + '</b> <span class="tag">' + (& $e $t.Kind) + '</span></td><td>' + $roleLabel[$t.Role] + '</td>' + ($cells -join '') + '</tr>')
     }
     [void]$sb.AppendLine('</table>')
-    [void]$sb.AppendLine('<p class="muted small">Score = gewichteter Anteil erf&uuml;llter (und begr&uuml;ndet akzeptierter) Pr&uuml;fungen an allen Pr&uuml;fungen; nicht konfigurierte z&auml;hlen als nicht erf&uuml;llt. Note: A ab 90, B ab 75, C ab 60, D ab 40, sonst E.</p>')
+    [void]$sb.AppendLine('<p class="muted small">' + $tx.ScoreNote + '</p>')
 
     # Scorecards
-    [void]$sb.AppendLine('<h2>Bewertung je System und Profil</h2><div class="cards">')
+    [void]$sb.AppendLine('<h2>' + $tx.H2Cards + '</h2><div class="cards">')
     foreach ($t in $Target) {
         foreach ($p in $profiles) {
             $s = $overall | Where-Object { $_.Target -eq $t.Name -and $_.Profile -eq $p } | Select-Object -First 1
@@ -8649,18 +8793,20 @@ function New-GPOBenchmarkPage {
             $conditional = @($Result | Where-Object { $_.Target -eq $t.Name -and $_.Profile -eq $p -and $_.Conditional }).Count
             $ringValue = if ($null -ne $s.Score) { Format-GPOBenchmarkScore $s.Score -Invariant } else { '0' }
             [void]$sb.AppendLine('<div class="card"><h3>' + (& $e $t.Name) + ' &ndash; ' + (& $e $p) + '</h3>')
-            [void]$sb.AppendLine('<div class="sub">' + $roleLabel[$t.Role] + ' &middot; ' + $t.Basis + '</div>')
+            $basis = [string]$t.Basis
+            foreach ($pair in $tx.BasisMap) { $basis = $basis.Replace($pair[0], $pair[1]) }
+            [void]$sb.AppendLine('<div class="sub">' + $roleLabel[$t.Role] + ' &middot; ' + $basis + '</div>')
             [void]$sb.AppendLine('<div class="score"><div class="ring" style="--p:' + $ringValue + ';--c:' +
                 $(switch ($s.Grade) { 'A' { '#2e7d32' } 'B' { '#689f38' } 'C' { '#f9a825' } 'D' { '#ef6c00' } 'E' { '#c62828' } default { '#9aa5b1' } }) + '"><span>' +
                 (Format-GPOBenchmarkScore $s.Score) + '</span></div><div><span class="grade ' + (& $gradeClass $s.Grade) + '">' + $s.Grade + '</span>' +
-                '<div class="small muted" style="margin-top:6px">Nur Konfiguriertes: <b>' + (Format-GPOBenchmarkScore $s.ScoreConfigured) + ' %</b><br>' + $s.Checks + ' Pr&uuml;fungen</div></div></div>')
+                '<div class="small muted" style="margin-top:6px">' + $tx.OnlyConfigured + '<b>' + (Format-GPOBenchmarkScore $s.ScoreConfigured) + ' %</b><br>' + $s.Checks + $tx.ChecksSuffix + '</div></div></div>')
             [void]$sb.AppendLine('<div class="bar"><i class="p" style="width:' + (& $pct $s.Pass) + '%"></i><i class="a" style="width:' + (& $pct $s.Accepted) + '%"></i><i class="n" style="width:' + (& $pct $s.NotConfigured) + '%"></i><i class="f" style="width:' + (& $pct $s.Fail) + '%"></i></div>')
-            $legend = '<b>' + $s.Pass + '</b> erf&uuml;llt &middot; <b>' + $s.Fail + '</b> Abweichung &middot; <b>' + $s.NotConfigured + '</b> nicht konfiguriert &middot; <b>' + $s.Accepted + '</b> begr&uuml;ndete Abweichung'
-            if ($conditional -gt 0) { $legend += ' &middot; <span class="cond">' + $conditional + ' bedingt (GPO mit Filter)</span>' }
+            $legend = '<b>' + $s.Pass + '</b> ' + $tx.CardPass + ' &middot; <b>' + $s.Fail + '</b> ' + $tx.CardFail + ' &middot; <b>' + $s.NotConfigured + '</b> ' + $tx.CardNotConfigured + ' &middot; <b>' + $s.Accepted + '</b> ' + $tx.CardAccepted
+            if ($conditional -gt 0) { $legend += ' &middot; <span class="cond">' + ($tx.CardConditional -f $conditional) + '</span>' }
             $systemLine = ''
             if ($s.PSObject.Properties['SystemScore']) {
-                $systemLine = '<div class="legend">Am System gelesen: <b>' + (Format-GPOBenchmarkScore $s.SystemScore) + ' %</b> <span class="grade ' + (& $gradeClass $s.SystemGrade) + '">' + $s.SystemGrade + '</span>' +
-                $(if ([int]$s.Drift -gt 0) { ' &middot; <span class="cond"><b>' + $s.Drift + '</b> GPO-Einstellungen wirken am System nicht</span>' } else { '' }) + '</div>'
+                $systemLine = '<div class="legend">' + $tx.SystemRead + '<b>' + (Format-GPOBenchmarkScore $s.SystemScore) + ' %</b> <span class="grade ' + (& $gradeClass $s.SystemGrade) + '">' + $s.SystemGrade + '</span>' +
+                $(if ([int]$s.Drift -gt 0) { ' &middot; <span class="cond">' + ($tx.Drift -f $s.Drift) + '</span>' } else { '' }) + '</div>'
             } elseif ($hasSystem -and $t.Kind -eq 'Computer') {
                 $systemLine = '<div class="legend cond">Der Ist-Zustand am System konnte nicht gelesen werden (siehe Spalte &bdquo;Am System&ldquo;).</div>'
             }
@@ -8673,25 +8819,25 @@ function New-GPOBenchmarkPage {
     $toolbarFrom = $sb.Length
     # Profile and system chips (only with more than one): the status counts below follow them, so they never mix profiles
     $scopeChips = ''
-    foreach ($g in @((, @('pr', 'Profil', @($profiles))), (, @('tg', 'System', @($Target | ForEach-Object { $_.Name }))))) {
+    foreach ($g in @((, @('pr', $tx.Profile, @($profiles))), (, @('tg', $tx.System, @($Target | ForEach-Object { $_.Name }))))) {
         $key, $caption, $values = $g[0]
         if (@($values).Count -lt 2) { continue }
-        $scopeChips += '<span class="fchips"><span class="lbl" title="Status-Zahlen und Tabellen beziehen sich nur auf die Auswahl">' + $caption + ':</span>' +
-            '<button class="chip on" data-g="' + $key + '" onclick="bSet(''' + $key + ''',''all'',this)">Alle</button>' +
+        $scopeChips += '<span class="fchips"><span class="lbl" title="' + $tx.ScopeTitle + '">' + $caption + ':</span>' +
+            '<button class="chip on" data-g="' + $key + '" onclick="bSet(''' + $key + ''',''all'',this)">' + $tx.All + '</button>' +
             ((@($values) | ForEach-Object { '<button class="chip" data-g="' + $key + '" data-v="' + (& $e $_) + '" onclick="bSet(''' + $key + ''',this.getAttribute(''data-v''),this)">' + (& $e $_) + '</button>' }) -join '') + '</span>'
     }
-    [void]$sb.AppendLine('<div class="toolbar"><input type="search" id="bq" placeholder="Pr&uuml;fung, Kategorie, GPO, Wert ..." oninput="bSet(''q'',this.value)">' + $scopeChips +
-        '<span class="fchips"><span class="lbl">Status:</span>' +
-        '<button class="chip on" data-g="st" onclick="bSet(''st'',''all'',this)" data-v="all" data-l="Alle">Alle (' + $Result.Count + ')</button>' +
-        '<button class="chip" data-g="st" title="Eine wirksame GPO setzt einen anderen Wert als gefordert" onclick="bSet(''st'',''Fail'',this)" data-v="Fail" data-l="Abweichung">Abweichung (' + @($Result | Where-Object { $_.Status -eq 'Fail' }).Count + ')</button>' +
-        '<button class="chip" data-g="st" title="Keine wirksame GPO setzt den Wert" onclick="bSet(''st'',''NotConfigured'',this)" data-v="NotConfigured" data-l="Nicht konfiguriert">Nicht konfiguriert (' + @($Result | Where-Object { $_.Status -eq 'NotConfigured' }).Count + ')</button>' +
-        '<button class="chip" data-g="st" title="Nicht erf&uuml;llt, aber bewusst gewollt und im Abweichungsregister dokumentiert (-DeviationFile); z&auml;hlt als erf&uuml;llt" onclick="bSet(''st'',''Accepted'',this)" data-v="Accepted" data-l="Begr&uuml;ndete Abweichung">Begr&uuml;ndete Abweichung (' + $acceptedTotal + ')</button>' +
-        '<button class="chip" data-g="st" title="Eine wirksame GPO setzt den Wert wie gefordert" onclick="bSet(''st'',''Pass'',this)" data-v="Pass" data-l="Erf&uuml;llt">Erf&uuml;llt (' + @($Result | Where-Object { $_.Status -eq 'Pass' }).Count + ')</button></span>' +
-        '<span class="fchips"><span class="lbl">Kritikalit&auml;t:</span>' +
-        '<button class="chip on" data-g="sev" onclick="bSet(''sev'',''all'',this)">Alle</button>' +
-        '<button class="chip" data-g="sev" onclick="bSet(''sev'',''High'',this)">Hoch</button>' +
-        '<button class="chip" data-g="sev" onclick="bSet(''sev'',''Medium'',this)">Mittel</button>' +
-        '<button class="chip" data-g="sev" onclick="bSet(''sev'',''Low'',this)">Niedrig</button></span>' +
+    [void]$sb.AppendLine('<div class="toolbar"><input type="search" id="bq" placeholder="' + $tx.SearchPlaceholder + '" oninput="bSet(''q'',this.value)">' + $scopeChips +
+        '<span class="fchips"><span class="lbl">' + $tx.StatusLabel + '</span>' +
+        '<button class="chip on" data-g="st" onclick="bSet(''st'',''all'',this)" data-v="all" data-l="' + $tx.All + '">' + $tx.All + ' (' + $Result.Count + ')</button>' +
+        '<button class="chip" data-g="st" title="' + $tx.TitleFail + '" onclick="bSet(''st'',''Fail'',this)" data-v="Fail" data-l="' + $tx.StatusFail + '">' + $tx.StatusFail + ' (' + @($Result | Where-Object { $_.Status -eq 'Fail' }).Count + ')</button>' +
+        '<button class="chip" data-g="st" title="' + $tx.TitleNotConfigured + '" onclick="bSet(''st'',''NotConfigured'',this)" data-v="NotConfigured" data-l="' + $tx.StatusNotConfigured + '">' + $tx.StatusNotConfigured + ' (' + @($Result | Where-Object { $_.Status -eq 'NotConfigured' }).Count + ')</button>' +
+        '<button class="chip" data-g="st" title="' + $tx.TitleAccepted + '" onclick="bSet(''st'',''Accepted'',this)" data-v="Accepted" data-l="' + $tx.StatusAccepted + '">' + $tx.StatusAccepted + ' (' + $acceptedTotal + ')</button>' +
+        '<button class="chip" data-g="st" title="' + $tx.TitlePass + '" onclick="bSet(''st'',''Pass'',this)" data-v="Pass" data-l="' + $tx.StatusPass + '">' + $tx.StatusPass + ' (' + @($Result | Where-Object { $_.Status -eq 'Pass' }).Count + ')</button></span>' +
+        '<span class="fchips"><span class="lbl">' + $tx.SeverityLabel + '</span>' +
+        '<button class="chip on" data-g="sev" onclick="bSet(''sev'',''all'',this)">' + $tx.All + '</button>' +
+        '<button class="chip" data-g="sev" onclick="bSet(''sev'',''High'',this)">' + $tx.SevHigh + '</button>' +
+        '<button class="chip" data-g="sev" onclick="bSet(''sev'',''Medium'',this)">' + $tx.SevMedium + '</button>' +
+        '<button class="chip" data-g="sev" onclick="bSet(''sev'',''Low'',this)">' + $tx.SevLow + '</button></span>' +
         '<span class="muted small" id="bcount"></span></div>')
     [void]$sb.AppendLine('<script>var BF={q:"",st:"all",sev:"all",pr:"all",tg:"all"};' +
         'function bSet(k,v,btn){if(k==="q"){BF.q=v.toLowerCase();}else{BF[k]=v;if(btn){var b=document.querySelectorAll(".chip[data-g="+k+"]");for(var i=0;i<b.length;i++){b[i].className="chip";}btn.className="chip on";}}bRun();}' +
@@ -8708,7 +8854,7 @@ function New-GPOBenchmarkPage {
         'var cs=document.querySelectorAll("#bench .cnt");for(var k=0;k<cs.length;k++){var c=cs[k],t=c.getAttribute("data-t"),p=c.parentNode;' +
         'var tb=p.tagName==="SUMMARY"?p.parentNode.querySelector("table"):p.nextElementSibling;var n=0;' +
         'if(tb&&tb.tagName==="TABLE"){for(var m=0;m<tb.rows.length;m++){if(!tb.rows[m].querySelector("th")&&tb.rows[m].style.display!=="none"){n++;}}}' +
-        'c.textContent=active?n+" von "+t:t;}' +
+        'c.textContent=active?n+"' + $tx.JsOf + '"+t:t;}' +
         'var cr=document.querySelectorAll("#bench .catrow"),KEY={p:"Pass",a:"Accepted",n:"NotConfigured",f:"Fail"};' +
         'for(var a=0;a<cr.length;a++){var row=cr[a],cat=row.getAttribute("data-cat"),bar=row.querySelector(".bar"),lab=row.lastChild,seg=bar.children;' +
         'if(!row.hasAttribute("data-o")){row.setAttribute("data-o",lab.innerHTML);}' +
@@ -8717,8 +8863,8 @@ function New-GPOBenchmarkPage {
         'for(var x=0;x<trs.length;x++){var tr=trs[x];if(tr.querySelector("th")||tr.cells.length<2||tr.cells[1].textContent!==cat){continue;}all++;if(tr.style.display==="none"){continue;}sh++;' +
         'for(var key in KEY){if(tr.querySelector(".st-"+KEY[key])){cn[key]++;}}}' +
         'for(var b2=0;b2<seg.length;b2++){seg[b2].style.width=(sh?100*cn[seg[b2].className]/sh:0)+"%";}' +
-        'lab.innerHTML="<b>"+sh+" von "+all+"</b> <span class=muted>angezeigt</span>";}' +
-        'document.getElementById("bcount").textContent=active||scoped?shown+" von "+total+" Pr\u00fcfungen angezeigt":"";}' +
+        'lab.innerHTML="<b>"+sh+"' + $tx.JsOf + '"+all+"</b> <span class=muted>' + $tx.JsShown + '</span>";}' +
+        'document.getElementById("bcount").textContent=active||scoped?shown+"' + $tx.JsOf + '"+total+"' + $tx.JsChecksShown + '":"";}' +
         'function bTb(){var t=document.querySelector(".toolbar");if(t){document.documentElement.style.setProperty("--tb",t.offsetHeight+"px");}}' +
         'window.addEventListener("load",bTb);window.addEventListener("resize",bTb);</script>')
     $toolbarHtml = $sb.ToString($toolbarFrom, $sb.Length - $toolbarFrom)
@@ -8726,7 +8872,7 @@ function New-GPOBenchmarkPage {
     [void]$sb.Insert($toolbarAt, $toolbarHtml)
 
     # Details per target and profile
-    [void]$sb.AppendLine('<h2>Details</h2><div id="bench">')
+    [void]$sb.AppendLine('<h2>' + $tx.H2Details + '</h2><div id="bench">')
     $first = $true
     foreach ($t in $Target) {
         foreach ($p in $profiles) {
@@ -8736,7 +8882,7 @@ function New-GPOBenchmarkPage {
             [void]$sb.AppendLine('<details' + $(if ($first) { ' open' } else { '' }) + ' data-prof="' + (& $e $p) + '" data-tgt="' + (& $e $t.Name) + '"><summary>' + (& $e $t.Name) + ' &ndash; ' + (& $e $p) + ' &nbsp;<span class="grade ' + (& $gradeClass $s.Grade) + '">' + $s.Grade + '</span> ' + (Format-GPOBenchmarkScore $s.Score) + ' %</summary>')
             $first = $false
 
-            [void]$sb.AppendLine('<h3>Kategorien</h3>')
+            [void]$sb.AppendLine('<h3>' + $tx.H3Categories + '</h3>')
             foreach ($c in @($Score | Where-Object { $_.Target -eq $t.Name -and $_.Profile -eq $p -and $_.Category -ne '(All)' } | Sort-Object Score, Category)) {
                 $n = [math]::Max(1, [int]$c.Checks)
                 $w = { param($v) [string]::Format([cultureinfo]::InvariantCulture, '{0:0.##}', (100.0 * $v / $n)) }
@@ -8749,11 +8895,16 @@ function New-GPOBenchmarkPage {
             $line = {
                 param($r)
                 $gpo = if ($r.SourceGpo) { & $e $r.SourceGpo } else { '<span class="muted">-</span>' }
-                if ($r.OverriddenGpo) { $gpo += '<div class="small muted">&uuml;berstimmt: ' + (& $e $r.OverriddenGpo) + '</div>' }
-                if ($r.Conditional) { $gpo += '<div class="small cond">bedingt: GPO mit Filter</div>' }
+                if ($r.OverriddenGpo) { $gpo += '<div class="small muted">' + $tx.Overridden + (& $e $r.OverriddenGpo) + '</div>' }
+                if ($r.Conditional) { $gpo += '<div class="small cond">' + $tx.CondGpo + '</div>' }
                 $hint = ''
-                if ($r.Remediation -and $r.Status -in 'Fail', 'NotConfigured') { $hint += & $e $r.Remediation }
-                if ($r.DeviationReason) { $hint += '<div class="small">Begr&uuml;ndung: ' + (& $e $r.DeviationReason) + '</div>' }
+                if ($r.Remediation -and $r.Status -in 'Fail', 'NotConfigured') {
+                    $remediation = [string]$r.Remediation
+                    $germanPrefix = 'Sollwert setzen: '
+                    if ($remediation.StartsWith($germanPrefix)) { $remediation = $tx.RemediationPrefix + $remediation.Substring($germanPrefix.Length) }
+                    $hint += & $e $remediation
+                }
+                if ($r.DeviationReason) { $hint += '<div class="small">' + $tx.Justification + (& $e $r.DeviationReason) + '</div>' }
                 if ($r.Note) { $hint += '<div class="small muted">' + (& $e $r.Note) + '</div>' }
                 $cells = @(
                     ('<b>' + (& $e $r.Title) + '</b><div class="small muted">' + (& $e $r.RuleId) + $(if ($r.Reference) { ' &middot; ' + (& $e $r.Reference) } else { '' }) + '</div>'),
@@ -8771,14 +8922,14 @@ function New-GPOBenchmarkPage {
                 }
                 $cells + @($gpo, $hint)
             }
-            $header = 'Pr&uuml;fung', 'Kategorie', 'Kritikalit&auml;t', 'Status', 'Soll', 'Ist', 'Wirksame GPO', 'Empfehlung'
-            if ($hasSystem) { $header = @($header[0..5]) + 'Am System' + @($header[6..7]) }
+            $header = $tx.ColCheck, $tx.ColCategory, $tx.ColSeverity, $tx.ColStatus, $tx.ColExpected, $tx.ColActual, $tx.ColGpo, $tx.ColRecommendation
+            if ($hasSystem) { $header = @($header[0..5]) + $tx.ColSystemValue + @($header[6..7]) }
             $open = @($rows | Where-Object { $_.Status -in 'Fail', 'NotConfigured' } | Sort-Object @{ Expression = { $rank[$_.Status] } }, @{ Expression = { -$_.Weight } }, Category, Title)
             $done = @($rows | Where-Object { $_.Status -in 'Pass', 'Accepted' } | Sort-Object Category, Title)
-            [void]$sb.AppendLine('<h3>Abweichungen und nicht konfigurierte Einstellungen (<span class="cnt" data-t="' + $open.Count + '">' + $open.Count + '</span>)</h3>')
-            [void]$sb.AppendLine((ConvertTo-HtmlTable -Header $header -Row @($open | ForEach-Object { , (& $line $_) }) -EmptyText 'Keine Abweichungen.'))
-            [void]$sb.AppendLine('<details><summary>Erf&uuml;llte und begr&uuml;ndet akzeptierte Pr&uuml;fungen (<span class="cnt" data-t="' + $done.Count + '">' + $done.Count + '</span>)</summary>')
-            [void]$sb.AppendLine((ConvertTo-HtmlTable -Header $header -Row @($done | ForEach-Object { , (& $line $_) }) -EmptyText 'Keine.'))
+            [void]$sb.AppendLine('<h3>' + $tx.H3Open + '<span class="cnt" data-t="' + $open.Count + '">' + $open.Count + '</span>)</h3>')
+            [void]$sb.AppendLine((ConvertTo-HtmlTable -Header $header -Row @($open | ForEach-Object { , (& $line $_) }) -EmptyText $tx.NoDeviations))
+            [void]$sb.AppendLine('<details><summary>' + $tx.DoneSummary + '<span class="cnt" data-t="' + $done.Count + '">' + $done.Count + '</span>)</summary>')
+            [void]$sb.AppendLine((ConvertTo-HtmlTable -Header $header -Row @($done | ForEach-Object { , (& $line $_) }) -EmptyText $tx.NoneText))
             [void]$sb.AppendLine('</details></details>')
         }
     }
@@ -8787,55 +8938,49 @@ function New-GPOBenchmarkPage {
 
     # BSI IT-Grundschutz: the requirements behind the checks of the profile BSI
     if ($Bsi.Count -gt 0) {
-        $bsiStatus = @{ Met = 'Erf&uuml;llt'; TechnicallyMet = 'Technisch erf&uuml;llt'; Deviation = 'Abweichung'; NotConfigured = 'Nicht konfiguriert'; Manual = 'Manuell nachzuweisen' }
-        $levelLabel = @{ B = 'Basis'; S = 'Standard'; H = 'Erh&ouml;ht' }
-        [void]$sb.AppendLine('<h2>BSI IT-Grundschutz: Anforderungen</h2>')
-        [void]$sb.AppendLine('<p class="muted small">Die Kennungen folgen dem IT-Grundschutz-Kompendium des BSI: <b>SYS</b> und <b>APP</b> sind die Schichten (IT-Systeme, Anwendungen), die Zahlen benennen den Baustein, ' +
-            '<b>A</b> mit Nummer ist eine Anforderung des Bausteins (zum Beispiel SYS.1.2.3.A3 = Anforderung 3 des Bausteins SYS.1.2.3). ' +
-            'Die Anforderungen sind zum gro&szlig;en Teil konzept- und prozessbezogen. Bewertet wird nur der Teil, den eine Gruppenrichtlinie zeigt. ' +
-            '&bdquo;Technisch erf&uuml;llt&ldquo; hei&szlig;t: die gepr&uuml;ften GPO-Einstellungen stimmen, der Rest ist anderweitig nachzuweisen. ' +
-            '&bdquo;Manuell nachzuweisen&ldquo; ist keine Abweichung, sondern nicht aus GPOs bewertbar. Stufen: Basis = MUSS, Standard = SOLLTE, Erh&ouml;ht = bei erh&ouml;htem Schutzbedarf.</p>')
+        $bsiStatus = @{ Met = $tx.BsiMet; TechnicallyMet = $tx.BsiTechnicallyMet; Deviation = $tx.BsiDeviation; NotConfigured = $tx.BsiNotConfigured; Manual = $tx.BsiManual }
+        $levelLabel = @{ B = $tx.LevelB; S = $tx.LevelS; H = $tx.LevelH }
+        $local = { param($row, $name) $alt = if ($language -eq 'en' -and $row.PSObject.Properties[$name + 'En']) { [string]$row.PSObject.Properties[$name + 'En'].Value } else { '' }; if ($alt) { $alt } else { [string]$row.$name } }
+        [void]$sb.AppendLine('<h2>' + $tx.H2Bsi + '</h2>')
+        [void]$sb.AppendLine($tx.BsiIntro)
         $blocks = @(Get-GPOBsiBlock)
         if ($blocks.Count -gt 0) {
-            $blockRows = @($blocks | ForEach-Object { , @(('<b>' + (& $e $_.Id) + '</b>'), (& $e $_.Name), (& $e $_.Layer), (& $e $_.Description)) })
-            [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Baustein', 'Name', 'Schicht', 'Gegenstand' -Row $blockRows -ColumnWidth '12%', '20%', '16%', '52%'))
+            $blockRows = @($blocks | ForEach-Object { , @(('<b>' + (& $e $_.Id) + '</b>'), (& $e $_.Name), (& $e (& $local $_ 'Layer')), (& $e (& $local $_ 'Description'))) })
+            [void]$sb.AppendLine((ConvertTo-HtmlTable -Header $tx.ColBlock, $tx.ColBlockName, $tx.ColLayer, $tx.ColSubject -Row $blockRows -ColumnWidth '12%', '20%', '16%', '52%'))
         }
         foreach ($t in $Target) {
             $own = @($Bsi | Where-Object { $_.Target -eq $t.Name })
             if ($own.Count -eq 0) { continue }
             $rated = @($own | Where-Object { $_.Status -ne 'Manual' }).Count
             $okCount = @($own | Where-Object { $_.Status -in 'Met', 'TechnicallyMet' }).Count
-            [void]$sb.AppendLine('<h3>' + (& $e $t.Name) + ' <span class="muted small">&ndash; ' + $rated + ' von ' + $own.Count + ' Anforderungen aus GPOs bewertbar, ' + $okCount + ' davon technisch erf&uuml;llt</span></h3>')
+            [void]$sb.AppendLine('<h3>' + (& $e $t.Name) + ' <span class="muted small">' + ($tx.BsiTargetSummary -f $rated, $own.Count, $okCount) + '</span></h3>')
             foreach ($blockName in @($own | ForEach-Object { $_.Block } | Select-Object -Unique)) {
                 $inBlock = @($own | Where-Object { $_.Block -eq $blockName })
                 $bsiRows = [System.Collections.Generic.List[object]]::new()
                 foreach ($r in ($inBlock | Sort-Object @{ Expression = { switch ($_.Level) { 'B' { 0 } 'S' { 1 } default { 2 } } } }, Requirement)) {
                     $bsiRows.Add(@(
-                            ('<b>' + (& $e $r.Requirement) + '</b><div class="small muted">' + (& $e $r.Title) + '</div>'),
+                            ('<b>' + (& $e $r.Requirement) + '</b><div class="small muted">' + (& $e (& $local $r 'Title')) + '</div>'),
                             ('<span class="lvl">' + $r.Level + '</span> ' + $levelLabel[$r.Level]),
                             ('<span class="st st-' + $r.Status + '">' + $bsiStatus[$r.Status] + '</span>'),
-                            $(if ($r.Checks -gt 0) { '{0} von {1}' -f $r.Pass, $r.Checks } else { '<span class="muted">-</span>' }),
-                            (& $e $r.Hint)
+                            $(if ($r.Checks -gt 0) { $tx.BsiOf -f $r.Pass, $r.Checks } else { '<span class="muted">-</span>' }),
+                            (& $e (& $local $r 'Hint'))
                         ))
                 }
-                [void]$sb.AppendLine('<h4>Baustein ' + (& $e $blockName) + '</h4>')
-                [void]$sb.AppendLine((ConvertTo-HtmlTable -Header 'Anforderung', 'Stufe', 'Status', 'Pr&uuml;fungen erf&uuml;llt', 'Hinweis' -Row $bsiRows.ToArray()))
+                [void]$sb.AppendLine('<h4>' + $tx.H4Block + (& $e $blockName) + '</h4>')
+                [void]$sb.AppendLine((ConvertTo-HtmlTable -Header $tx.ColRequirement, $tx.ColLevel, $tx.ColStatus, $tx.ColChecksMet, $tx.ColHint -Row $bsiRows.ToArray()))
             }
         }
     }
-    [void]$sb.AppendLine('<h2>Methodik und Grenzen</h2><ul class="small">' +
-        '<li><b>Grundlage:</b> ' + (& $e $Info.Origin) + '</li>' +
-        '<li><b>Wirksame Richtlinie:</b> Je System werden die GPOs nach Rangfolge ausgewertet; die erste GPO, die eine Einstellung setzt, gewinnt. Bei Computern flie&szlig;en Sicherheitsfilterung, deaktivierte Computerkonfiguration und (optional) WMI-Filter ein, bei OUs gelten gefilterte GPOs als bedingt. Site-Links werden nicht ber&uuml;cksichtigt.</li>' +
-        '<li><b>Kontorichtlinien</b> von Domain Controllern z&auml;hlen nur aus GPOs, die an der Dom&auml;ne verkn&uuml;pft sind.</li>' +
-        '<li><b>Gewichtung:</b> Hoch = 3, Mittel = 2, Niedrig = 1. Der Score z&auml;hlt nicht konfigurierte Pr&uuml;fungen als nicht erf&uuml;llt; &bdquo;Nur Konfiguriertes&ldquo; l&auml;sst sie weg.</li>' +
-        '<li><b>Begr&uuml;ndete Abweichungen</b> (Abweichungsregister) z&auml;hlen als erf&uuml;llt und stehen mit Begr&uuml;ndung im Bericht.</li>' +
-        $(if ($hasSystem) { '<li><b>Am System gelesen:</b> Kontorichtlinie, Benutzerrechte und Kerberos-Richtlinie mit <code>secedit</code>, die erweiterte &Uuml;berwachungsrichtlinie mit <code>auditpol</code> (&uuml;ber die GUID der Unterkategorie, unabh&auml;ngig von der Anzeigesprache), Registry-Werte und Dienste direkt. Das ist eine Momentaufnahme des gelesenen Systems; eine nicht gelesene Zeile bleibt beim GPO-Ergebnis.</li>' } else { '' }) +
-        '<li>Alle Ergebnisse stehen zus&auml;tzlich als CSV f&uuml;r Excel und Pivot-Tabellen bereit (BenchmarkResults.csv, BenchmarkScores.csv).</li></ul>')
+    [void]$sb.AppendLine('<h2>' + $tx.H2Method + '</h2><ul class="small">' +
+        '<li><b>' + $tx.MethodBasis + '</b> ' + (& $e $Info.Origin) + '</li>' +
+        $tx.MethodEffective + $tx.MethodAccount + $tx.MethodWeight + $tx.MethodAccepted +
+        $(if ($hasSystem) { $tx.MethodSystem } else { '' }) +
+        $tx.MethodCsv + '</ul>')
     [void]$sb.AppendLine('</div>')
 
     @"
 <!DOCTYPE html>
-<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>$(ConvertTo-HtmlText $title)</title>
+<html lang="$($tx.HtmlLang)"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>$(ConvertTo-HtmlText $title)</title>
 <style>
 $script:BenchmarkCss
 </style></head><body>
@@ -8859,7 +9004,7 @@ function Write-GPOBenchmarkFile {
     .PARAMETER Rule
         The rules that were evaluated.
     .PARAMETER Info
-        Hashtable with Domain, CustomerName, Generated, Version and Origin.
+        Hashtable with Domain, CustomerName, Generated, Version and Origin, and optionally Language (de, default, or en: language of the report).
     .OUTPUTS
         System.Management.Automation.PSCustomObject with the file paths
     #>
@@ -8882,8 +9027,11 @@ function Write-GPOBenchmarkFile {
     $bsiPath = $null
     if ($bsi.Count -gt 0) {
         $bsiPath = Join-Path $Path 'BenchmarkBsi.csv'
+        $english = $Info.ContainsKey('Language') -and $Info.Language -eq 'en'
         Write-CsvFile -Path $bsiPath -InputObject @(
-            $bsi | Select-Object @{ n = 'Domain'; e = { [string]$Info.Domain } }, @{ n = 'Generated'; e = { [string]$Info.Generated } }, Target, TargetType, Role, Requirement, Block, Level, Title, Mode, Status, Checks, Pass, Fail, NotConfigured, Hint
+            $bsi | Select-Object @{ n = 'Domain'; e = { [string]$Info.Domain } }, @{ n = 'Generated'; e = { [string]$Info.Generated } }, Target, TargetType, Role, Requirement, Block, Level,
+            @{ n = 'Title'; e = { if ($english -and $_.PSObject.Properties['TitleEn'] -and $_.TitleEn) { $_.TitleEn } else { $_.Title } } }, Mode, Status, Checks, Pass, Fail, NotConfigured,
+            @{ n = 'Hint'; e = { if ($english -and $_.PSObject.Properties['HintEn'] -and $_.HintEn) { $_.HintEn } else { $_.Hint } } }
         )
     }
 
@@ -8995,8 +9143,12 @@ function Invoke-GPOSecurityBenchmark {
         Account for the target domain (live), e.g. from an admin forest.
     .PARAMETER Quiet
         Suppress the console summary.
+    .PARAMETER Language
+        Language of the HTML report: de (German, default) or en (English). The CSV files keep their column names; only the BSI texts follow the language.
     .EXAMPLE
         Invoke-GPOSecurityBenchmark -RunPath .\GPODocumentation\corp.local\20261209-080000 -Profile MS-Baseline, CIS-L1
+    .EXAMPLE
+        Invoke-GPOSecurityBenchmark -RunPath .\GPODocumentation\corp.local\20261209-080000 -Profile MS-Baseline, BSI -Language en
     .EXAMPLE
         Invoke-GPOSecurityBenchmark -Computer DC01, SRV01 -BaselinePath D:\Baselines\WS2022 -BaselineName MS-WS2022 -DeviationFile .\Deviations.csv
     .EXAMPLE
@@ -9057,7 +9209,10 @@ function Invoke-GPOSecurityBenchmark {
 
         [pscredential]$Credential,
 
-        [switch]$Quiet
+        [switch]$Quiet,
+
+        [ValidateSet('de', 'en')]
+        [string]$Language = 'de'
     )
 
     if ($RunPath -and ($Computer -or $Domain -or $Server -or $Credential -or $EvaluateWmiFilter -or $ReadSystemState)) {
@@ -9076,7 +9231,7 @@ function Invoke-GPOSecurityBenchmark {
     $(if ($set.BaselineName) { '; imported baseline: ' + $set.BaselineName } else { '' }) + '. Not a certified CIS, DISA STIG or BSI assessment.'
     $info = @{
         Domain = ''; CustomerName = $CustomerName; Generated = (Get-Date).ToString('yyyy-MM-dd HH:mm'); Origin = $origin
-        Version = [string]$ExecutionContext.SessionState.Module.Version
+        Version = [string]$ExecutionContext.SessionState.Module.Version; Language = $Language
     }
 
     if ($RunPath) {
@@ -9357,7 +9512,9 @@ function Invoke-GPOBenchmarkForRun {
         [string]$BaselinePath,
         [string]$BaselineName,
         [string]$DeviationFile,
-        [switch]$EvaluateWmi
+        [switch]$EvaluateWmi,
+        [ValidateSet('de', 'en')]
+        [string]$Language = 'de'
     )
 
     $set = Get-GPOBenchmarkRuleSet -BaselinePath $BaselinePath -BaselineName $BaselineName -Profile $Profile
@@ -9376,7 +9533,7 @@ function Invoke-GPOBenchmarkForRun {
     $origin = 'Curated starter catalog of the module' + $(if ($set.BaselineName) { '; imported baseline: ' + $set.BaselineName } else { '' }) + '. Not a certified CIS, DISA STIG or BSI assessment.'
     $info = @{
         Domain = $Domain; CustomerName = $CustomerName; Generated = (Get-Date).ToString('yyyy-MM-dd HH:mm'); Origin = $origin
-        Version = [string]$ExecutionContext.SessionState.Module.Version
+        Version = [string]$ExecutionContext.SessionState.Module.Version; Language = $Language
     }
     $files = Write-GPOBenchmarkFile -Path $RunPath -Assessment $assessment -Rule $set.Rule -Info $info
     $line = @($assessment.Score | Where-Object { $_.Category -eq '(All)' } | ForEach-Object { '{0} / {1}: {2} % ({3})' -f $_.Target, $_.Profile, (Format-GPOBenchmarkScore $_.Score), $_.Grade }) -join '; '
