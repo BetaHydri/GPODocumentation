@@ -548,7 +548,7 @@ Describe 'Invoke-GPOSecurityBenchmark with a documentation run (offline)' {
         $null = New-Item -ItemType Directory -Path $partial
         foreach ($file in 'Inventory.csv', 'Links.csv', 'Settings.csv', 'LinkTargets.csv') { Copy-Item -LiteralPath (Join-Path $script:Run $file) -Destination $partial }
         { Invoke-GPOSecurityBenchmark -RunPath $partial -Quiet } | Should -Throw '*has no EffectivePolicy.csv*'
-        { Invoke-GPOSecurityBenchmark -RunPath $script:Run -Computer SRV1 -Quiet } | Should -Throw '*Parameter set cannot be resolved*' -Because 'a run is evaluated offline and cannot be combined with live parameters'
+        { Invoke-GPOSecurityBenchmark -RunPath $script:Run -Computer SRV1 -Quiet } | Should -Throw -Because 'a run is evaluated offline and cannot be combined with live parameters (the message is localized)'
         { Invoke-GPOSecurityBenchmark -RunPath (Join-Path $TestDrive 'missing') -Quiet } | Should -Throw '*does not exist*'
     }
 

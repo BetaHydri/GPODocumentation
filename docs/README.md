@@ -75,7 +75,7 @@ flowchart TD
 | --- | --- |
 | [Comparing](compare.md) | Two assessments, two GPOs, GPOs from files and baselines, two servers, GPOs without settings |
 | [Effective policy](effective-policy.md) | Which GPOs apply to a computer or user: security filtering (groups), WMI filters, disabled sections |
-| [Security benchmark](benchmark.md) | Score and report of the hardening of domain controllers and member servers (Microsoft baseline, CIS, STIG, own baseline), CSV files for Excel |
+| [Security benchmark](benchmark.md) | Score and report of the hardening of domain controllers and member servers (Microsoft baseline, CIS, STIG, own baseline), CSV files for Excel; which baseline fits which Windows version, `New-GPOBenchmarkCatalog` and how to keep baselines and STIGs current |
 
 ### Operating at scale
 
@@ -103,6 +103,7 @@ flowchart TD
 | Ticket system or chat integration | [Notifications](notifications.md) | [Batch operation](batch.md) |
 | Who changed what, and what changed since the last assessment | [Change origin](change-origin.md) | [Comparing](compare.md) |
 | Big forests, runs that take too long | [Performance](performance.md) | [Batch operation](batch.md), [Automation](automation.md) |
+| Rate the hardening of servers, keep the baseline or STIG of my Windows Server version current | [Security benchmark](benchmark.md) | [Effective policy](effective-policy.md), [Batch operation](batch.md) |
 
 ## See also
 

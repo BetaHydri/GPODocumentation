@@ -23,8 +23,12 @@ Invoke-GPOSecurityBenchmark -RunPath D:\Docs\corp.local\20261209-080000 -Profile
 # Live: Computer einzeln bewerten (Sicherheitsfilterung jedes Computers wird berücksichtigt)
 Invoke-GPOSecurityBenchmark -Computer DC01, SRV01 -Profile MS-Baseline, CIS-L1, STIG
 
-# Gegen die offizielle Microsoft-Baseline testen (GPO-Backups des Security Compliance Toolkit)
-Invoke-GPOSecurityBenchmark -Computer DC01 -BaselinePath D:\Baselines\WS2022 -BaselineName MS-WS2022
+# Gegen die offizielle Microsoft-Baseline der Betriebssystemversion testen (Security Compliance Toolkit), hier Windows Server 2025
+Invoke-GPOSecurityBenchmark -Computer DC01 -BaselinePath D:\Baselines\WS2025 -BaselineName MS-WS2025
+
+# Baseline oder DISA-STIG einmal in eine Katalogdatei umwandeln, die Sie behalten und wiederverwenden (siehe "Benchmarks aktuell halten")
+New-GPOBenchmarkCatalog -StigPath D:\Downloads\U_MS_Windows_Server_2025_STIG.zip -Name STIG-WS2025 -OutputPath D:\Catalogs
+Invoke-GPOSecurityBenchmark -Computer SRV01 -CatalogPath D:\Catalogs\STIG-WS2025.catalog.json -Profile STIG-WS2025
 
 # Zusätzlich lesen, was die Systeme wirklich haben (secedit, auditpol, Registry, Dienste); erhöhte Sitzung, lokaler Admin und WinRM auf jedem System
 Invoke-GPOSecurityBenchmark -Computer DC01, SRV01 -Profile MS-Baseline, STIG -ReadSystemState
@@ -39,6 +43,46 @@ New-GPODocumentation -OutputPath D:\Docs -Benchmark -BenchmarkProfile MS-Baselin
 
 Ohne `-Computer` und `-TargetOu` wird die Domain-Controller-OU bewertet. Schlägt der Benchmark in `New-GPODocumentation` fehl,
 erscheint nur eine Warnung; die Dokumentation wird nie abgebrochen.
+
+## `-RunPath` oder live: was wann?
+
+`-RunPath` bewertet einen vorhandenen Dokumentationslauf (seine CSV-Dateien) und braucht daher keinen Domänenzugriff. Ohne `-RunPath` wird die Domäne live abgefragt.
+
+| | `-RunPath` (offline) | Live (Standard) |
+| --- | --- | --- |
+| Braucht | Nur den Lauf-Ordner. Kein RSAT, kein AD-Zugriff, keine Rechte auf den Servern | Leserechte auf AD und die GPOs (RSAT); für `-ReadSystemState` zusätzlich lokaler Admin und WinRM |
+| Daten | Der Stand des Laufs, ein fester Zeitpunkt | Der Stand jetzt |
+| Genauigkeit | Nur OUs: ein Lauf listet keine Computer, daher zählt eine GPO mit Gruppen- oder WMI-Filter als *bedingt* | Jeder Computer einzeln mit seiner Sicherheitsfilterung (`-Computer`, `-Recurse`); WMI-Filter mit `-EvaluateWmiFilter` |
+| Echter Zustand des Systems | Nein | Mit `-ReadSystemState` |
+| Andere Domäne | Der Lauf dieser Domäne | `-Domain`, `-Server`, `-Credential` |
+
+`-RunPath` verwenden, wenn:
+
+- Sie keinen Zugriff auf die Domäne des Kunden haben, nur die gelieferte Dokumentation (archivierte Läufe funktionieren ebenfalls),
+- Sie **denselben Stand erneut** mit einem anderen Profil, einer importierten Baseline oder einem geänderten Abweichungsregister bewerten wollen, ohne die Domäne noch einmal zu lesen,
+- Sie ein reproduzierbares Ergebnis für ein Datum brauchen (der Lauf ist der Nachweis; das Manifest belegt, dass er nicht verändert wurde, siehe [Automatisierung](automation.de.md)),
+- eine OU als Ganzes bewertet werden soll, zum Beispiel jede OU unterhalb von `OU=Server`.
+
+Live abfragen, wenn Sie das Ergebnis für einen **bestimmten Server** brauchen (Sicherheitsfilterung zählt), WMI-Filter, die auf dem Computer ausgewertet werden, oder den
+tatsächlichen Zustand des Systems. `New-GPODocumentation -Benchmark` bewertet während der Dokumentation und nutzt die Daten, die es gerade gelesen hat, braucht also keinen zweiten Durchlauf.
+
+```powershell
+# Ohne Benchmark dokumentieren (geplant, zum Beispiel monatlich) ...
+New-GPODocumentation -OutputPath D:\Docs -CustomerName 'Contoso'
+
+# ... und den neuesten Lauf später beliebig oft bewerten, mit anderen Profilen oder einem Abweichungsregister (offline, die Domäne wird nicht berührt)
+$run = Get-ChildItem D:\Docs\corp.local -Directory | Where-Object Name -match '^\d{8}-\d{6}$' | Sort-Object Name | Select-Object -Last 1
+Invoke-GPOSecurityBenchmark -RunPath $run.FullName -Profile MS-Baseline, CIS-L1 -DeviationFile D:\Docs\deviations.csv
+Invoke-GPOSecurityBenchmark -RunPath $run.FullName -Profile BSI -Language en -OutputPath D:\Reports\Contoso-BSI
+
+# Nur die gelieferte Kundendokumentation: die OU der Member Server und jede OU darunter
+Invoke-GPOSecurityBenchmark -RunPath D:\Customers\Contoso\corp.local\20261209-080000 -TargetOu 'OU=Server,DC=corp,DC=local' -Recurse -Profile CIS-L1
+
+# Ein Server genau (live): seine Sicherheitsfilterung und der tatsächliche Zustand
+Invoke-GPOSecurityBenchmark -Computer SRV01 -Profile MS-Baseline -ReadSystemState
+```
+
+Ein Lauf braucht `EffectivePolicy.csv` und `LinkTargets.csv`; Läufe alter Modulversionen ohne diese Dateien werden mit einer Meldung abgelehnt, dann einen neuen Lauf erzeugen.
 
 ## Member Server: Beispiele
 
@@ -110,6 +154,20 @@ New-GPODocumentation -OutputPath D:\Docs -Benchmark -BenchmarkProfile MS-Baselin
     -BenchmarkTargetOu 'OU=Server,DC=corp,DC=local' -BenchmarkRecurse
 ```
 
+## Gegen welche Daten der Benchmark prüft
+
+Das Modul liefert **keine Originaldaten** von Microsoft, DISA oder CIS mit. Baselines und STIGs ändern sich mehrmals im Jahr (die DISA-STIGs jedes Quartal), eine Kopie im Modul wäre also bald veraltet, und die Nutzungsbedingungen mancher Quellen erlauben keine Weitergabe. Eingebaut ist der eigene, kleine Katalog des Moduls; für Ergebnisse nah am Original bringen Sie die aktuelle Version mit, und das Modul wandelt sie um.
+
+| Profil | Daten im Modul | Wie genau | Stattdessen gegen das Original prüfen |
+| --- | --- | --- | --- |
+| `MS-Baseline` | Eigene Prüfungen nach den öffentlichen Empfehlungen von Microsoft (Startersatz) | Näherung; die Tags ließen sich aus öffentlicher Quelle nicht prüfen | Baseline Ihrer Windows-Server-Version laden, dann `-BaselinePath` oder `New-GPOBenchmarkCatalog -BaselinePath` |
+| `CIS-L1`, `CIS-L2` | Eigene Formulierung der öffentlichen CIS-Empfehlungen, keine CIS-IDs; gegen die öffentliche Liste CIS Windows Server 2022 v5.1.1 L1 DC abgeglichen | Näherung | CIS Build Kit (SecureSuite-Mitglieder) als Baseline oder ein eigener Katalog; für verbindliche Nachweise CIS-CAT |
+| `STIG` | Eigene Formulierung; Werte gegen die DISA Windows Server 2022 STIG V2R11 abgeglichen | Näherung | `New-GPOBenchmarkCatalog -StigPath` mit dem aktuellen, kostenlosen STIG-ZIP Ihrer Version. Etwa 60 bis 65 Prozent der Regeln der STIGs für Windows Server 2016, 2019, 2022 und 2025 werden umgewandelt; der Rest sind manuelle Prüfungen (in der `*.catalog.skipped.csv`, mit Semikolon getrennt wie die anderen CSV-Dateien) |
+| `BSI` | Eigene Lesart, was eine Anforderung als Gruppenrichtlinien-Einstellung bedeutet | Eigene Lesart | Ein eigener Katalog |
+| Name einer importierten Baseline oder eines eigenen Katalogs | Genau die Dateien, auf die Sie zeigen | Exakt für alles, was sich mit Gruppenrichtlinien prüfen lässt | |
+
+Sie wählen also je Lauf: die eingebauten Profile für eine schnelle technische Vorprüfung oder einen Katalog, den Sie aus der aktuellen Baseline oder STIG der eingesetzten Windows-Server-Version erzeugt haben (`-CatalogPath` oder `-BaselinePath`). Beides lässt sich in einem Lauf und nebeneinander bewerten. Einzelheiten und der Ablauf, um einen Katalog zu erneuern: [Benchmarks aktuell halten](#benchmarks-aktuell-halten-baselines-stigs-und-eigene-kataloge).
+
 ## Profile und Quellen
 
 | Profil | Herkunft | Charakter |
@@ -131,6 +189,127 @@ Windows-Server-Version aus dem Microsoft Security Compliance Toolkit laden, entp
 GPO-Backups zeigen lassen. Der GPO-Name bestimmt die Rolle: „Domain Controller“ gilt für Domain Controller, „Member Server“ für Member
 Server, „Domain Security“ (Kontorichtlinien) und alle übrigen Baseline-GPOs für beide. Eine importierte Baseline erwartet den exakten
 Wert und ist damit strenger als eine CIS-Regel wie „mindestens 14“. Die Baselines liefert das Modul nicht mit.
+
+## Benchmarks aktuell halten: Baselines, STIGs und eigene Kataloge
+
+Die Bewertung selbst ist für jede Windows-Server-Version gleich, **was ein Benchmark verlangt, aber nicht**: Eine Baseline für Windows Server 2022 kennt Einstellungen nicht,
+die erst 2025 neu sind, und erwartet Einstellungen, die 2025 geändert oder entfernt hat. Gegen 2025-Server bewertet, liefert sie falsche `Fail`- und `NotConfigured`-Ergebnisse.
+Jede Server-Generation also mit der Baseline der eigenen Version bewerten und aktualisieren, wenn der Hersteller eine neue veröffentlicht. Der eingebaute Katalog ist ein
+versionsunabhängiger Startersatz (gegen die Listen für Windows Server 2022 abgeglichen); er ersetzt die Baseline Ihrer Version nicht.
+
+### Was herunterzuladen ist
+
+| Quelle | Was Sie brauchen | Wo | Verwendung |
+| --- | --- | --- | --- |
+| Microsoft Security Baseline | Das ZIP „Windows Server *Version* Security Baseline“, entpackt. Es enthält die GPO-Backups (das Modul findet sie an ihrer `gpreport.xml`, normalerweise in einem Ordner `GPOs`) | Microsoft Security Compliance Toolkit (Microsoft Download Center, kostenlos). Auf der Seite die Baseline Ihrer Windows-Server-Version suchen | `-BaselinePath` oder `New-GPOBenchmarkCatalog -BaselinePath` |
+| DISA STIG | Das ZIP „Microsoft Windows Server *Version* STIG“. Es enthält die XCCDF-Datei (`*_Manual-xccdf.xml`); das ZIP kann unverändert verwendet werden | public.cyber.mil/stigs/downloads (kostenlos, öffentlich). Eine neue Windows-Version bekommt ihre STIG oft erst einige Zeit nach dem Release | `New-GPOBenchmarkCatalog -StigPath` |
+| CIS Benchmark | Das Benchmark-Dokument Ihrer Version (PDF), nach Registrierung kostenlos für nicht kommerzielle Nutzung; es gelten die Nutzungsbedingungen von CIS. Mitglieder von CIS SecureSuite erhalten außerdem die **Build Kits** mit GPO-Backups | cisecurity.org | Die eingebauten `CIS-L1` / `CIS-L2` sind die eigene Formulierung der öffentlichen Empfehlungen durch das Modul, nicht die Daten von CIS. Ein Build Kit (GPO-Backups) lässt sich wie eine Microsoft-Baseline verwenden (`-BaselinePath`, `New-GPOBenchmarkCatalog -BaselinePath`, ein Ordner je Stufe); mit einem echten Build Kit wurde das nicht getestet. Das PDF lässt sich nicht umwandeln: Werte in einen [eigenen Katalog](#eigene-kataloge) übernehmen; für verbindliche Nachweise CIS-CAT |
+| BSI IT-Grundschutz | Das Kompendium | bsi.bund.de | Das Profil `BSI` ist die eigene Lesart des Moduls; Änderungen in einem eigenen Katalog |
+
+### `-BaselinePath` direkt oder Katalog?
+
+| | `-BaselinePath` mit `-BaselineName` | `-CatalogPath` mit einer Datei aus `New-GPOBenchmarkCatalog` |
+| --- | --- | --- |
+| Am besten für | Einen schnellen Blick, eine einmalige Bewertung, die entpackte Baseline liegt bereit | Routine- und geplante Läufe, Teams, Kunden, alles, was nachvollziehbar sein muss |
+| Was Sie aufbewahren | Den heruntergeladenen Ordner (die Baseline wird bei jedem Lauf neu umgewandelt) | Eine kleine JSON-Datei, die Sie prüfen, versionieren und ohne das ZIP weitergeben können |
+| Quellen | Nur GPO-Backups der Microsoft-Baseline | Microsoft-Baseline **und DISA-STIG** (eine XCCDF-Datei ist kein GPO-Backup, braucht also immer die Umwandlung) |
+| Anpassen | Nein | Ja: Schweregrad ändern, nicht passende Einstellungen entfernen, eigene Prüfungen ergänzen, mehrere Dateien kombinieren |
+| Pflege | Keine; das Profil ist genau der Ordner, auf den Sie zeigen | Sie entscheiden, wann eine neue Version umgewandelt wird (siehe unten) |
+| Wo es funktioniert | `Invoke-GPOSecurityBenchmark`, `New-GPODocumentation -Benchmark`, Batch (`baselinePath`) | Genauso: `-CatalogPath` / Batch `catalogPath` |
+
+`-BaselineName` benennt nur das Profil einer `-BaselinePath`-Baseline (Standard: der Ordnername). Ein Katalog hat seinen Profilnamen aus `-Name` von `New-GPOBenchmarkCatalog`; diesen Namen bei `-Profile` verwenden.
+
+### Katalog erzeugen
+
+```powershell
+# Microsoft-Baseline von Windows Server 2025 -> D:\Catalogs\MS-WS2025.catalog.json
+New-GPOBenchmarkCatalog -BaselinePath D:\Baselines\WS2025 -Name MS-WS2025 -OutputPath D:\Catalogs
+
+# DISA-STIG von Windows Server 2025 (das heruntergeladene ZIP unverändert) -> STIG-WS2025.catalog.json plus STIG-WS2025.catalog.skipped.csv
+New-GPOBenchmarkCatalog -StigPath D:\Downloads\U_MS_Windows_Server_2025_STIG.zip -Name STIG-WS2025 -OutputPath D:\Catalogs
+
+# Verwenden: offline gegen einen Dokumentationslauf oder live
+$run = 'D:\Docs\corp.local\20261209-080000'
+Invoke-GPOSecurityBenchmark -RunPath $run -CatalogPath D:\Catalogs\MS-WS2025.catalog.json, D:\Catalogs\STIG-WS2025.catalog.json -Profile MS-WS2025, STIG-WS2025
+
+# Die eingebauten Profile (CIS-L1, BSI, ...) neben den eigenen behalten: die eingebauten Kataloge sind der Ordner Benchmarks des Moduls
+$builtIn = Join-Path (Get-Module GPODocumentation).ModuleBase 'Benchmarks'
+Invoke-GPOSecurityBenchmark -Computer SRV01 -CatalogPath $builtIn, D:\Catalogs\MS-WS2025.catalog.json -Profile CIS-L1, MS-WS2025
+```
+
+#### Durchgespieltes Beispiel: Windows Server 2025, STIG und Microsoft-Baseline
+
+1. **STIG laden.** Aus der DISA-STIG-Bibliothek (cyber.mil/stigs/downloads) das ZIP „Microsoft Windows Server 2025 STIG“, zum Beispiel `U_MS_Windows_Server_2025_V1R4_STIG.zip`. Unverändert lassen.
+2. **Microsoft-Baseline laden.** Aus dem Microsoft Security Compliance Toolkit die Baseline Ihrer Windows-Server-Version, das ZIP entpacken, zum Beispiel nach `D:\Baselines\WS2025`. Die GPO-Backups (Ordner mit einer `gpreport.xml`) liegen darunter, normalerweise in `GPOs`.
+3. **Beide umwandeln** (einmal, und nach jedem neuen Release erneut):
+
+   ```powershell
+   New-GPOBenchmarkCatalog -StigPath D:\Downloads\U_MS_Windows_Server_2025_V1R4_STIG.zip -Name STIG-WS2025-V1R4 -OutputPath D:\Catalogs
+   New-GPOBenchmarkCatalog -BaselinePath D:\Baselines\WS2025 -Name MS-WS2025 -OutputPath D:\Catalogs
+   ```
+
+   ```text
+   Name        : STIG-WS2025-V1R4
+   Path        : D:\Catalogs\STIG-WS2025-V1R4.catalog.json
+   Source      : Stig
+   Rules       : 174
+   Skipped     : 117
+   SkippedPath : D:\Catalogs\STIG-WS2025-V1R4.catalog.skipped.csv
+   ```
+
+   Die Zahlen sind die der STIG V1R4 zum Zeitpunkt der Erstellung; sie ändern sich mit jedem Release. Die nicht umgewandelten Regeln sind manuelle Prüfungen. So sehen Sie, welche das sind:
+
+   ```powershell
+   Import-Csv D:\Catalogs\STIG-WS2025-V1R4.catalog.skipped.csv -Delimiter ';' | Group-Object Reason | Sort-Object Count -Descending | Format-Table Count, Name -AutoSize
+   ```
+
+4. **Verwenden.** Einen Dokumentationslauf offline gegen beide bewerten und Scores und fehlgeschlagene Prüfungen ansehen:
+
+   ```powershell
+   $run = 'D:\Docs\corp.local\20261209-080000'
+   $result = Invoke-GPOSecurityBenchmark -RunPath $run -CatalogPath D:\Catalogs\STIG-WS2025-V1R4.catalog.json, D:\Catalogs\MS-WS2025.catalog.json -Profile STIG-WS2025-V1R4, MS-WS2025 -OutputPath D:\Reports\WS2025
+   $result.Score | Format-Table Target, Role, Profile, Score, Grade, Pass, Fail, NotConfigured
+   $result.Result | Where-Object { $_.Status -eq 'Fail' -and $_.Severity -eq 'High' } | Format-Table Profile, RuleId, Title
+   ```
+
+   Der Bericht `D:\Reports\WS2025\SecurityBenchmark.html` zeigt einen Score je System und Profil, mit der STIG-ID (`WN25-...`) als Id jeder Prüfung.
+5. **Zur Routine machen.** Katalogpfade und Profilnamen in die Batch-Datei (`catalogPath`, `benchmarkProfile`) oder in `New-GPODocumentation -Benchmark -CatalogPath ... -BenchmarkProfile ...` eintragen.
+
+Dieselben Schritte als Skript mit Parametern, einschließlich der Offline-Bewertung eines Laufs: [Examples/New-BenchmarkCatalogs.sample.ps1](../Examples/New-BenchmarkCatalogs.sample.ps1).
+
+```powershell
+.\Examples\New-BenchmarkCatalogs.sample.ps1 -StigZip D:\Downloads\U_MS_Windows_Server_2025_V1R4_STIG.zip -StigName STIG-WS2025-V1R4 `
+    -BaselineFolder D:\Baselines\WS2025 -CatalogFolder D:\Catalogs -RunPath D:\Docs\corp.local\20261209-080000
+```
+
+`-CatalogPath` **ersetzt** den eingebauten Katalog: das Profil des eigenen Katalogs also mit `-Profile` nennen (das Standardprofil `MS-Baseline` gibt es nur im eingebauten) und den Ordner `Benchmarks`
+wie oben hinzufügen, wenn zusätzlich CIS-L1, CIS-L2, STIG oder BSI gewünscht sind. Im Dokumentationslauf `New-GPODocumentation -Benchmark -CatalogPath ... -BenchmarkProfile MS-WS2025`;
+in der Batch-Datei `"catalogPath": [ "D:\\Catalogs\\MS-WS2025.catalog.json" ]` zusammen mit `"benchmarkProfile": [ "MS-WS2025" ]` (siehe [Batch-Betrieb](batch.de.md)).
+
+Was die Umwandlung macht:
+
+- **Baseline:** Jede prüfbare Computereinstellung (Registry-Werte, Kontorichtlinie, Benutzerrechte, Überwachungsrichtlinie, Dienste) wird zu einer Prüfung, die genau den Wert der Baseline erwartet. Der GPO-Name bestimmt die Rolle („Domain Controller“, „Member Server“, „Domain Security“; alle anderen gelten für beide). Das Ergebnis ist dasselbe wie bei `-BaselinePath`, nur gespeichert.
+- **STIG:** Registry-Werte (`HKLM`), erweiterte Überwachungsrichtlinie (Unterkategorie und Success/Failure), Benutzerrechte („nur die folgenden Gruppen“ und „niemand“) und Grenzwerte der Kontorichtlinie (Kennwortlänge, Chronik, Alter, Sperre) werden zu Prüfungen. CAT I, II und III werden zu High, Medium und Low. Die Rolle folgt dem Regeltitel (Domain Controller / Member Server; eine Regel ohne Angabe gilt für beide). Die Id ist die STIG-ID (zum Beispiel `WN25-SO-000010`), die Referenz enthält die V- und SV-Nummer, die Abhilfe den ersten Teil des Korrekturtexts der DISA.
+- **Nicht umgewandelt:** alles, was Gruppenrichtlinien nicht prüfen können (Dateiberechtigungen, installierte Features, lokale Konten, manuelle Prüfungen, Benutzereinstellungen). Die `*.catalog.skipped.csv` listet jede mit STIG-ID, Schweregrad, Titel und Grund auf, damit klar ist, was manuell bleibt. Eine STIG umfasst mehr als Gruppenrichtlinien: Ein Teil der Regeln steht in dieser Liste.
+- Die Umwandlung ersetzt nie eine Datei ohne `-Force`, schreibt nichts, wenn keine Prüfung entstanden ist, und unterstützt `-WhatIf`. Die STIG wird ohne Auflösung externer Entitäten gelesen; ein ZIP wird in einen temporären Ordner entpackt, der danach wieder gelöscht wird.
+
+Die Kataloge sind einfaches JSON; das Format steht unter [Eigene Kataloge](#eigene-kataloge). Eine STIG- oder Baseline-Prüfung ist eine technische Vorprüfung, abgeleitet aus dem veröffentlichten Text. Für verbindliche Nachweise die Werkzeuge des Herausgebers verwenden (SCAP, `Evaluate-STIG`, CIS-CAT).
+
+### Neue Baseline- oder STIG-Version einspielen
+
+1. Neues Release laden (Security Compliance Toolkit oder public.cyber.mil) und die Baseline entpacken.
+2. In einen Katalog umwandeln, dessen Name die Version trägt, zum Beispiel `-Name MS-WS2025-v2`. Die alte Datei behalten.
+3. Denselben Dokumentationslauf gegen alt und neu bewerten, um vor dem Umstieg zu sehen, was die neue Version ändert (offline, die Domäne wird nicht berührt):
+
+   ```powershell
+   Invoke-GPOSecurityBenchmark -RunPath $run -Profile MS-WS2025-v1, MS-WS2025-v2 `
+       -CatalogPath D:\Catalogs\MS-WS2025-v1.catalog.json, D:\Catalogs\MS-WS2025-v2.catalog.json
+   ```
+
+4. Geplante Läufe oder Batch-Datei auf den neuen Katalog und das neue Profil umstellen und beide Dateien in der Versionsverwaltung halten.
+5. Abweichungsregister: Einträge verweisen auf die Id der Prüfung. Ids eines Baseline-Katalogs enthalten den Profilnamen (`MS-WS2025-v2:...`); ein Eintrag für `MS-WS2025-v1` passt also nicht zum neuen Profil. Sollen die Abweichungen ohne Änderung weiter gelten, die neue Version mit **demselben** `-Name` und `-Force` umwandeln (der Vergleich nebeneinander entfällt); STIG-Ids (`WN25-...`) bleiben zwischen Releases bei Regeln, die bestehen bleiben, in der Regel gleich.
+
+Eine erzeugte Datei nicht bearbeiten: Die nächste Umwandlung mit `-Force` ersetzt sie. Ausnahmen gehören ins [Abweichungsregister](#abweichungsregister), eigene Ergänzungen in eine separate Katalogdatei, die Sie zusammen mit der erzeugten übergeben.
 
 ## Wie ein System bewertet wird
 
@@ -296,7 +475,8 @@ Der Rest (`-TargetOu`, `-Recurse`, `-Role`, `-Profile`, `-BaselinePath`, `-Basel
 
 ## Eigene Kataloge
 
-`-CatalogPath` lädt eigene JSON-Dateien statt des eingebauten Katalogs. Das Format entspricht
+`-CatalogPath` lädt eigene JSON-Dateien statt des eingebauten Katalogs. `New-GPOBenchmarkCatalog` schreibt dieses Format aus einer Baseline oder einer DISA-STIG
+(siehe [Benchmarks aktuell halten](#benchmarks-aktuell-halten-baselines-stigs-und-eigene-kataloge)); eine Datei lässt sich auch von Hand schreiben. Das Format entspricht
 [Benchmarks/WindowsServer.catalog.json](../Benchmarks/WindowsServer.catalog.json):
 
 ```json
@@ -327,6 +507,10 @@ Ein Fehler in einem Katalog nennt die Regel.
   abgeglichen; die `MS-Baseline`-Tags ließen sich aus öffentlichen Quellen nicht prüfen, für einen maßgeblichen Microsoft-Vergleich also
   `-BaselinePath` verwenden. Den Katalog bitte gegen die Version des Benchmarks prüfen, gegenüber der Sie nachweisen müssen. IDs von CIS- oder
   STIG-Regeln sind bewusst nicht enthalten.
+- Der eingebaute Katalog ist nicht an eine Windows-Server-Version gebunden und wurde nur gegen die Listen für 2022 abgeglichen. Für eine neuere (oder ältere) Version die Baseline oder
+  STIG dieser Version verwenden, siehe [Benchmarks aktuell halten](#benchmarks-aktuell-halten-baselines-stigs-und-eigene-kataloge).
+- Ein Katalog aus einer STIG enthält nur, was Gruppenrichtlinien prüfen können (Registry-Werte, Überwachungsrichtlinie, Benutzerrechte, Kontorichtlinie); der Rest steht in der `*.catalog.skipped.csv`
+  und bleibt eine manuelle Prüfung. CIS Benchmarks lassen sich nicht importieren.
 - Die BSI-Prüfungen sind die eigene Lesart des Moduls, was eine Anforderung als Gruppenrichtlinien-Einstellung bedeutet (Anforderungs-IDs und Stufen wurden
   am IT-Grundschutz-Kompendium geprüft). Die meisten BSI-Anforderungen sind Prozess- und Konzeptanforderungen und bleiben manuell (siehe unten); die BSI-Sicht ist
   eine Nachweisliste, keine IT-Grundschutz-Prüfung und keine Zertifizierung.

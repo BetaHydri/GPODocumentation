@@ -1,6 +1,6 @@
 @{
     RootModule            = 'GPODocumentation.psm1'
-    ModuleVersion         = '1.17.1'
+    ModuleVersion         = '1.18.0'
     GUID                  = '6f0d3c1e-4b52-4a7e-9d0b-2c5a8e7f1a43'
     Author                = 'Jan Tiedemann'
     Copyright             = '(c) 2026 Jan Tiedemann. Licensed under the MIT License.'
@@ -19,6 +19,7 @@
         'Get-GPORegistryPolicy'
         'Get-GPOEffectivePolicy'
         'Invoke-GPOSecurityBenchmark'
+        'New-GPOBenchmarkCatalog'
         'Test-GPODocumentationIntegrity'
         'Write-GPORunManifest'
         'Remove-GPOOldRun'

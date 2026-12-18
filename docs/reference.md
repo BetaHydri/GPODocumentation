@@ -8,7 +8,7 @@ All exported commands with the document that explains them, the general notes, a
 
 ## Command reference
 
-The module exports 20 commands, the ones an administrator uses on their own. All have comment-based help with
+The module exports 21 commands, the ones an administrator uses on their own. All have comment-based help with
 description, examples and parameter descriptions (`Get-Help <command> -Full`; a test enforces this). Setting
 conflicts are part of every run (`Conflicts.csv`, see [Findings](findings.md)) and are not a separate command.
 
@@ -30,6 +30,7 @@ need no domain. Details per comparison command: [Comparing](compare.md).
 | `Get-GPORegistryPolicy` | Reads a `registry.pol` file (key, value name, type, data) | [Settings](settings.md) |
 | `Get-GPOEffectivePolicy` | Shows which GPOs apply to computers or users, with security filtering (groups, deny entries), disabled sections and WMI filters; from AD, no access to the client | [Effective policy](effective-policy.md) |
 | `Invoke-GPOSecurityBenchmark` | Rates the hardening of domain controllers and member servers against Microsoft baseline, CIS, STIG or an imported baseline; score and grade, HTML report, CSV files for Excel; with `-ReadSystemState` also the real state of each system (`secedit`, `auditpol`) | [Security benchmark](benchmark.md) |
+| `New-GPOBenchmarkCatalog` | Converts a Microsoft baseline (GPO backups) or a DISA STIG (XCCDF or ZIP) into a catalog file for `-CatalogPath`; lists the STIG rules that cannot be tested with Group Policy | [Keeping the benchmarks current](benchmark.md#keeping-the-benchmarks-current-baselines-stigs-and-own-catalogs) |
 | `Test-GPODocumentationIntegrity`, `Write-GPORunManifest` | Verify or write the SHA-256 manifest of a run | [Automation](automation.md) |
 | `Remove-GPOOldRun` | Deletes old runs, keeps the newest n | [Automation](automation.md) |
 | `Send-GPODocumentationNotification` | Sends changes and new critical findings to Teams, Slack, ServiceNow, Jira, PagerDuty, Opsgenie, Splunk or any JSON webhook | [Notifications](notifications.md) |
@@ -46,7 +47,7 @@ and `InModuleScope`. If you really need one, call it with `& (Get-Module GPODocu
 | --- | --- | --- |
 | Data collection | `Get-GPOInventory`, `Get-GPOContainerInventory`, `Get-GPOSiteContainerInventory`, `ConvertFrom-GPLink`, `ConvertTo-GPOLinkRow`, `Get-GPOEffectiveOrder`, `Get-GPOWmiFilterInventory`, `ConvertFrom-GPOWmiFilterRule` | Read GPOs, links, link targets (domain, OUs, sites) and WMI filters; compute the effective order |
 | Effective policy | `Get-GPOComputerContext`, `Get-GPOUserContext`, `Test-GPOSecurityFilter`, `Test-GPOWmiFilter`, `Get-GPOAppliedPolicy`, `Invoke-GPOEffectivePolicyCore` | Token groups of a computer or user, security filtering, WMI filter evaluation, GPOs that apply to one computer or user |
-| Security benchmark | `Get-GPOBenchmarkCatalog`, `ConvertFrom-GPOBaseline`, `Import-GPOBenchmarkDeviation`, `ConvertTo-GPOBenchmarkSetting`, `Get-GPOBenchmarkEffectiveSetting`, `Test-GPOBenchmarkExpectation`, `Get-GPOOuPolicy`, `Invoke-GPOBenchmarkTarget`, `Invoke-GPOBenchmarkAssessment`, `Invoke-GPOBenchmarkCore`, `Invoke-GPOBenchmarkForRun`, `Get-GPOBenchmarkScore`, `New-GPOBenchmarkPage`, `Write-GPOBenchmarkFile`, `Get-GPOSidDisplayName` | Catalog and baseline import, normalized settings, evaluation, scores, report and CSV files, SID names |
+| Security benchmark | `Get-GPOBenchmarkCatalog`, `ConvertFrom-GPOBaseline`, `ConvertFrom-GPOStig`, `ConvertTo-GPOBenchmarkCatalogDocument`, `Import-GPOBenchmarkDeviation`, `ConvertTo-GPOBenchmarkSetting`, `Get-GPOBenchmarkEffectiveSetting`, `Test-GPOBenchmarkExpectation`, `Get-GPOOuPolicy`, `Invoke-GPOBenchmarkTarget`, `Invoke-GPOBenchmarkAssessment`, `Invoke-GPOBenchmarkCore`, `Invoke-GPOBenchmarkForRun`, `Get-GPOBenchmarkScore`, `New-GPOBenchmarkPage`, `Write-GPOBenchmarkFile`, `Get-GPOSidDisplayName` | Catalog and baseline import, normalized settings, evaluation, scores, report and CSV files, SID names |
 | System state | `Get-GPOSystemState`, `Get-GPOSystemStateRequest`, `ConvertFrom-GPOSecedit`, `ConvertFrom-GPOAuditpol`, `ConvertTo-GPOSystemState`, `Add-GPOBenchmarkSystemResult` | `-ReadSystemState`: read `secedit`, `auditpol /backup`, registry and services of a system, parse them language independent, compare with the GPO result |
 | Reports and backup | `Export-GPOReportSet`, `ConvertFrom-GPOReportXml`, `Backup-GPOSet` | Native HTML/XML reports, report parsing, GPO backup |
 | Settings | `Get-GPOSettingRow`, `Compare-GPOSettingRow`, `Get-GPORegistrySettingRow`, `Get-GPOReportRegistryRow`, `Get-GPORegistryRowBatch`, `Get-GroupPolicySettings`, `Get-AppliedGroupPolicies` | Flatten and compare settings, read registry values (also in parallel), remote RSoP: which GPOs apply to a server |
@@ -59,8 +60,10 @@ and `InModuleScope`. If you really need one, call it with `& (Get-Module GPODocu
 | HTML output | `New-GPODocumentPage`, `New-GPOIndexPage`, `New-GPOComparePage`, `Get-GPOText`, `Get-GPOBenchmarkText` | Render the pages; the texts of both languages (`-Language` `de` or `en`) are in two tables |
 | Helpers | `ConvertTo-SafeFileName`, `Write-Utf8File`, `Assert-*` | File names, UTF-8 output, input validation |
 
-The release history is in [CHANGELOG.md](../CHANGELOG.md). A sample configuration for the batch mode is in
-[Examples/batch-config.sample.json](../Examples/batch-config.sample.json).
+The release history is in [CHANGELOG.md](../CHANGELOG.md). Samples: the batch mode configuration
+[Examples/batch-config.sample.json](../Examples/batch-config.sample.json), the deviation register
+[Examples/benchmark-deviations.sample.csv](../Examples/benchmark-deviations.sample.csv) and the conversion of a STIG and a Microsoft baseline into catalogs with the rating of a run
+[Examples/New-BenchmarkCatalogs.sample.ps1](../Examples/New-BenchmarkCatalogs.sample.ps1).
 
 ## Notes
 
@@ -98,6 +101,7 @@ the German/English twin of every document). All test scripts are in the [Tests](
 - `Tests/GPODocumentation.Batch.Tests.ps1`: batch operation (JSON configuration, secret references, targets, notifications).
 - `Tests/GPODocumentation.EffectivePolicy.Tests.ps1`: effective policy (security filtering, WMI filters, token groups).
 - `Tests/GPODocumentation.Benchmark.Tests.ps1`: security benchmark (catalog, evaluation, score, report, BSI view, recursion).
+- `Tests/GPODocumentation.Catalog.Tests.ps1`: `New-GPOBenchmarkCatalog` (baseline and DISA STIG conversion, skipped list, ZIP, overwrite protection, name checks).
 - `Tests/GPODocumentation.SystemState.Tests.ps1`: `-ReadSystemState` (parsers for `secedit` and `auditpol` with German and English samples, consistency, score, CSV and report).
 - `Tests/GPODocumentation.Language.Tests.ps1`: German and English texts (same keys, every key used), pages in English, comparison of runs independent of the language.
 - `Tests/GPODocumentation.ParameterSets.Tests.ps1`: parameter sets of `Invoke-GPOSecurityBenchmark` and `Compare-GPODocumentation`, no prompting commands.

@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.18.0] - 2026-12-18
+
+### Added
+
+- `New-GPOBenchmarkCatalog`: converts the GPO backups of a Microsoft security baseline (`-BaselinePath`) or a DISA STIG (`-StigPath`: the XCCDF file, a folder or the ZIP from public.cyber.mil) into a catalog file for `-CatalogPath`, so baselines and STIGs of the Windows Server version in use can be kept, versioned, shared and updated. From a STIG it converts registry values (`HKLM`), advanced audit policy, user rights and account policy limits (CAT I, II, III become High, Medium, Low; the role follows the rule title); the rules that Group Policy cannot test are written with the reason to `<Name>.catalog.skipped.csv`. Supports `-WhatIf`, never replaces a file without `-Force`, reads the XML without entity resolution and unpacks a ZIP safely into a temporary folder.
+- `-CatalogPath` for `New-GPODocumentation -Benchmark` and the batch key `catalogPath` (it existed for `Invoke-GPOSecurityBenchmark` only).
+- `Examples/New-BenchmarkCatalogs.sample.ps1`: sample script that converts a DISA STIG and a Microsoft baseline into catalogs and rates a documentation run against them (tested end to end).
+- `Tests/GPODocumentation.Catalog.Tests.ps1` (conversion, ZIP, skipped list, overwrite protection, audit GUID table checked against the shipped catalog) and batch tests for `catalogPath`.
+
+### Fixed
+
+- Benchmark: a text value that a security option stores in quotes (`SettingString="1"`) is now compared with the plain expected value; before, such a check (for example the smart card removal behavior) failed although the value was right.
+- Tested against the four current DISA Windows Server STIGs (2016 V2R10, 2019 V3R9, 2022 V2R11, 2025 V1R4) and two sample runs; this led to the converter handling missing colons, text options, Kerberos policy, constants as user right names, the doubled "Audit" of the audit policy change rule and free-text registry values (skipped).
+
+### Documentation
+
+- [docs/benchmark.md](docs/benchmark.md): a worked example for Windows Server 2025 (download the STIG and the Microsoft baseline, convert both, look at the manual rules, rate a run, make it routine) next to the sample script `Examples/New-BenchmarkCatalogs.sample.ps1`.
+- [docs/benchmark.md](docs/benchmark.md): "Which data the benchmark tests against": the module ships no original data of Microsoft, DISA or CIS (they change quarterly or may not be redistributed); the built-in profiles are the module's own approximation, and every profile has a way to test against the original instead (baseline, STIG ZIP, CIS Build Kit, own catalog).
+- [docs/benchmark.md](docs/benchmark.md): "Keeping the benchmarks current" (the baseline content is per Windows Server version; what to download from the Security Compliance Toolkit, public.cyber.mil and where CIS/BSI stand; `-BaselinePath` or catalog; creating catalogs; loading a new baseline or STIG version and what happens to the deviation register), "`-RunPath` or live: which one?" with examples, a Windows Server 2025 quick start and the limits of the built-in catalog.
+- [docs/getting-started.md](docs/getting-started.md): "The best way to use the tool" (recommended routine) and an overview of the options of `New-GPODocumentation`; the task table, the flow chart, the README and the docs index now cover the benchmark, the catalog conversion and the effective policy. Each with its German twin.
+
 ## [1.17.1] - 2026-12-18
 
 ### Removed

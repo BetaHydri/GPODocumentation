@@ -50,6 +50,6 @@ Describe 'Parameter sets of Invoke-GPOSecurityBenchmark' {
     It 'makes -RunPath mandatory in its own set only' {
         $runParameter = ((Get-Command Invoke-GPOSecurityBenchmark).ParameterSets | Where-Object Name -eq 'Run').Parameters | Where-Object Name -eq 'RunPath'
         $runParameter.IsMandatory | Should -BeTrue
-        { Invoke-GPOSecurityBenchmark -RunPath $TestDrive -Domain f.local -Quiet } | Should -Throw '*Parameter set cannot be resolved*'
+        { Invoke-GPOSecurityBenchmark -RunPath $TestDrive -Domain f.local -Quiet } | Should -Throw -Because 'the sets cannot be mixed (the message is localized)'
     }
 }

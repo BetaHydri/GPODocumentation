@@ -133,11 +133,25 @@ Describe 'Batch configuration' {
         ($config.Targets | Where-Object Name -eq 'C').Parameters.BenchmarkProfile | Should -Be 'STIG'
     }
 
+    It 'reads catalogPath as a list of own catalog files and drops it when a target switches the benchmark off' {
+        $catalog = Join-Path $TestDrive 'MS-WS2025.catalog.json'
+        Set-Content -LiteralPath $catalog -Value '{ "Rules": [] }'
+        $path = & $script:WriteConfig @{
+            outputPath = 'X:\out'
+            defaults   = @{ benchmark = $true; benchmarkProfile = @('MS-WS2025'); catalogPath = @($catalog) }
+            targets    = @( @{ name = 'A' }, @{ name = 'B'; benchmark = $false } )
+        }
+        $config = Read-GPOBatchConfig -Path $path
+        ($config.Targets | Where-Object Name -eq 'A').Parameters.CatalogPath | Should -Be $catalog
+        ($config.Targets | Where-Object Name -eq 'B').Parameters.ContainsKey('CatalogPath') | Should -BeFalse
+    }
+
     It 'rejects <Name>' -ForEach @(
         @{ Name = 'a profile that is not a list of texts'; Json = '{ "outputPath": "x", "targets": [ { "name": "A", "benchmark": true, "benchmarkProfile": [ 1 ] } ] }'; Match = "*'benchmarkProfile'*non-empty list of texts*" }
         @{ Name = 'an unknown language'; Json = '{ "outputPath": "x", "targets": [ { "name": "A", "language": "fr" } ] }'; Match = "*language*'de' or 'en'*" }
         @{ Name = 'an empty baseline path'; Json = '{ "outputPath": "x", "targets": [ { "name": "A", "benchmark": true, "baselinePath": "" } ] }'; Match = "*'baselinePath'*non-empty text*" }
         @{ Name = 'a baseline folder that does not exist'; Json = '{ "outputPath": "x", "targets": [ { "name": "A", "benchmark": true, "baselinePath": "Z:\\nope\\baseline" } ] }'; Match = "*does not exist*" }
+        @{ Name = 'a catalog file that does not exist'; Json = '{ "outputPath": "x", "targets": [ { "name": "A", "benchmark": true, "catalogPath": [ "Z:\\nope\\x.catalog.json" ] } ] }'; Match = "*CatalogPath*does not exist*" }
         @{ Name = 'benchmark settings without "benchmark": true'; Json = '{ "outputPath": "x", "targets": [ { "name": "A", "benchmarkProfile": [ "CIS-L1" ] } ] }'; Match = "*but not 'benchmark': true*" }
         @{ Name = 'a text where true/false is expected for benchmark'; Json = '{ "outputPath": "x", "targets": [ { "name": "A", "benchmark": "yes" } ] }'; Match = "*'benchmark'*true or false*" }
     ) {

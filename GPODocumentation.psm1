@@ -5930,7 +5930,7 @@ function Read-GPOBatchConfig {
     }
     $numberKey = [ordered]@{ staleAfterDays = 'StaleAfterDays'; keepRuns = 'KeepRuns'; throttleLimit = 'ThrottleLimit' }
     # Security benchmark: lists of names and single texts (paths with %ENV% are expanded); they need "benchmark": true.
-    $listKey = [ordered]@{ benchmarkProfile = 'BenchmarkProfile'; benchmarkComputer = 'BenchmarkComputer'; benchmarkTargetOu = 'BenchmarkTargetOu' }
+    $listKey = [ordered]@{ benchmarkProfile = 'BenchmarkProfile'; benchmarkComputer = 'BenchmarkComputer'; benchmarkTargetOu = 'BenchmarkTargetOu'; catalogPath = 'CatalogPath' }
     $textKey = [ordered]@{ baselinePath = 'BaselinePath'; baselineName = 'BaselineName'; deviationFile = 'DeviationFile' }
     # Language of all generated pages (de or en); it does not need the benchmark.
     $languageKey = [ordered]@{ language = 'Language' }
@@ -6055,7 +6055,7 @@ function Read-GPOBatchConfig {
         if (-not $parameters.ContainsKey('Benchmark')) {
             if ($run.Contains('benchmark')) {
                 # "benchmark": false switches it off for this target, even when the defaults carry profile, baseline or deviation settings.
-                foreach ($dropped in 'BenchmarkProfile', 'BenchmarkComputer', 'BenchmarkTargetOu', 'BenchmarkRecurse', 'BaselinePath', 'BaselineName', 'DeviationFile', 'EvaluateWmiFilter') { $parameters.Remove($dropped) }
+                foreach ($dropped in 'BenchmarkProfile', 'BenchmarkComputer', 'BenchmarkTargetOu', 'BenchmarkRecurse', 'BaselinePath', 'BaselineName', 'CatalogPath', 'DeviationFile', 'EvaluateWmiFilter') { $parameters.Remove($dropped) }
             } else {
                 $orphan = @(@($listKey.Keys) + @($textKey.Keys) + 'evaluateWmiFilter' + 'benchmarkRecurse' | Where-Object { $run.Contains($_) })
                 if ($orphan.Count -gt 0) { throw "Config: target '$name' sets $($orphan -join ', ') but not 'benchmark': true." }
@@ -6063,6 +6063,9 @@ function Read-GPOBatchConfig {
         }
         foreach ($key in 'BaselinePath', 'DeviationFile') {
             if ($parameters.ContainsKey($key) -and -not (Test-Path -LiteralPath $parameters[$key])) { throw "Config: the path '$($parameters[$key])' of $key in target '$name' does not exist." }
+        }
+        foreach ($catalog in @($parameters['CatalogPath'])) {
+            if ($catalog -and -not (Test-Path -LiteralPath $catalog)) { throw "Config: the path '$catalog' of CatalogPath in target '$name' does not exist." }
         }
         if ($parameters.ContainsKey('Language') -and $parameters['Language'] -notin 'de', 'en') { throw "Config: language of target '$name' must be 'de' or 'en'." }
 
@@ -6654,7 +6657,7 @@ function New-GPODocumentation {
         and links the report in index.html. Without -BenchmarkComputer and -BenchmarkTargetOu the Domain Controllers OU is evaluated.
         A failing benchmark never stops the documentation. Details: Invoke-GPOSecurityBenchmark.
     .PARAMETER BenchmarkProfile
-        Profiles to evaluate: MS-Baseline (default), CIS-L1, CIS-L2, STIG or the name of the imported baseline (-BaselinePath).
+        Profiles to evaluate: MS-Baseline (default), CIS-L1, CIS-L2, STIG or the name of the imported baseline (-BaselinePath) or of your own catalog (-CatalogPath).
     .PARAMETER BenchmarkComputer
         Computers to evaluate one by one (security filtering of each computer is taken into account).
     .PARAMETER BenchmarkTargetOu
@@ -6665,6 +6668,8 @@ function New-GPODocumentation {
         Folder with the GPO backups of a security baseline (for example from the Microsoft Security Compliance Toolkit) to test against.
     .PARAMETER BaselineName
         Profile name of the imported baseline (default: name of the folder).
+    .PARAMETER CatalogPath
+        Own catalog files or folders with *.json files (for example created with New-GPOBenchmarkCatalog) instead of the built-in catalog. Name the profile of the catalog with -BenchmarkProfile.
     .PARAMETER DeviationFile
         CSV with documented, justified deviations (RuleId, Reason, optional Target, Profile, ApprovedBy, ExpiresOn).
     .PARAMETER EvaluateWmiFilter
@@ -6745,6 +6750,9 @@ function New-GPODocumentation {
         [ValidateNotNullOrEmpty()]
         [string]$BaselineName,
 
+        [ValidateScript({ if (Test-Path -LiteralPath $_) { $true } else { throw "The catalog path '$_' does not exist." } })]
+        [string[]]$CatalogPath,
+
         [ValidateScript({ if (Test-Path -LiteralPath $_ -PathType Leaf) { $true } else { throw "The deviation file '$_' does not exist." } })]
         [string]$DeviationFile,
 
@@ -6765,8 +6773,8 @@ function New-GPODocumentation {
     )
 
     Assert-ValidCredential -Credential $Credential
-    if (-not $Benchmark -and ($BenchmarkProfile -or $BenchmarkComputer -or $BenchmarkTargetOu -or $BenchmarkRecurse -or $BaselinePath -or $BaselineName -or $DeviationFile -or $EvaluateWmiFilter)) {
-        throw 'The benchmark parameters (-BenchmarkProfile, -BenchmarkComputer, -BenchmarkTargetOu, -BenchmarkRecurse, -BaselinePath, -BaselineName, -DeviationFile, -EvaluateWmiFilter) need -Benchmark.'
+    if (-not $Benchmark -and ($BenchmarkProfile -or $BenchmarkComputer -or $BenchmarkTargetOu -or $BenchmarkRecurse -or $BaselinePath -or $BaselineName -or $CatalogPath -or $DeviationFile -or $EvaluateWmiFilter)) {
+        throw 'The benchmark parameters (-BenchmarkProfile, -BenchmarkComputer, -BenchmarkTargetOu, -BenchmarkRecurse, -BaselinePath, -BaselineName, -CatalogPath, -DeviationFile, -EvaluateWmiFilter) need -Benchmark.'
     }
     if ($BenchmarkRecurse -and -not $BenchmarkTargetOu) { throw '-BenchmarkRecurse needs -BenchmarkTargetOu.' }
     if ($Benchmark -and $SkipRegistryPol) {
@@ -6877,6 +6885,7 @@ function New-GPODocumentation {
         BenchmarkRecurse = $BenchmarkRecurse
         BaselinePath = $BaselinePath
         BaselineName = $BaselineName
+        CatalogPath = $CatalogPath
         DeviationFile = $DeviationFile
         EvaluateWmiFilter = $EvaluateWmiFilter
         Language       = $Language
@@ -6942,6 +6951,7 @@ function Invoke-GPODocumentationCore {
         [switch]$BenchmarkRecurse,
         [string]$BaselinePath,
         [string]$BaselineName,
+        [string[]]$CatalogPath,
         [string]$DeviationFile,
         [switch]$EvaluateWmiFilter,
         [string]$Language = 'de',
@@ -7117,7 +7127,7 @@ function Invoke-GPODocumentationCore {
         try {
             $benchmarkRun = Invoke-GPOBenchmarkForRun -RunPath $runPath -Domain $Domain -Server $Server -CustomerName $CustomerName -Inventory $inventory -EffectiveOrder $effective `
                 -Container $containers -SettingsById $settingsById -WmiFilter $wmiFilters -Profile $BenchmarkProfile -Computer $BenchmarkComputer -TargetOu $BenchmarkTargetOu -Recurse:$BenchmarkRecurse `
-                -BaselinePath $BaselinePath -BaselineName $BaselineName -DeviationFile $DeviationFile -EvaluateWmi:$EvaluateWmiFilter -Language $Language
+                -BaselinePath $BaselinePath -BaselineName $BaselineName -CatalogPath $CatalogPath -DeviationFile $DeviationFile -EvaluateWmi:$EvaluateWmiFilter -Language $Language
             $benchmarkSummary = $benchmarkRun.Summary
         } catch {
             Write-Warning "The security benchmark failed and was skipped: $($_.Exception.Message)"
@@ -7335,6 +7345,7 @@ function ConvertTo-GPOBenchmarkNumber {
     if ($Value -is [bool]) { return [int64]$Value }
     if ($Value -is [int] -or $Value -is [long] -or $Value -is [int64] -or $Value -is [double]) { return [int64]$Value }
     $text = ([string]$Value).Trim()
+    if ($text.Length -ge 2 -and $text.StartsWith('"') -and $text.EndsWith('"')) { $text = $text.Substring(1, $text.Length - 2).Trim() }
     if ($text -eq 'true') { return [int64]1 }
     if ($text -eq 'false') { return [int64]0 }
     $number = [int64]0
@@ -7521,7 +7532,7 @@ function Test-GPOBenchmarkEqual {
     $a = ConvertTo-GPOBenchmarkNumber $Actual
     $e = ConvertTo-GPOBenchmarkNumber $Expected
     if ($null -ne $a -and $null -ne $e) { return [bool]($a -eq $e) }
-    [string]::Equals(([string]$Actual).Trim(), ([string]$Expected).Trim(), [System.StringComparison]::OrdinalIgnoreCase)
+    [string]::Equals(([string]$Actual).Trim().Trim('"'), ([string]$Expected).Trim().Trim('"'), [System.StringComparison]::OrdinalIgnoreCase)
 }
 
 function Get-GPOBenchmarkAuditText {
@@ -7857,10 +7868,575 @@ function ConvertFrom-GPOBaseline {
             [pscustomobject]@{
                 Id = $id; Title = $setting.Display; Category = $category[$setting.Kind]; Roles = $roles; Severity = 'Medium'
                 DomainLevelOnly = [bool]($domainLevel -and $setting.Kind -eq 'Account'); MatchType = $setting.Kind; Key = $setting.Key
+                Match = (ConvertTo-GPOBenchmarkMatch -Setting $setting)
                 Expect = @(ConvertTo-GPOBenchmarkExpectation -Expect ([pscustomobject]$expect) -RuleId $id)
                 Remediation = ('Set the value of the baseline GPO "{0}".' -f $short); Reference = $short; Origin = ('Baseline import: {0}' -f $Name)
             }
         }
+    }
+}
+
+function ConvertTo-GPOBenchmarkMatch {
+    # Original-case Match object of a normalized setting (what a catalog file needs; the inverse of Get-GPOBenchmarkMatchKey).
+    [CmdletBinding()]
+    [OutputType([System.Collections.Specialized.OrderedDictionary])]
+    param([Parameter(Mandatory)]$Setting)
+
+    switch ($Setting.Kind) {
+        'Registry' {
+            $part = @(([string]$Setting.Display) -split '\\')
+            if ($part.Count -lt 3) { throw "The registry path '$($Setting.Display)' has no hive, key and value name." }
+            [ordered]@{ Type = 'Registry'; Hive = $part[0].ToUpperInvariant(); Key = ($part[1..($part.Count - 2)] -join '\'); ValueName = $part[$part.Count - 1] }
+        }
+        'Audit' { [ordered]@{ Type = 'Audit'; Guid = ([string]$Setting.Key).Substring('audit:'.Length).Trim('{', '}').ToUpperInvariant() } }
+        default { [ordered]@{ Type = [string]$Setting.Kind; Name = [string]$Setting.Display } }
+    }
+}
+
+function ConvertTo-GPOBenchmarkCatalogDocument {
+    # JSON text of a catalog file (the format that -CatalogPath reads) for rules that carry a Match object.
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][string]$Description,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rule
+    )
+
+    $ruleItem = foreach ($entry in $Rule) {
+        $item = [ordered]@{ Id = $entry.Id; Title = $entry.Title; Category = $entry.Category; Severity = $entry.Severity }
+        if (@($entry.Roles).Count -lt $script:BenchmarkRole.Count) { $item.Roles = @($entry.Roles) }
+        if ($entry.DomainLevelOnly) { $item.DomainLevelOnly = $true }
+        $item.Match = $entry.Match
+        $item.Expect = @(foreach ($expect in $entry.Expect) {
+                $line = [ordered]@{ Profiles = @($expect.Profiles); Operator = $expect.Operator }
+                if ($null -ne $expect.Value) { $line.Value = $expect.Value }
+                if (@($expect.Values).Count -gt 0) { $line.Values = @($expect.Values) }
+                foreach ($bound in 'Min', 'Max') { if ($null -ne $expect.$bound) { $line[$bound] = $expect.$bound } }
+                foreach ($flag in 'AllowZero', 'NotZero') { if ($expect.$flag) { $line[$flag] = $true } }
+                foreach ($list in 'Allowed', 'Required', 'Forbidden') { if (@($expect.$list).Count -gt 0) { $line[$list] = @($expect.$list) } }
+                if ($expect.Reference) { $line.Reference = $expect.Reference }
+                $line
+            })
+        if ($entry.Remediation) { $item.Remediation = $entry.Remediation }
+        if ($entry.Reference) { $item.Reference = $entry.Reference }
+        $item
+    }
+    $document = [ordered]@{
+        Name = $Name; Description = $Description; Version = '1'; Generated = (Get-Date -Format 'yyyy-MM-dd'); Rules = @($ruleItem)
+    }
+    $document | ConvertTo-Json -Depth 8
+}
+
+# Audit subcategory (blanks removed, lower case) -> GUID, with the names the DISA STIGs use ("Logon/Logoff >> Logon - Success").
+$script:StigAuditSubcategory = @{}
+foreach ($entry in @(
+        'Credential Validation=923F', 'Kerberos Authentication Service=9242', 'Kerberos Service Ticket Operations=9240', 'Other Account Logon Events=9241'
+        'Application Group Management=9239', 'Computer Account Management=9236', 'Distribution Group Management=9238'
+        'Other Account Management Events=923A', 'Security Group Management=9237', 'User Account Management=9235'
+        'DPAPI Activity=922D', 'Plug and Play Events=9248', 'Process Creation=922B', 'Process Termination=922C', 'RPC Events=922E', 'Token Right Adjusted Events=924A'
+        'Detailed Directory Service Replication=923E', 'Directory Service Access=923B', 'Directory Service Changes=923C', 'Directory Service Replication=923D'
+        'Account Lockout=9217', 'User / Device Claims=9247', 'Group Membership=9249', 'IPsec Extended Mode=921A', 'IPsec Main Mode=9218', 'IPsec Quick Mode=9219'
+        'Logoff=9216', 'Logon=9215', 'Network Policy Server=9243', 'Other Logon/Logoff Events=921C', 'Special Logon=921B'
+        'Application Generated=9222', 'Central Policy Staging=9246', 'Certification Services=9221', 'Detailed File Share=9244', 'File Share=9224', 'File System=921D'
+        'Filtering Platform Connection=9226', 'Filtering Platform Packet Drop=9225', 'Handle Manipulation=9223', 'Kernel Object=921F'
+        'Other Object Access Events=9227', 'Registry=921E', 'Removable Storage=9245', 'SAM=9220'
+        'Audit Policy Change=922F', 'Authentication Policy Change=9230', 'Authorization Policy Change=9231', 'Filtering Platform Policy Change=9233'
+        'MPSSVC Rule-Level Policy Change=9232', 'Other Policy Change Events=9234'
+        'Non Sensitive Privilege Use=9229', 'Other Privilege Use Events=922A', 'Sensitive Privilege Use=9228'
+        'IPsec Driver=9213', 'Other System Events=9214', 'Security State Change=9210', 'Security System Extension=9211', 'System Integrity=9212'
+    )) {
+    $subcategory, $suffix = $entry -split '='
+    $script:StigAuditSubcategory[($subcategory -replace '\s', '').ToLowerInvariant()] = '0CCE{0}-69AE-11D9-BED3-505054503030' -f $suffix
+}
+
+# User right as the Local Security Policy names it (lower case) -> constant of the policy.
+$script:StigUserRight = @{}
+foreach ($entry in @(
+        'Access Credential Manager as a trusted caller=SeTrustedCredManAccessPrivilege', 'Access this computer from the network=SeNetworkLogonRight'
+        'Act as part of the operating system=SeTcbPrivilege', 'Add workstations to domain=SeMachineAccountPrivilege'
+        'Adjust memory quotas for a process=SeIncreaseQuotaPrivilege', 'Allow log on locally=SeInteractiveLogonRight'
+        'Allow log on through Remote Desktop Services=SeRemoteInteractiveLogonRight', 'Back up files and directories=SeBackupPrivilege'
+        'Bypass traverse checking=SeChangeNotifyPrivilege', 'Change the system time=SeSystemtimePrivilege', 'Change the time zone=SeTimeZonePrivilege'
+        'Create a pagefile=SeCreatePagefilePrivilege', 'Create a token object=SeCreateTokenPrivilege', 'Create global objects=SeCreateGlobalPrivilege'
+        'Create permanent shared objects=SeCreatePermanentPrivilege', 'Create symbolic links=SeCreateSymbolicLinkPrivilege', 'Debug programs=SeDebugPrivilege'
+        'Deny access to this computer from the network=SeDenyNetworkLogonRight', 'Deny log on as a batch job=SeDenyBatchLogonRight'
+        'Deny log on as a service=SeDenyServiceLogonRight', 'Deny log on locally=SeDenyInteractiveLogonRight'
+        'Deny log on through Remote Desktop Services=SeDenyRemoteInteractiveLogonRight'
+        'Enable computer and user accounts to be trusted for delegation=SeEnableDelegationPrivilege'
+        'Force shutdown from a remote system=SeRemoteShutdownPrivilege', 'Generate security audits=SeAuditPrivilege'
+        'Impersonate a client after authentication=SeImpersonatePrivilege', 'Increase scheduling priority=SeIncreaseBasePriorityPrivilege'
+        'Load and unload device drivers=SeLoadDriverPrivilege', 'Lock pages in memory=SeLockMemoryPrivilege', 'Log on as a batch job=SeBatchLogonRight'
+        'Log on as a service=SeServiceLogonRight', 'Manage auditing and security log=SeSecurityPrivilege'
+        'Modify firmware environment values=SeSystemEnvironmentPrivilege', 'Perform volume maintenance tasks=SeManageVolumePrivilege'
+        'Profile single process=SeProfileSingleProcessPrivilege', 'Profile system performance=SeSystemProfilePrivilege'
+        'Replace a process level token=SeAssignPrimaryTokenPrivilege', 'Restore files and directories=SeRestorePrivilege'
+        'Shut down the system=SeShutdownPrivilege', 'Synchronize directory service data=SeSyncAgentPrivilege'
+        'Take ownership of files or other objects=SeTakeOwnershipPrivilege'
+        'Obtain an impersonation token for another user in the same session=SeDelegateSessionUserImpersonatePrivilege'
+        'Increase a process working set=SeIncreaseWorkingSetPrivilege', 'Modify an object label=SeRelabelPrivilege'
+        'Remove computer from docking station=SeUndockPrivilege'
+    )) {
+    $right, $constant = $entry -split '='
+    $script:StigUserRight[$right.ToLowerInvariant()] = $constant
+}
+
+# Group names of STIG lists -> SID (domain groups as *-RID patterns that match in any domain).
+$script:StigGroupSid = @{}
+foreach ($rid in $script:DomainRidName.Keys) { $script:StigGroupSid[([string]$script:DomainRidName[$rid]).ToLowerInvariant()] = '*-{0}' -f $rid }
+foreach ($sid in $script:WellKnownSid.Keys) { $script:StigGroupSid[([string]$script:WellKnownSid[$sid]).ToLowerInvariant()] = $sid }
+
+# Account policies a STIG states as "less than N" / "greater than N". Fixed = the policy must have exactly that value.
+$script:StigAccountRule = @(
+    @{ Text = 'Enforce password history'; Name = 'PasswordHistorySize'; Operator = 'AtLeast' }
+    @{ Text = 'Maximum password age'; Name = 'MaximumPasswordAge'; Operator = 'AtMost'; NotZero = $true }
+    @{ Text = 'Minimum password age'; Name = 'MinimumPasswordAge'; Operator = 'AtLeast'; Default = 1 }
+    @{ Text = 'Minimum password length'; Name = 'MinimumPasswordLength'; Operator = 'AtLeast' }
+    @{ Text = 'Password must meet complexity requirements'; Name = 'PasswordComplexity'; Operator = 'Equals'; Fixed = 1 }
+    @{ Text = 'Store passwords using reversible encryption'; Name = 'ClearTextPassword'; Operator = 'Equals'; Fixed = 0 }
+    @{ Text = 'Account lockout duration'; Name = 'LockoutDuration'; Operator = 'AtLeast'; AllowZero = $true }
+    @{ Text = 'Account lockout threshold'; Name = 'LockoutBadCount'; Operator = 'Between' }
+    @{ Text = 'Reset account lockout counter after'; Name = 'ResetLockoutCount'; Operator = 'AtLeast' }
+    @{ Text = 'Enforce user logon restrictions'; Name = 'TicketValidateClient'; Operator = 'Equals'; Fixed = 1 }
+    @{ Text = 'Maximum lifetime for service ticket'; Name = 'MaxServiceAge'; Operator = 'AtMost'; NotZero = $true }
+    @{ Text = 'Maximum lifetime for user ticket renewal'; Name = 'MaxRenewAge'; Operator = 'AtMost'; NotZero = $true }
+    @{ Text = 'Maximum lifetime for user ticket'; Name = 'MaxTicketAge'; Operator = 'AtMost'; NotZero = $true }
+    @{ Text = 'Maximum tolerance for computer clock synchronization'; Name = 'MaxClockSkew'; Operator = 'AtMost'; NotZero = $true }
+)
+
+function ConvertTo-GPOStigSid {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Name)
+
+    $text = ($Name -replace '\(.*?\)', '' -replace '^.*\\', '' -replace '\s+', ' ').Trim().TrimEnd('.', ',', ';').ToLowerInvariant()
+    foreach ($candidate in @($text, ($text -replace '\s+groups?$', ''))) {
+        if ($script:StigGroupSid.ContainsKey($candidate)) { return $script:StigGroupSid[$candidate] }
+    }
+    $null
+}
+
+function Get-GPOStigRegistryBlock {
+    # The "Registry Hive / Registry Path / Value Name / Value Type / Value" blocks of a STIG check text.
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param([AllowEmptyString()][string]$Text)
+
+    $label = [ordered]@{
+        Path = '^\s*Registry\s+(?:Path|Key)\s*:?\s*(.*)$'; Name = '^\s*Value\s+Name\s*:?\s*(.*)$'
+        Type = '^\s*(?:Value\s+)?Type\s*:?\s*(REG_.*)$'; Value = '^\s*Value(?!\s*(?:Name|Type)\b)\s*:?\s*(.*)$'
+    }
+    $block = $null
+    $current = ''
+    foreach ($line in ($Text -split '\r?\n')) {
+        $hive = [regex]::Match($line, '^\s*Registry\s+Hive\s*:\s*(.*)$', 'IgnoreCase')
+        if ($hive.Success) {
+            if ($block) { $block }
+            $block = [pscustomobject]@{ Hive = $hive.Groups[1].Value.Trim(); Path = ''; Name = ''; Type = ''; Value = '' }
+            $current = ''
+            continue
+        }
+        if (-not $block) { continue }
+        if ([string]::IsNullOrWhiteSpace($line)) { $current = ''; continue }
+        $matched = $false
+        foreach ($field in $label.Keys) {
+            $hit = [regex]::Match($line, $label[$field], 'IgnoreCase')
+            if ($hit.Success) {
+                if (-not $block.$field) { $block.$field = $hit.Groups[1].Value.Trim() }
+                $current = $field
+                $matched = $true
+                break
+            }
+        }
+        if (-not $matched -and $current -eq 'Value' -and $line -match '^\s*(?:\(|or\b)') { $block.Value = ($block.Value + ' ' + $line.Trim()).Trim() }
+    }
+    if ($block) { $block }
+}
+
+function ConvertFrom-GPOStigRegistryValue {
+    # "Value: 0x00000001 (1)", "... or less (excluding 0)", "0x00000001 (1) or 0x00000002 (2)" -> expectation, or a reason why not.
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param([AllowEmptyString()][string]$Type, [AllowEmptyString()][string]$Text)
+
+    $kind = [regex]::Match($Type, 'REG_[A-Z_]+', 'IgnoreCase').Value.ToUpperInvariant()
+    $value = ($Text -replace '\s+', ' ').Trim()
+    if ($kind -in 'REG_SZ', 'REG_EXPAND_SZ') {
+        $clean = $value.Trim('"', ' ')
+        # "1 (Lock Workstation) or 2 (Force Logoff)" -> one of the leading tokens
+        $option = @($clean -split '\s+or\s+' | ForEach-Object { ($_ -replace '\(.*?\)', '').Trim().Trim('"') })
+        if ($option.Count -gt 1 -and @($option | Where-Object { $_ -notmatch '^\S+$' }).Count -eq 0) {
+            return [pscustomobject]@{ Expect = [ordered]@{ Operator = 'OneOf'; Values = @($option) }; Reason = '' }
+        }
+        if ($clean -eq '' -or $clean -match '\s(?:or|and)\s' -or @($clean -split ' ').Count -gt 1) { return [pscustomobject]@{ Expect = $null; Reason = 'text value that is not machine readable' } }
+        return [pscustomobject]@{ Expect = [ordered]@{ Operator = 'Equals'; Value = $clean }; Reason = '' }
+    }
+    if ($kind -and $kind -notin 'REG_DWORD', 'REG_QWORD') { return [pscustomobject]@{ Expect = $null; Reason = "registry type $kind is not supported" } }
+
+    $number = [System.Collections.Generic.List[long]]::new()
+    foreach ($hit in [regex]::Matches($value, '0x(?<hex>[0-9a-fA-F]{1,16})(?:\s*\((?<dec>\d+)\))?|(?<![\w.])(?<bare>\d+)(?![\w.])')) {
+        if ($hit.Groups['hex'].Success) { $number.Add([Convert]::ToInt64($hit.Groups['hex'].Value, 16)) } else { $number.Add([long]$hit.Groups['bare'].Value) }
+    }
+    if ($number.Count -eq 0) { return [pscustomobject]@{ Expect = $null; Reason = 'no numeric value' } }
+    $expect = if ($value -match '(?i)\bor\s+(?:greater|higher|more)\b') {
+        [ordered]@{ Operator = 'AtLeast'; Value = $number[0] }
+    } elseif ($value -match '(?i)\bor\s+(?:less|lower|fewer)\b') {
+        $limit = [ordered]@{ Operator = 'AtMost'; Value = $number[0] }
+        if ($value -match '(?i)excluding\s+"?(?:0|zero)\b|\bnot\s+"?(?:0|zero)\b') { $limit.NotZero = $true }
+        $limit
+    } elseif ($number.Count -gt 1) {
+        [ordered]@{ Operator = 'OneOf'; Values = @($number | Select-Object -Unique) }
+    } else {
+        [ordered]@{ Operator = 'Equals'; Value = $number[0] }
+    }
+    [pscustomobject]@{ Expect = $expect; Reason = '' }
+}
+
+function Get-GPOStigRole {
+    # A STIG has separate rules for domain controllers and member servers; the title (then the check text) says which one a rule is for.
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param([AllowEmptyString()][string]$Title, [AllowEmptyString()][string]$Text)
+
+    $dc = $Title -match '(?i)domain controller'
+    $member = $Title -match '(?i)member server|standalone|non-?domain'
+    if ($dc -and -not $member) { return @('DomainController') }
+    if ($member -and -not $dc) { return @('MemberServer') }
+    if (-not $dc -and -not $member) {
+        if ($Text -match '(?i)applies to (?:domain-joined )?member servers|domain controllers?[^.]{0,40}\b(?:NA|not applicable)\b|does not apply to domain controllers') { return @('MemberServer') }
+        if ($Text -match '(?i)applies to domain controllers|member servers?[^.]{0,40}\b(?:NA|not applicable)\b|does not apply to member servers') { return @('DomainController') }
+    }
+    $script:BenchmarkRole
+}
+
+function ConvertFrom-GPOStigCheck {
+    # Turns the check text of a STIG rule into checks (registry value, audit subcategory, user right, account policy) or says why it cannot.
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param([AllowEmptyString()][string]$Text)
+
+    $item = [System.Collections.Generic.List[object]]::new()
+    $reason = ''
+    $blank = [pscustomobject]@{ Item = @(); Reason = 'No machine readable check (manual review needed)' }
+
+    # Registry values
+    $block = @(Get-GPOStigRegistryBlock -Text $Text)
+    foreach ($entry in $block) {
+        if ($entry.Hive -notmatch '(?i)LOCAL_MACHINE|^HKLM') { $reason = 'registry value of the user or another hive (only HKLM is tested)'; continue }
+        $path = ([string]$entry.Path).Trim().Trim('\')
+        $valueName = ([string]$entry.Name -replace '\s+\(.*$', '').Trim().Trim('"')
+        if (-not $path -or -not $valueName) { $reason = 'registry path or value name missing'; continue }
+        $value = ConvertFrom-GPOStigRegistryValue -Type $entry.Type -Text $entry.Value
+        if (-not $value.Expect) { $reason = $value.Reason; continue }
+        $item.Add([pscustomobject]@{
+                Category = 'Registry policy'; DomainLevelOnly = $false; Expect = $value.Expect
+                Match = [ordered]@{ Type = 'Registry'; Hive = 'HKLM'; Key = $path; ValueName = $valueName }
+            })
+    }
+    if ($block.Count -gt 0) {
+        if ($item.Count -gt 0) { return [pscustomobject]@{ Item = $item.ToArray(); Reason = '' } }
+        return [pscustomobject]@{ Item = @(); Reason = $reason }
+    }
+
+    # Advanced audit policy: "Logon/Logoff >> Logon - Success"
+    $audit = [regex]::Matches($Text, '(?m)^\s*(?:Account Logon|Account Management|Detailed Tracking|DS Access|Logon/Logoff|Object Access|Policy Change|Privilege Use|System)\s*>>\s*(?<sub>.+?)\s+-\s+(?<flag>Success and Failure|Success|Failure)\s*$')
+    foreach ($hit in $audit) {
+        $guid = $script:StigAuditSubcategory[($hit.Groups['sub'].Value -replace '\s', '').ToLowerInvariant()]
+        if (-not $guid) { $guid = $script:StigAuditSubcategory[($hit.Groups['sub'].Value -replace '^\s*Audit\s+(?=Audit\b)', '' -replace '\s', '').ToLowerInvariant()] }
+        if (-not $guid) { $reason = "unknown audit subcategory '$($hit.Groups['sub'].Value.Trim())'"; continue }
+        $flag = if ($hit.Groups['flag'].Value -eq 'Success and Failure') { 'SuccessAndFailure' } else { $hit.Groups['flag'].Value }
+        $item.Add([pscustomobject]@{
+                Category = 'Audit policy'; DomainLevelOnly = $false; Expect = [ordered]@{ Operator = 'AuditFlags'; Value = $flag }
+                Match = [ordered]@{ Type = 'Audit'; Guid = $guid }
+            })
+    }
+    if ($audit.Count -gt 0) { return [pscustomobject]@{ Item = $item.ToArray(); Reason = $reason } }
+
+    # User rights: "If any accounts or groups other than the following are granted the "X" user right, this is a finding: - A - B"
+    $right = [regex]::Match($Text, '(?is)If any[^"]{0,160}?(?:granted|defined for|assigned) (?:to )?the "(?<r>[^"]+)" user right')
+    if ($right.Success) {
+        $rightName = ($right.Groups['r'].Value -replace '\s+', ' ').Trim()
+        $constant = if ($rightName -match '^Se[A-Za-z]+(?:Privilege|Right)$') { $rightName } else { $script:StigUserRight[$rightName.ToLowerInvariant()] }
+        if (-not $constant) { return [pscustomobject]@{ Item = @(); Reason = "unknown user right '$($right.Groups['r'].Value)'" } }
+        $expect = $null
+        if ($right.Value -notmatch '(?i)other than the following') {
+            $expect = [ordered]@{ Operator = 'MembersEmpty' }
+        } else {
+            $name = [System.Collections.Generic.List[string]]::new()
+            $started = $false
+            foreach ($line in (($Text.Substring($right.Index + $right.Length) -split '\r?\n') | Select-Object -Skip 1)) {
+                if ([string]::IsNullOrWhiteSpace($line)) { if ($started) { break } else { continue } }
+                $bullet = [regex]::Match($line, '^\s*[-*\u2022]\s*(.+?)\s*$')
+                if (-not $bullet.Success) { if ($started) { break } else { return [pscustomobject]@{ Item = @(); Reason = 'list of accounts has an unknown format' } } }
+                $started = $true
+                $name.Add($bullet.Groups[1].Value)
+            }
+            if ($name.Count -eq 0) { return [pscustomobject]@{ Item = @(); Reason = 'no list of accounts found' } }
+            $sid = [System.Collections.Generic.List[string]]::new()
+            foreach ($member in $name) {
+                $found = ConvertTo-GPOStigSid -Name $member
+                if (-not $found) { return [pscustomobject]@{ Item = @(); Reason = "no SID known for '$member'" } }
+                $sid.Add($found)
+            }
+            $expect = [ordered]@{ Operator = 'MembersOnly'; Allowed = @($sid | Select-Object -Unique) }
+        }
+        $item.Add([pscustomobject]@{ Category = 'User rights'; DomainLevelOnly = $false; Expect = $expect; Match = [ordered]@{ Type = 'Right'; Name = $constant } })
+        return [pscustomobject]@{ Item = $item.ToArray(); Reason = '' }
+    }
+
+    # Account policy
+    if ($Text -match '(?i)Account Policies') {
+        foreach ($account in $script:StigAccountRule) {
+            if ($Text -notmatch ('(?i)"?' + [regex]::Escape($account.Text) + '"?')) { continue }
+            $limit = [regex]::Match($Text, '(?i)\b(?:less|fewer|greater|more)\s+than\s+"?(?<n>\d+)"?')
+            $expect = [ordered]@{ Operator = $account.Operator }
+            if ($account.ContainsKey('Fixed')) {
+                $expect.Value = $account.Fixed
+            } else {
+                $number = if ($limit.Success) { [long]$limit.Groups['n'].Value } elseif ($account.ContainsKey('Default')) { [long]$account.Default } else { $null }
+                if ($null -eq $number) { return [pscustomobject]@{ Item = @(); Reason = 'no limit found in the check text' } }
+                if ($account.Operator -eq 'Between') { $expect.Min = 1; $expect.Max = $number } else { $expect.Value = $number }
+                if ($account.ContainsKey('NotZero')) { $expect.NotZero = $true }
+                if ($account.ContainsKey('AllowZero')) { $expect.AllowZero = $true }
+            }
+            $item.Add([pscustomobject]@{ Category = 'Account policy'; DomainLevelOnly = $true; Expect = $expect; Match = [ordered]@{ Type = 'Account'; Name = $account.Name } })
+            return [pscustomobject]@{ Item = $item.ToArray(); Reason = '' }
+        }
+    }
+    $blank
+}
+
+function Expand-GPOStigZip {
+    # Extracts the XML and ZIP entries of a ZIP (the files of a STIG download); entries that would leave the target folder are skipped.
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$ZipPath, [Parameter(Mandatory)][string]$Destination)
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $null = New-Item -ItemType Directory -Path $Destination -Force
+    $root = [System.IO.Path]::GetFullPath($Destination).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        foreach ($entry in $zip.Entries) {
+            if ($entry.Name -notmatch '(?i)\.(xml|zip)$') { continue }
+            $target = [System.IO.Path]::GetFullPath((Join-Path $Destination $entry.FullName))
+            if (-not $target.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+            $null = New-Item -ItemType Directory -Path (Split-Path -Path $target -Parent) -Force
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $true)
+        }
+    } finally { $zip.Dispose() }
+}
+
+function Resolve-GPOStigSource {
+    # The XCCDF file of a STIG from an XML file, a folder or the ZIP that DISA publishes (also a ZIP inside it).
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param([Parameter(Mandatory)][string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path)) { throw "The STIG path '$Path' does not exist." }
+    $item = Get-Item -LiteralPath $Path
+    $temp = $null
+    $file = @()
+    try {
+        if (-not $item.PSIsContainer -and $item.Extension -ne '.zip') {
+            $file = @($item)
+        } else {
+            $search = $item.FullName
+            if (-not $item.PSIsContainer) {
+                $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('gpostig-' + [guid]::NewGuid().ToString('N'))
+                Expand-GPOStigZip -ZipPath $item.FullName -Destination $temp
+                $search = $temp
+            }
+            $file = @(Get-ChildItem -LiteralPath $search -Recurse -Filter '*.xml' -File | Where-Object { $_.Name -match '(?i)xccdf' })
+            if ($file.Count -eq 0) {
+                foreach ($inner in @(Get-ChildItem -LiteralPath $search -Recurse -Filter '*.zip' -File)) {
+                    if (-not $temp) { $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('gpostig-' + [guid]::NewGuid().ToString('N')) }
+                    Expand-GPOStigZip -ZipPath $inner.FullName -Destination (Join-Path $temp ([System.IO.Path]::GetFileNameWithoutExtension($inner.Name)))
+                }
+                if ($temp) { $file = @(Get-ChildItem -LiteralPath $temp -Recurse -Filter '*.xml' -File | Where-Object { $_.Name -match '(?i)xccdf' }) }
+            }
+            $manual = @($file | Where-Object { $_.Name -match '(?i)manual' })
+            if ($manual.Count -gt 0) { $file = $manual }
+        }
+        if ($file.Count -eq 0) { throw "'$Path' contains no STIG (no *-xccdf.xml). Download the STIG ZIP from public.cyber.mil/stigs/downloads and point -StigPath to it." }
+        if ($file.Count -gt 1) { throw "'$Path' contains $($file.Count) STIGs ($(($file | ForEach-Object { $_.Name }) -join ', ')). Point -StigPath to one XCCDF file." }
+        $settings = [System.Xml.XmlReaderSettings]::new()
+        $settings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+        $settings.XmlResolver = $null
+        $reader = [System.Xml.XmlReader]::Create($file[0].FullName, $settings)
+        try {
+            $document = [System.Xml.XmlDocument]::new()
+            $document.XmlResolver = $null
+            $document.Load($reader)
+        } finally { $reader.Dispose() }
+    } finally {
+        if ($temp -and (Test-Path -LiteralPath $temp)) { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    [pscustomobject]@{ Document = $document; File = $file[0].Name }
+}
+
+function ConvertFrom-GPOStig {
+    <#
+    .SYNOPSIS
+        Turns a DISA STIG (XCCDF) into benchmark rules and a list of the rules that could not be converted.
+    .DESCRIPTION
+        Reads the rules of the STIG and converts what a Group Policy benchmark can test: registry values of the computer, advanced audit
+        policy, user rights and account policy. Everything else (file permissions, installed features, manual checks) is returned in
+        Skipped with the reason. Severity CAT I, II and III become High, Medium and Low. The role follows the rule title
+        (domain controllers, member servers); a rule that names none applies to both.
+    .PARAMETER Path
+        XCCDF file, folder or the STIG ZIP of public.cyber.mil.
+    .PARAMETER Name
+        Profile name of the rules, for example STIG-WS2025.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject with Rule, Skipped, Title and Release
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Name
+    )
+
+    $source = Resolve-GPOStigSource -Path $Path
+    $document = $source.Document
+    $child = {
+        param($node, $local)
+        $found = $node.SelectSingleNode("*[local-name()='$local']")
+        if ($found) { [string]$found.InnerText } else { '' }
+    }
+    $title = ((& $child $document.DocumentElement 'title') -replace '\s+', ' ').Trim()
+    $releaseNode = $document.SelectSingleNode("//*[local-name()='plain-text' and @id='release-info']")
+    $release = if ($releaseNode) { ([string]$releaseNode.InnerText -replace '\s+', ' ').Trim() } else { $source.File }
+    $rule = [System.Collections.Generic.List[object]]::new()
+    $skipped = [System.Collections.Generic.List[object]]::new()
+    $used = @{}
+    foreach ($node in $document.SelectNodes("//*[local-name()='Rule']")) {
+        $vulnId = if ($node.ParentNode -and $node.ParentNode.LocalName -eq 'Group') { [string]$node.ParentNode.GetAttribute('id') } else { '' }
+        $ruleId = [string]$node.GetAttribute('id')
+        $stigId = (& $child $node 'version').Trim()
+        if (-not $stigId) { $stigId = if ($vulnId) { $vulnId } else { $ruleId } }
+        $ruleTitle = ((& $child $node 'title') -replace '\s+', ' ').Trim()
+        $severity = switch ([string]$node.GetAttribute('severity')) { 'high' { 'High' } 'low' { 'Low' } default { 'Medium' } }
+        $check = $node.SelectSingleNode("*[local-name()='check']/*[local-name()='check-content']")
+        $checkText = if ($check) { [string]$check.InnerText } else { '' }
+        $converted = ConvertFrom-GPOStigCheck -Text $checkText
+        if (@($converted.Item).Count -eq 0) {
+            $skipped.Add([pscustomobject]@{ StigId = $stigId; VulnId = $vulnId; Severity = $severity; Title = $ruleTitle; Reason = $converted.Reason })
+            continue
+        }
+        $fix = ((& $child $node 'fixtext') -replace '\s+', ' ').Trim()
+        if ($fix.Length -gt 600) { $fix = $fix.Substring(0, 597) + '...' }
+        $role = @(Get-GPOStigRole -Title $ruleTitle -Text $checkText)
+        $reference = (@($vulnId, $ruleId) | Where-Object { $_ }) -join ' / '
+        $index = 0
+        foreach ($entry in @($converted.Item)) {
+            $index++
+            $id = if (@($converted.Item).Count -gt 1) { '{0}-{1}' -f $stigId, $index } else { $stigId }
+            if ($used.ContainsKey($id)) { $id = '{0}-{1}' -f $id, $ruleId }
+            $used[$id] = $true
+            $expect = [pscustomobject]$entry.Expect
+            $expect | Add-Member -NotePropertyName Profiles -NotePropertyValue @($Name)
+            $match = $entry.Match
+            $rule.Add([pscustomobject]@{
+                    Id = $id; Title = $ruleTitle; Category = $entry.Category; Roles = $role; Severity = $severity
+                    DomainLevelOnly = [bool]$entry.DomainLevelOnly; MatchType = [string]$match.Type; Key = (Get-GPOBenchmarkMatchKey -Match ([pscustomobject]$match) -RuleId $id)
+                    Match = $match; Expect = @(ConvertTo-GPOBenchmarkExpectation -Expect $expect -RuleId $id)
+                    Remediation = $fix; Reference = $reference; Origin = ('STIG import: {0}' -f $Name)
+                })
+        }
+    }
+    [pscustomobject]@{ Rule = $rule.ToArray(); Skipped = $skipped.ToArray(); Title = $title; Release = $release }
+}
+
+function New-GPOBenchmarkCatalog {
+    <#
+    .SYNOPSIS
+        Creates a benchmark catalog file (JSON) from a Microsoft security baseline or a DISA STIG.
+    .DESCRIPTION
+        Converts the official, freely downloadable sources into the catalog format that Invoke-GPOSecurityBenchmark reads with -CatalogPath,
+        so that you can keep, edit, version and share them and update them when a new baseline or STIG version is published.
+        Two sources, which are two parameter sets:
+        -BaselinePath: the GPO backups of a security baseline (for example the Microsoft Security Compliance Toolkit). Every computer setting
+        that a benchmark can test becomes a check that expects exactly the baseline value; the GPO name decides the role.
+        -StigPath: the XCCDF file of a DISA STIG, or the ZIP from public.cyber.mil. Registry values, audit subcategories, user rights and
+        account policies become checks (CAT I, II, III become High, Medium, Low). Rules that cannot be tested with Group Policy are written
+        to a CSV next to the catalog with the reason, so you know what stays a manual check.
+        The catalog is not written when no check could be created; an existing file is only replaced with -Force.
+        Use the result with: Invoke-GPOSecurityBenchmark -CatalogPath <file> -Profile <Name>.
+    .PARAMETER BaselinePath
+        Folder with the extracted baseline (the folder that contains the GPO backups, found by their gpreport.xml).
+    .PARAMETER StigPath
+        XCCDF file (*-xccdf.xml), folder or the STIG ZIP of one STIG.
+    .PARAMETER Name
+        Profile name of the new catalog, for example MS-WS2025 or STIG-WS2025. Letters, digits, dot, plus and hyphen; it is the name for -Profile and part of the file name.
+    .PARAMETER OutputPath
+        File (*.json) or folder for the catalog. A folder gets <Name>.catalog.json. Default: the current folder.
+    .PARAMETER Force
+        Replaces an existing catalog file.
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject with Name, Path, Source, Rules, Skipped and SkippedPath
+    .EXAMPLE
+        New-GPOBenchmarkCatalog -BaselinePath D:\Baselines\WS2025 -Name MS-WS2025 -OutputPath D:\Catalogs
+
+        Converts the GPO backups of the Microsoft Windows Server 2025 baseline into D:\Catalogs\MS-WS2025.catalog.json.
+    .EXAMPLE
+        New-GPOBenchmarkCatalog -StigPath D:\Downloads\U_MS_Windows_Server_2025_STIG.zip -Name STIG-WS2025 -OutputPath D:\Catalogs
+        Invoke-GPOSecurityBenchmark -RunPath D:\Docs\corp.local\20261209-080000 -CatalogPath D:\Catalogs\STIG-WS2025.catalog.json -Profile STIG-WS2025
+
+        Imports a DISA STIG and rates a documentation run against it; the rules that cannot be tested are in STIG-WS2025.catalog.skipped.csv.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory, ParameterSetName = 'Baseline')]
+        [string]$BaselinePath,
+
+        [Parameter(Mandatory, ParameterSetName = 'Stig')]
+        [string]$StigPath,
+
+        [Parameter(Mandatory)]
+        [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._+-]*$')]
+        [string]$Name,
+
+        [string]$OutputPath,
+
+        [switch]$Force
+    )
+
+    $skipped = @()
+    if ($PSCmdlet.ParameterSetName -eq 'Stig') {
+        $converted = ConvertFrom-GPOStig -Path $StigPath -Name $Name
+        $rule = @($converted.Rule)
+        $skipped = @($converted.Skipped)
+        $source = 'Stig'
+        $description = 'Generated by New-GPOBenchmarkCatalog from the DISA STIG "{0}" ({1}). Rules that cannot be tested with Group Policy are not part of it.' -f $converted.Title, $converted.Release
+        $origin = $StigPath
+    } else {
+        $rule = @(ConvertFrom-GPOBaseline -Path $BaselinePath -Name $Name)
+        $source = 'Baseline'
+        $description = 'Generated by New-GPOBenchmarkCatalog from the GPO backups of the baseline in "{0}". Every check expects exactly the value of the baseline.' -f (Split-Path -Path $BaselinePath -Leaf)
+        $origin = $BaselinePath
+    }
+    if ($rule.Count -eq 0) { throw "No check could be created from '$origin'. Nothing was written." }
+
+    $target = if ($OutputPath) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath) } else { (Get-Location).ProviderPath }
+    if ($target -notmatch '\.json$') { $target = Join-Path $target ('{0}.catalog.json' -f $Name) }
+    if ((Test-Path -LiteralPath $target) -and -not $Force) { throw "The catalog '$target' already exists. Use -Force to replace it." }
+    $skippedPath = [System.IO.Path]::ChangeExtension($target, '.skipped.csv')
+
+    if ($PSCmdlet.ShouldProcess($target, "Write the benchmark catalog '$Name' with $($rule.Count) checks")) {
+        $null = New-Item -ItemType Directory -Path (Split-Path -Path $target -Parent) -Force
+        Write-Utf8File -Path $target -Content (ConvertTo-GPOBenchmarkCatalogDocument -Name $Name -Description $description -Rule $rule)
+        if ($skipped.Count -gt 0) {
+            Write-CsvFile -Path $skippedPath -InputObject $skipped
+        } elseif (Test-Path -LiteralPath $skippedPath) {
+            Remove-Item -LiteralPath $skippedPath -Force
+        }
+    }
+    Write-Verbose ('{0} checks written, {1} rules not converted.' -f $rule.Count, $skipped.Count)
+    [pscustomobject]@{
+        Name = $Name; Path = $target; Source = $source; Rules = $rule.Count; Skipped = $skipped.Count
+        SkippedPath = $(if ($skipped.Count -gt 0) { $skippedPath } else { $null })
     }
 }
 
@@ -9767,13 +10343,14 @@ function Invoke-GPOBenchmarkForRun {
         [switch]$Recurse,
         [string]$BaselinePath,
         [string]$BaselineName,
+        [string[]]$CatalogPath,
         [string]$DeviationFile,
         [switch]$EvaluateWmi,
         [ValidateSet('de', 'en')]
         [string]$Language = 'de'
     )
 
-    $set = Get-GPOBenchmarkRuleSet -BaselinePath $BaselinePath -BaselineName $BaselineName -Profile $Profile
+    $set = Get-GPOBenchmarkRuleSet -BaselinePath $BaselinePath -BaselineName $BaselineName -CatalogPath $CatalogPath -Profile $Profile
     $deviation = @(if ($DeviationFile) { Import-GPOBenchmarkDeviation -Path $DeviationFile })
     $containerDn = @($Container | Where-Object { $_.Scope -ne 'Site' } | ForEach-Object { $_.DistinguishedName })
     $domainDn = [string](@($Container | Where-Object { $_.Scope -eq 'Domain' } | ForEach-Object { $_.DistinguishedName } | Select-Object -First 1)[0])
@@ -9786,7 +10363,7 @@ function Invoke-GPOBenchmarkForRun {
     $reader = New-GPOSettingReader -Lookup $lookup
     $assessment = Invoke-GPOBenchmarkAssessment -Computer $context -TargetOu $ou -Inventory $Inventory -EffectiveOrder $EffectiveOrder -ContainerDn $containerDn -DomainDn $domainDn `
         -WmiFilter $WmiFilter -EvaluateWmi:$EvaluateWmi -GetSetting $reader -Rule $set.Rule -Profile $set.Profile -Deviation $deviation
-    $origin = 'Curated starter catalog of the module' + $(if ($set.BaselineName) { '; imported baseline: ' + $set.BaselineName } else { '' }) + '. Not a certified CIS, DISA STIG or BSI assessment.'
+    $origin = 'Curated starter catalog of the module' + $(if ($CatalogPath) { ' (replaced by your catalog files)' } else { '' }) + $(if ($set.BaselineName) { '; imported baseline: ' + $set.BaselineName } else { '' }) + '. Not a certified CIS, DISA STIG or BSI assessment.'
     $info = @{
         Domain = $Domain; CustomerName = $CustomerName; Generated = (Get-Date).ToString('yyyy-MM-dd HH:mm'); Origin = $origin
         Version = [string]$ExecutionContext.SessionState.Module.Version; Language = $Language
@@ -9829,7 +10406,7 @@ Export-ModuleMember -Function @(
     # compare
     'Compare-GPODocumentation', 'Compare-GPO', 'Compare-GPOReportFile', 'Compare-GroupPolicySettings',
     # analyze
-    'Get-EmptyGPO', 'Get-GPOCpassword', 'Get-GPORegistryPolicy', 'Get-GPOEffectivePolicy', 'Invoke-GPOSecurityBenchmark',
+    'Get-EmptyGPO', 'Get-GPOCpassword', 'Get-GPORegistryPolicy', 'Get-GPOEffectivePolicy', 'Invoke-GPOSecurityBenchmark', 'New-GPOBenchmarkCatalog',
     # integrity and housekeeping
     'Test-GPODocumentationIntegrity', 'Write-GPORunManifest', 'Remove-GPOOldRun',
     # console views of existing results

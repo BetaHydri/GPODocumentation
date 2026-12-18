@@ -24,7 +24,8 @@ It can document another forest/domain from an admin forest account.
 - **Effective policy** of a computer or user from AD: security filtering (groups, deny), WMI filters, disabled sections
   ([Effective policy](docs/effective-policy.md))
 - **Security benchmark** of domain controllers and member servers (Microsoft baseline, CIS, STIG, BSI IT-Grundschutz with requirement ids
-  or your own baseline), scored in an HTML report and CSV files for Excel; optionally with the real state of each system (`-ReadSystemState`) ([Security benchmark](docs/benchmark.md))
+  or your own baseline), scored in an HTML report and CSV files for Excel; optionally with the real state of each system (`-ReadSystemState`);
+  baseline and free DISA STIG of your Windows Server version can be converted into a catalog you keep and update (`New-GPOBenchmarkCatalog`) ([Security benchmark](docs/benchmark.md))
 - **Another forest or domain** from an admin forest account; with `-Forest` the whole forest with all child domains
   ([Cross-forest](docs/cross-forest.md))
 - **Batch operation**: several domains and forests from one admin host with one JSON file
@@ -52,6 +53,10 @@ Changes since the last release (details in the [Changelog](CHANGELOG.md)):
 
 | New | Example | Documentation |
 | --- | --- | --- |
+| **`New-GPOBenchmarkCatalog`**: converts the Microsoft baseline (GPO backups) or a free **DISA STIG** (XCCDF or the ZIP from public.cyber.mil) of your Windows Server version into a catalog file that you keep, version and update; the STIG rules that Group Policy cannot test are listed in a CSV | `New-GPOBenchmarkCatalog -StigPath .\U_MS_Windows_Server_2025_STIG.zip -Name STIG-WS2025 -OutputPath D:\Catalogs` | [Keeping the benchmarks current](docs/benchmark.md#keeping-the-benchmarks-current-baselines-stigs-and-own-catalogs) |
+| **`-CatalogPath`** also in `New-GPODocumentation -Benchmark` and in the batch file (`catalogPath`), not only in `Invoke-GPOSecurityBenchmark` | `New-GPODocumentation -Benchmark -CatalogPath D:\Catalogs\MS-WS2025.catalog.json -BenchmarkProfile MS-WS2025` | [Batch operation](docs/batch.md) |
+| Worked example and sample script: convert a DISA STIG and a Microsoft baseline of Windows Server 2025 and rate a run against both | `.\Examples\New-BenchmarkCatalogs.sample.ps1 -StigZip .\stig.zip -BaselineFolder D:\Baselines\WS2025 -RunPath D:\Docs\corp.local\20261209-080000` | [Worked example](docs/benchmark.md#worked-example-windows-server-2025-stig-and-microsoft-baseline) |
+| Guidance: which baseline for which Windows Server version, `-BaselinePath` or a catalog, `-RunPath` or live, how to load a new baseline version | Read the sections | [Keeping the benchmarks current](docs/benchmark.md#keeping-the-benchmarks-current-baselines-stigs-and-own-catalogs), [RunPath or live](docs/benchmark.md#-runpath-or-live-which-one) |
 | **Whole documentation in English**: index, GPO pages, benchmark report and finding texts; the comparison of runs is not affected by the language | `New-GPODocumentation -Language en` (batch: `"language": "en"`) | [Output](docs/output.md#language-of-the-generated-pages) |
 | English reports for the comparison commands | `Compare-GPODocumentation -DomainPath D:\Docs\customer.local -Language en` | [Comparing](docs/compare.md#changes-between-runs-and-the-language) |
 | Benchmark report: filter buttons **Profile** and **System**; the status counts follow the selection instead of adding up all profiles | Open `SecurityBenchmark.html` | [Output](docs/benchmark.md#output) |
@@ -73,8 +78,12 @@ The security benchmark rates against these profiles (`-Profile MS-Baseline, CIS-
 | `STIG` | DISA STIG (US Department of Defense) | Strict, mandatory for US agencies |
 | `BSI` | BSI IT-Grundschutz (SYS.1.2.3, APP.2.2) | Mostly process requirements; GPO checks plus requirement view |
 | imported baseline | `-BaselinePath` (GPO backups) | Expects exactly the baseline values |
+| your own catalog | `-CatalogPath`, for example made by `New-GPOBenchmarkCatalog` from the baseline or DISA STIG of your Windows Server version | What the file contains; the profile name is the `-Name` you gave |
 
-The built-in catalog is a curated starter set and a technical pre-check, not a certified CIS or STIG audit.
+The built-in catalog is a curated starter set and a technical pre-check, not a certified CIS or STIG audit. It is not tied to one Windows Server version: for 2025 (or any other version) use the baseline or STIG of that version, see [Keeping the benchmarks current](docs/benchmark.md#keeping-the-benchmarks-current-baselines-stigs-and-own-catalogs).
+
+The module ships no original CIS, DISA or Microsoft data (they change quarterly or may not be redistributed); which data each profile rests on, and how to test against the original instead, is in
+[Which data the benchmark tests against](docs/benchmark.md#which-data-the-benchmark-tests-against).
 
 ## Requirements
 
@@ -83,6 +92,9 @@ The built-in catalog is a curated starter set and a technical pre-check, not a c
 - Read access to all GPOs; `Compare-GPODocumentation` works offline on the CSV files of two runs
 
 Details: [Getting started](docs/getting-started.md).
+
+The best way to work with the tool (schedule the documentation, compare after every run, rate the hardening, keep the baseline of your Windows version current) and an overview of the options are in
+[Getting started](docs/getting-started.md#the-best-way-to-use-the-tool).
 
 ## Quick start
 
@@ -97,6 +109,13 @@ New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Verbose
 
 # Add the security benchmark (Microsoft baseline and BSI) as its own HTML report with a score
 New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Benchmark -BenchmarkProfile MS-Baseline, BSI
+
+# Rate an existing run later and offline (no domain access), for example with another profile
+Invoke-GPOSecurityBenchmark -RunPath D:\GPO-Dokumentation\corp.local\20261209-080000 -Profile MS-Baseline, CIS-L1
+
+# Use the baseline or DISA STIG of your Windows Server version: convert once, reuse the file
+New-GPOBenchmarkCatalog -BaselinePath D:\Baselines\WS2025 -Name MS-WS2025 -OutputPath D:\Catalogs
+Invoke-GPOSecurityBenchmark -Computer SRV01 -CatalogPath D:\Catalogs\MS-WS2025.catalog.json -Profile MS-WS2025
 
 # Whole forest with all child domains (without -Forest only the domain of the server)
 New-GPODocumentation -OutputPath D:\GPO-Dokumentation -Forest

@@ -37,6 +37,34 @@ Compare-GroupPolicySettings -ServerName1 SRV01 -ServerName2 SRV02 -DomainName co
 
 Was der erste Befehl schreibt, steht unter [Ausgabe](output.de.md), die Vergleiche unter [Vergleichen](compare.de.md).
 
+## So nutzen Sie das Tool am besten
+
+1. **Regelmäßig dokumentieren.** `New-GPODocumentation` (oder `Invoke-GPODocumentationBatch` für mehrere Domänen und Forests) als geplante Aufgabe ausführen, immer mit demselben `-OutputPath`
+   und derselben `-Language`. Jeder Lauf ist ein eigener Schnappschuss; das Änderungsprotokoll wächst mit jedem Lauf. `-KeepRuns` begrenzt den Speicherplatz, `-FailOnFinding` lässt die Aufgabe bei gewählten Findings fehlschlagen.
+2. **Änderungen sehen.** Nach jedem Lauf zeigt `Compare-GPODocumentation`, was sich zwischen den beiden neuesten Läufen geändert hat; der Batch-Betrieb kann Änderungen und neue kritische Findings an Teams oder ein Ticketsystem senden
+   ([Benachrichtigungen](notifications.de.md)). Der Vergleich arbeitet offline auf den CSV-Dateien und braucht keine Domäne.
+3. **Manuelle Felder einmal pflegen** (`GPOMetadata.csv`: Verantwortlicher, Zweck, Test, Freigabe; [Manuelle Felder](metadata.de.md)).
+4. **Härtung bewerten.** `-Benchmark` zum Lauf hinzufügen (Standard: die Domain Controller; `-BenchmarkTargetOu 'OU=Server,...' -BenchmarkRecurse` für Member Server) oder einen vorhandenen Lauf
+   später mit `Invoke-GPOSecurityBenchmark -RunPath` bewerten, beliebig oft und mit anderen Profilen, ohne die Domäne zu berühren ([RunPath oder live](benchmark.de.md#-runpath-oder-live-was-wann)).
+5. **Die Baseline der eigenen Windows-Server-Version verwenden** und aktuell halten: Microsoft-Baseline oder DISA-STIG dieser Version laden, einmal mit `New-GPOBenchmarkCatalog` umwandeln
+   und die Datei mit `-CatalogPath` verwenden ([Benchmarks aktuell halten](benchmark.de.md#benchmarks-aktuell-halten-baselines-stigs-und-eigene-kataloge)).
+6. **Ausnahmen dokumentieren und den Stand belegen.** Begründete Abweichungen kommen ins Abweichungsregister (`-DeviationFile`), das SHA-256-Manifest eines Laufs belegt, dass er nicht verändert wurde
+   (`Test-GPODocumentationIntegrity`, [Automatisierung](automation.de.md)).
+
+### Optionen von `New-GPODocumentation` im Überblick
+
+| Sie möchten | Optionen | Dokument |
+| --- | --- | --- |
+| Eine andere Domäne oder den ganzen Forest | `-Domain`, `-Server`, `-Credential`; `-Forest`, `-ExcludeDomain` | [Cross-Forest](cross-forest.de.md) |
+| Einen schnelleren Lauf in einem großen Forest | `-SkipBackup`, `-SkipSysvolScan`, `-SkipHtmlReports`, `-SkipRegistryPol`, `-SkipChangeOrigin`, `-SkipSites`, `-ThrottleLimit` | [Performance](performance.de.md) |
+| Mehr Detail zu Änderungen und Hygiene | `-ResolveChangedBy`, `-RequireComment`, `-StaleAfterDays` | [Änderungsherkunft](change-origin.de.md), [Prüfungen](findings.de.md) |
+| Englische Seiten und Texte | `-Language en` (Standard `de`; zwischen Läufen gleich lassen) | [Ausgabe](output.de.md#sprache-der-erzeugten-seiten) |
+| Kundenname in den Berichten | `-CustomerName` | [Ausgabe](output.de.md) |
+| Unbeaufsichtigte Läufe | `-Quiet`, `-KeepRuns`, `-FailOnFinding` | [Automatisierung](automation.de.md), [Konsole und Eingabeprüfung](console-and-validation.de.md) |
+| Härtungs-Score | `-Benchmark` mit `-BenchmarkProfile`, `-BenchmarkComputer` / `-BenchmarkTargetOu` / `-BenchmarkRecurse`, `-BaselinePath` / `-BaselineName` oder `-CatalogPath`, `-DeviationFile`, `-EvaluateWmiFilter` | [Security-Benchmark](benchmark.de.md) |
+
+Dieselben Optionen gibt es als Schlüssel der Batch-Konfiguration ([Batch-Betrieb](batch.de.md)).
+
 ## Was möchte ich tun?
 
 ```mermaid
@@ -46,6 +74,7 @@ flowchart TD
     START --> CMP["Vergleichen"]
     START --> OPS["Regelmäßig ausführen und melden"]
     START --> CHK["Prüfen und aufräumen"]
+    START --> SEC["Härtung bewerten und sehen, was wirkt"]
 
     DOC --> DOC1["Eine Domäne oder den Member Server, auf dem ich bin"]
     DOC --> DOC2["Einen anderen Forest mit meinem Admin-Forest-Konto"]
@@ -74,6 +103,13 @@ flowchart TD
     CHK --> CHK2["Läufe prüfen oder alte Läufe aufräumen"]
     CHK1 --> CMD11["Get-EmptyGPO<br/>siehe compare.de.md"]
     CHK2 --> CMD12["Test-GPODocumentationIntegrity, Remove-GPOOldRun<br/>siehe automation.de.md"]
+
+    SEC --> SEC1["Härtung von DCs und Member Servern bewerten"]
+    SEC --> SEC2["Microsoft-Baseline oder STIG meiner Windows-Version aktuell halten"]
+    SEC --> SEC3["Welche GPOs auf einen Computer oder Benutzer wirken"]
+    SEC1 --> CMD13["Invoke-GPOSecurityBenchmark<br/>siehe benchmark.de.md"]
+    SEC2 --> CMD14["New-GPOBenchmarkCatalog<br/>siehe benchmark.de.md"]
+    SEC3 --> CMD15["Get-GPOEffectivePolicy<br/>siehe effective-policy.de.md"]
 ```
 
 | Ich möchte ... | Befehl | Dokument |
@@ -86,6 +122,10 @@ flowchart TD
 | eine GPO ohne Domäne mit einer Baseline oder einem Backup vergleichen | `Compare-GPOReportFile` | [Vergleichen](compare.de.md) |
 | die GPOs vergleichen, die auf zwei Server wirken (Remote-Abfrage, gleiche Domäne) | `Compare-GroupPolicySettings` | [Vergleichen](compare.de.md) |
 | GPOs finden, die keine Einstellung enthalten | `Get-EmptyGPO` | [Vergleichen](compare.de.md) |
+| die Härtung von Domain Controllern und Member Servern bewerten (Score, Bericht, CSV) | `Invoke-GPOSecurityBenchmark`, `New-GPODocumentation -Benchmark` | [Security-Benchmark](benchmark.de.md) |
+| einen vorhandenen Lauf offline mit anderem Profil oder anderer Baseline erneut bewerten | `Invoke-GPOSecurityBenchmark -RunPath ...` | [RunPath oder live](benchmark.de.md#-runpath-oder-live-was-wann) |
+| die Baseline meiner Windows-Server-Version oder eine DISA-STIG verwenden und aktualisieren | `New-GPOBenchmarkCatalog`, `-CatalogPath` | [Benchmarks aktuell halten](benchmark.de.md#benchmarks-aktuell-halten-baselines-stigs-und-eigene-kataloge) |
+| sehen, welche GPOs auf einen Computer oder Benutzer wirken | `Get-GPOEffectivePolicy` | [Wirksame Richtlinie](effective-policy.de.md) |
 | Änderungen und neue kritische Findings an Teams, Slack oder ein Ticketsystem senden | `Send-GPODocumentationNotification` | [Benachrichtigungen](notifications.de.md) |
 | wissen, wer eine GPO wann und auf welchem DC geändert hat | `New-GPODocumentation -ResolveChangedBy` | [Änderungsherkunft](change-origin.de.md) |
 | einen Lauf in einem großen Forest beschleunigen | `New-GPODocumentation -SkipBackup -SkipSysvolScan -SkipHtmlReports` | [Performance](performance.de.md) |
