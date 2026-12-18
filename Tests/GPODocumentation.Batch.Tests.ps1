@@ -105,7 +105,7 @@ Describe 'Batch configuration' {
         try {
             $path = & $script:WriteConfig @{
                 outputPath = 'X:\out'
-                defaults   = @{ benchmark = $true; benchmarkProfile = @('MS-Baseline', 'CIS-L1'); baselinePath = '%GPODOC_TEST_BASELINE%'; baselineName = 'MS-WS2022'; benchmarkLanguage = 'en' }
+                defaults   = @{ benchmark = $true; benchmarkProfile = @('MS-Baseline', 'CIS-L1'); baselinePath = '%GPODOC_TEST_BASELINE%'; baselineName = 'MS-WS2022'; language = 'en' }
                 targets    = @(
                     @{ name = 'A'; benchmarkTargetOu = @('OU=Server,DC=a,DC=local'); benchmarkRecurse = $true; evaluateWmiFilter = $true }
                     @{ name = 'B'; benchmark = $false }
@@ -124,10 +124,10 @@ Describe 'Batch configuration' {
         $a.Parameters.BaselinePath | Should -Be $baseline
         $a.Parameters.BaselineName | Should -Be 'MS-WS2022'
         $a.Parameters.EvaluateWmiFilter | Should -BeTrue
-        $a.Parameters.BenchmarkLanguage | Should -Be 'en'
+        $a.Parameters.Language | Should -Be 'en'
         $b = $config.Targets | Where-Object Name -eq 'B'
         $b.Parameters.ContainsKey('Benchmark') | Should -BeFalse
-        $b.Parameters.ContainsKey('BenchmarkLanguage') | Should -BeFalse
+        $b.Parameters.Language | Should -Be 'en' -Because 'the language is not a benchmark setting and stays when the benchmark is switched off'
         $b.Parameters.ContainsKey('BenchmarkProfile') | Should -BeFalse
         $b.Parameters.ContainsKey('BaselinePath') | Should -BeFalse
         ($config.Targets | Where-Object Name -eq 'C').Parameters.BenchmarkProfile | Should -Be 'STIG'

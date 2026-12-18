@@ -5931,7 +5931,7 @@ function Read-GPOBatchConfig {
     $numberKey = [ordered]@{ staleAfterDays = 'StaleAfterDays'; keepRuns = 'KeepRuns'; throttleLimit = 'ThrottleLimit' }
     # Security benchmark: lists of names and single texts (paths with %ENV% are expanded); they need "benchmark": true.
     $listKey = [ordered]@{ benchmarkProfile = 'BenchmarkProfile'; benchmarkComputer = 'BenchmarkComputer'; benchmarkTargetOu = 'BenchmarkTargetOu' }
-    $textKey = [ordered]@{ baselinePath = 'BaselinePath'; baselineName = 'BaselineName'; deviationFile = 'DeviationFile'; benchmarkLanguage = 'BenchmarkLanguage' }
+    $textKey = [ordered]@{ baselinePath = 'BaselinePath'; baselineName = 'BaselineName'; deviationFile = 'DeviationFile' }
     # Language of all generated pages (de or en); it does not need the benchmark.
     $languageKey = [ordered]@{ language = 'Language' }
     $runKey = @($switchKey.Keys) + @($numberKey.Keys) + @($listKey.Keys) + @($textKey.Keys) + @($languageKey.Keys) + 'failOnFinding'
@@ -6055,7 +6055,7 @@ function Read-GPOBatchConfig {
         if (-not $parameters.ContainsKey('Benchmark')) {
             if ($run.Contains('benchmark')) {
                 # "benchmark": false switches it off for this target, even when the defaults carry profile, baseline or deviation settings.
-                foreach ($dropped in 'BenchmarkProfile', 'BenchmarkComputer', 'BenchmarkTargetOu', 'BenchmarkRecurse', 'BaselinePath', 'BaselineName', 'DeviationFile', 'EvaluateWmiFilter', 'BenchmarkLanguage') { $parameters.Remove($dropped) }
+                foreach ($dropped in 'BenchmarkProfile', 'BenchmarkComputer', 'BenchmarkTargetOu', 'BenchmarkRecurse', 'BaselinePath', 'BaselineName', 'DeviationFile', 'EvaluateWmiFilter') { $parameters.Remove($dropped) }
             } else {
                 $orphan = @(@($listKey.Keys) + @($textKey.Keys) + 'evaluateWmiFilter' + 'benchmarkRecurse' | Where-Object { $run.Contains($_) })
                 if ($orphan.Count -gt 0) { throw "Config: target '$name' sets $($orphan -join ', ') but not 'benchmark': true." }
@@ -6064,7 +6064,6 @@ function Read-GPOBatchConfig {
         foreach ($key in 'BaselinePath', 'DeviationFile') {
             if ($parameters.ContainsKey($key) -and -not (Test-Path -LiteralPath $parameters[$key])) { throw "Config: the path '$($parameters[$key])' of $key in target '$name' does not exist." }
         }
-        if ($parameters.ContainsKey('BenchmarkLanguage') -and $parameters['BenchmarkLanguage'] -notin 'de', 'en') { throw "Config: benchmarkLanguage of target '$name' must be 'de' or 'en'." }
         if ($parameters.ContainsKey('Language') -and $parameters['Language'] -notin 'de', 'en') { throw "Config: language of target '$name' must be 'de' or 'en'." }
 
         # A notification with its own 'format' or 'uri' replaces defaults.notification completely (credentials and options of
@@ -6670,8 +6669,6 @@ function New-GPODocumentation {
         CSV with documented, justified deviations (RuleId, Reason, optional Target, Profile, ApprovedBy, ExpiresOn).
     .PARAMETER EvaluateWmiFilter
         Evaluate the WMI filters on the computers of -BenchmarkComputer (needs administrator rights on them).
-    .PARAMETER BenchmarkLanguage
-        Language of the benchmark report SecurityBenchmark.html only, if it should differ from -Language. Needs -Benchmark.
     .PARAMETER Language
         Language of everything that is generated: the HTML pages (index, GPO pages, benchmark report) and the text of the findings: de (German, default) or en (English).
         The names of the CSV columns and the codes stay the same. Keep the language the same between runs that you compare, because the texts of the findings and some
@@ -6756,9 +6753,6 @@ function New-GPODocumentation {
         [ValidateSet('de', 'en')]
         [string]$Language = 'de',
 
-        [ValidateSet('de', 'en')]
-        [string]$BenchmarkLanguage,
-
         [ValidateRange(1, 64)]
         [int]$ThrottleLimit = 8,
 
@@ -6771,8 +6765,8 @@ function New-GPODocumentation {
     )
 
     Assert-ValidCredential -Credential $Credential
-    if (-not $Benchmark -and ($BenchmarkProfile -or $BenchmarkComputer -or $BenchmarkTargetOu -or $BenchmarkRecurse -or $BaselinePath -or $BaselineName -or $DeviationFile -or $EvaluateWmiFilter -or $PSBoundParameters.ContainsKey('BenchmarkLanguage'))) {
-        throw 'The benchmark parameters (-BenchmarkProfile, -BenchmarkComputer, -BenchmarkTargetOu, -BenchmarkRecurse, -BaselinePath, -BaselineName, -DeviationFile, -EvaluateWmiFilter, -BenchmarkLanguage) need -Benchmark.'
+    if (-not $Benchmark -and ($BenchmarkProfile -or $BenchmarkComputer -or $BenchmarkTargetOu -or $BenchmarkRecurse -or $BaselinePath -or $BaselineName -or $DeviationFile -or $EvaluateWmiFilter)) {
+        throw 'The benchmark parameters (-BenchmarkProfile, -BenchmarkComputer, -BenchmarkTargetOu, -BenchmarkRecurse, -BaselinePath, -BaselineName, -DeviationFile, -EvaluateWmiFilter) need -Benchmark.'
     }
     if ($BenchmarkRecurse -and -not $BenchmarkTargetOu) { throw '-BenchmarkRecurse needs -BenchmarkTargetOu.' }
     if ($Benchmark -and $SkipRegistryPol) {
@@ -6885,7 +6879,6 @@ function New-GPODocumentation {
         BaselineName = $BaselineName
         DeviationFile = $DeviationFile
         EvaluateWmiFilter = $EvaluateWmiFilter
-        BenchmarkLanguage = $(if ($PSBoundParameters.ContainsKey('BenchmarkLanguage')) { $BenchmarkLanguage } else { $Language })
         Language       = $Language
         KeepRuns       = $KeepRuns
         Forest         = $target.Forest
@@ -6951,7 +6944,6 @@ function Invoke-GPODocumentationCore {
         [string]$BaselineName,
         [string]$DeviationFile,
         [switch]$EvaluateWmiFilter,
-        [string]$BenchmarkLanguage = 'de',
         [string]$Language = 'de',
         [System.Collections.Specialized.OrderedDictionary]$RunInfo
     )
@@ -7125,7 +7117,7 @@ function Invoke-GPODocumentationCore {
         try {
             $benchmarkRun = Invoke-GPOBenchmarkForRun -RunPath $runPath -Domain $Domain -Server $Server -CustomerName $CustomerName -Inventory $inventory -EffectiveOrder $effective `
                 -Container $containers -SettingsById $settingsById -WmiFilter $wmiFilters -Profile $BenchmarkProfile -Computer $BenchmarkComputer -TargetOu $BenchmarkTargetOu -Recurse:$BenchmarkRecurse `
-                -BaselinePath $BaselinePath -BaselineName $BaselineName -DeviationFile $DeviationFile -EvaluateWmi:$EvaluateWmiFilter -Language $BenchmarkLanguage
+                -BaselinePath $BaselinePath -BaselineName $BaselineName -DeviationFile $DeviationFile -EvaluateWmi:$EvaluateWmiFilter -Language $Language
             $benchmarkSummary = $benchmarkRun.Summary
         } catch {
             Write-Warning "The security benchmark failed and was skipped: $($_.Exception.Message)"

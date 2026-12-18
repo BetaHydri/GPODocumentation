@@ -268,15 +268,15 @@ Es ist eine technische Vorprüfung und kein zertifiziertes Audit.
 
 `New-GPODocumentation -Forest -Benchmark` bewertet jede Domäne des Forests (die Domain-Controller-OU jeder Domäne, solange keine Ziele benannt sind).
 `Invoke-GPODocumentationBatch` reicht die Benchmark-Einstellungen aus der JSON-Datei durch (`benchmark`, `benchmarkProfile`, `benchmarkComputer`, `benchmarkTargetOu`,
-`baselinePath`, `baselineName`, `deviationFile`, `evaluateWmiFilter`, `benchmarkLanguage`), siehe [Batch-Betrieb](batch.de.md).
+`baselinePath`, `baselineName`, `deviationFile`, `evaluateWmiFilter`, `language`), siehe [Batch-Betrieb](batch.de.md).
 
 ## Sprache des Berichts
 
 Der Benchmark-Bericht `SecurityBenchmark.html` ist standardmäßig deutsch. Mit `-Language en` entsteht er komplett auf Englisch: Oberfläche, Legende, Statusnamen, Methodik und die BSI-Anforderungen (Titel, Hinweise, Bausteine). Die Prüfungstitel der Kataloge sind ohnehin englisch. Die CSV-Dateien behalten Spaltennamen und Werte; nur `Title` und `Hint` in `BenchmarkBsi.csv` folgen der Sprache.
 
 - `Invoke-GPOSecurityBenchmark -Language en`
-- `New-GPODocumentation -Benchmark -Language en`: ein Parameter für alles, der Benchmark-Bericht folgt ihm. `-BenchmarkLanguage` ändert nur den Bericht, wenn er abweichen soll.
-- Batch-Betrieb: `"language": "en"` (und optional `"benchmarkLanguage"`)
+- `New-GPODocumentation -Benchmark -Language en`: ein Parameter für alles, der Benchmark-Bericht folgt ihm
+- Batch-Betrieb: `"language": "en"`
 
 ```powershell
 Invoke-GPOSecurityBenchmark -RunPath .\GPODocumentation\corp.local\20261209-080000 -Profile MS-Baseline, BSI -Language en

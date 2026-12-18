@@ -63,8 +63,7 @@ Auswirkungen, Test und Freigabe, Change Log sowie Rollback.
 - die Texte der Findings (`Findings.csv`, Tabelle **Hinweise** im Index, Benachrichtigungen),
 - die Bezeichnungen im Change Log und die Anzeigenamen der Einstellungskategorien („Security settings“ statt „Sicherheitseinstellungen“).
 
-Im Batch-Betrieb `"language": "en"` setzen ([Batch-Betrieb](batch.de.md)). `-BenchmarkLanguage` ändert nur die Sprache des Benchmark-Berichts, zum Beispiel
-um den Bericht in einer englischen Dokumentation deutsch zu lassen.
+Im Batch-Betrieb `"language": "en"` setzen ([Batch-Betrieb](batch.de.md)). Der Benchmark-Bericht folgt derselben Einstellung; eine eigene Benchmark-Sprache gibt es nicht.
 
 Nicht übersetzt, damit die Daten zwischen Läufen vergleichbar bleiben: die Spaltennamen und Codes in den CSV-Dateien und in `Summary.json`, die in `Settings.csv`
 gespeicherten Kategorienamen, die Spaltennamen von `GPOMetadata.csv` (die Datei, die Sie pflegen) und die Konsolentexte (immer englisch).

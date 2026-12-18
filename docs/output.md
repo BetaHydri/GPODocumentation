@@ -63,8 +63,7 @@ log, and rollback.
 - the texts of the findings (`Findings.csv`, the **Findings** table of the index, notifications),
 - the labels of the change log and the display names of the setting categories ("Security settings" instead of "Sicherheitseinstellungen").
 
-In batch mode set `"language": "en"` ([Batch operation](batch.md)). `-BenchmarkLanguage` changes only the language of the benchmark report, for
-example to keep the report German in an English documentation.
+In batch mode set `"language": "en"` ([Batch operation](batch.md)). The benchmark report follows the same setting; there is no separate benchmark language.
 
 Not translated, so that the data stays comparable between runs: the column names and codes in the CSV files and `Summary.json`, the category names
 stored in `Settings.csv`, the column names of `GPOMetadata.csv` (the file you maintain) and the console texts (always English).

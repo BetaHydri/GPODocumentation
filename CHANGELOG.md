@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.17.1] - 2026-12-18
+
+### Removed
+
+- `New-GPODocumentation -BenchmarkLanguage` and the batch key `benchmarkLanguage` (both only existed since 1.16.0): `-Language` / `"language"` is passed on to the benchmark report, so there is one language setting for everything.
+
 ## [1.17.0] - 2026-12-18
 
 ### Added
