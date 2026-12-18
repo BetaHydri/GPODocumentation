@@ -369,8 +369,7 @@ Run this in an elevated PowerShell session on a domain controller or a managemen
 Import-Module GPODocumentation
 
 # 1. Export: document the GPOs (settings, links, precedence). Nothing is changed in the domain.
-New-GPODocumentation -OutputPath C:\GPODoc -CustomerName 'Lab' -SkipBackup
-$run = (Get-ChildItem C:\GPODoc\*\* -Directory | Sort-Object Name | Select-Object -Last 1).FullName
+$run = (New-GPODocumentation -OutputPath C:\GPODoc -CustomerName 'Lab' -SkipBackup).RunPath
 
 # 2. Catalog: the result of all GPOs of the Domain Controllers OU after precedence becomes the lab baseline
 $catalog = New-GPOBenchmarkCatalog -RunPath $run -Name LAB-DC -OutputPath C:\Catalogs
