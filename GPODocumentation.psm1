@@ -7379,6 +7379,16 @@ function Get-GPOSidDisplayName {
     $Sid
 }
 
+function ConvertTo-GPOPortableSid {
+    # Domain SIDs with a built-in RID (below 1000, such as Domain Admins) become "*-RID", so a catalog also fits another domain.
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Sid)
+
+    if ($Sid -match '^S-1-5-21-\d+-\d+-\d+-(?<rid>\d+)$' -and [int]$Matches['rid'] -lt 1000) { return '*-' + $Matches['rid'] }
+    $Sid
+}
+
 function Test-GPOSidMatch {
     # A pattern is an exact SID or "*-512" (any SID ending in -512, for example Domain Admins of any domain).
     [CmdletBinding()]
@@ -8474,7 +8484,7 @@ function ConvertFrom-GPOEffectivePolicy {
         }
         $expect = switch ($setting.Kind) {
             'Right' {
-                if (@($setting.Members).Count -eq 0) { @{ Operator = 'MembersEmpty' } } else { @{ Operator = 'MembersExact'; Allowed = @($setting.Members) } }
+                if (@($setting.Members).Count -eq 0) { @{ Operator = 'MembersEmpty' } } else { @{ Operator = 'MembersExact'; Allowed = @($setting.Members | ForEach-Object { ConvertTo-GPOPortableSid -Sid $_ }) } }
             }
             default { @{ Operator = 'Equals'; Value = $setting.Value } }
         }

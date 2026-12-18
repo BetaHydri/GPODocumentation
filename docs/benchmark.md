@@ -361,6 +361,65 @@ A run rated against its own customer baseline passes every check (tested on real
 .\Examples\New-CustomerBaselineCatalog.sample.ps1 -RunPath $run -Name CUST-DC -CatalogFolder D:\Catalogs -Computer DC01, DC02 -ReadSystemState
 ```
 
+#### Walkthrough in a test environment: export the GPOs of the domain controllers, then test the real state against them
+
+Run this in an elevated PowerShell session on a domain controller or a management server with RSAT, as a Domain Admin (the account must be local administrator on the systems that are read, and WinRM must be reachable).
+
+```powershell
+Import-Module GPODocumentation
+
+# 1. Export: document the GPOs (settings, links, precedence). Nothing is changed in the domain.
+New-GPODocumentation -OutputPath C:\GPODoc -CustomerName 'Lab' -SkipBackup
+$run = (Get-ChildItem C:\GPODoc\*\* -Directory | Sort-Object Name | Select-Object -Last 1).FullName
+
+# 2. Catalog: the result of all GPOs of the Domain Controllers OU after precedence becomes the lab baseline
+$catalog = New-GPOBenchmarkCatalog -RunPath $run -Name LAB-DC -OutputPath C:\Catalogs
+$catalog | Format-List Name, Rules, Conditional, Path
+
+# 3. Test the real state: both views of every domain controller are compared with the catalog
+$result = Invoke-GPOSecurityBenchmark -Computer DC01, DC02 -CatalogPath $catalog.Path -Profile LAB-DC -ReadSystemState -OutputPath C:\Benchmark\before
+```
+
+Read the result in `C:\Benchmark\before\SecurityBenchmark.html` or in `BenchmarkResults.csv` (columns `Status`, `SystemStatus`, `Consistency`). In a healthy lab nearly everything is `Confirmed`: the GPOs set the value and the system has it. Because the catalog is made from the same GPOs, the GPO side is met by construction; what is tested here is the **real state**.
+
+To see the test work, change a setting on one domain controller on purpose and run step 3 again into another folder:
+
+```powershell
+# Example: make the system differ from the GPO (undo it afterwards, or let gpupdate /force restore it)
+Invoke-Command -ComputerName DC01 -ScriptBlock {
+    Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name LmCompatibilityLevel -Value 1
+}
+Invoke-GPOSecurityBenchmark -Computer DC01 -CatalogPath $catalog.Path -Profile LAB-DC -ReadSystemState -OutputPath C:\Benchmark\after
+```
+
+The check for that value now shows `Consistency` = `Drift` (GPO met, system not), and the `Drift` count and the system score change in the console summary. The `Drift` rows are the findings: GPO not applied yet, overridden locally or not replicated.
+
+After the customer or you changed GPOs, run steps 1 and 2 again with a new name (`LAB-DC-2`) and rate the new run offline against the old catalog to see which settings of the policy changed (see step 4 above).
+
+#### Use cases: changes over time and one domain against another
+
+**Changes over time.** Keep the catalog of the agreed state (for example `CUST-DC-2026Q4`) in version control. Every quarter, or after a change of the customer, document the domain again and rate the new run against it:
+
+```powershell
+Invoke-GPOSecurityBenchmark -RunPath D:\Docs\corp.local\20270105-080000 -CatalogPath D:\Catalogs\CUST-DC-2026Q4.catalog.json -Profile CUST-DC-2026Q4
+```
+
+Every `Fail` is a setting whose effective value changed since the baseline, `NotConfigured` a setting that is no longer set by any GPO. The check shows the expected and the current value and names the GPO that set the expected one. If the change was wanted, make a new catalog with a new name; the old one stays as the record.
+
+**One domain against another** (for example production against test, or two sites of a customer that should be hardened the same way). Make the catalog from domain A and rate domain B against it; both work offline from a run and live:
+
+```powershell
+New-GPOBenchmarkCatalog -RunPath $runA -Name CORP-A -OutputPath D:\Catalogs
+
+# Offline, from a documentation run of domain B
+Invoke-GPOSecurityBenchmark -RunPath $runB -CatalogPath D:\Catalogs\CORP-A.catalog.json -Profile CORP-A
+
+# Live, optionally with the real state of the domain controllers of domain B
+Invoke-GPOSecurityBenchmark -Domain b.corp.local -Server dc1.b.corp.local -Credential (Get-Credential) -CatalogPath D:\Catalogs\CORP-A.catalog.json -Profile CORP-A
+```
+
+The result lists every setting of A that B sets differently (`Fail`) or not at all (`NotConfigured`). The comparison is one-way: settings that only B has are not listed; for those, make a catalog from B and rate A against it. Built-in domain groups in user rights (Domain Admins, Enterprise Admins and so on) are matched by their RID, so they count as equal in both domains. A group of the customer, such as `Tier0-Admins`, has a domain-specific SID and therefore appears as a difference.
+
 ## How a system is evaluated
 
 1. **Effective policy:** the GPOs that apply to the system are resolved like in [Effective policy](effective-policy.md): links,

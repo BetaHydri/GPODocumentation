@@ -419,6 +419,22 @@ Describe 'New-GPOBenchmarkCatalog from the effective policy of a run (customer b
         $score.NotConfigured | Should -Be 0
     }
 
+    It 'makes built-in domain groups portable so the catalog also fits another domain' {
+        $other = Join-Path $TestDrive 'corp.local\20261212-080000'
+        Copy-Item -LiteralPath $script:Run -Destination $other -Recurse
+        $settings = @(Import-Csv -LiteralPath (Join-Path $other 'Settings.csv') -Delimiter ';' -Encoding UTF8)
+        $settings += [pscustomobject]@{ GpoId = 'aaaaaaaa-0000-0000-0000-000000000001'; GpoName = 'MS Baseline DC'; Scope = 'Computer'; Category = 'Sicherheitseinstellungen'; Extension = 'x'; Setting = 'SeBackupPrivilege'
+            Value = 'Member/SID=S-1-5-32-544; Member/SID=S-1-5-21-111-222-333-512; Member/SID=S-1-5-21-111-222-333-1104'; Comment = '' }
+        Write-CsvFile -Path (Join-Path $other 'Settings.csv') -InputObject $settings
+        $result = New-GPOBenchmarkCatalog -RunPath $other -Name 'CUST-PORT' -OutputPath (Join-Path $TestDrive 'portable')
+        $allowed = @((Get-GPOBenchmarkCatalog -Path $result.Path | Where-Object Key -eq 'right:sebackupprivilege').Expect[0].Allowed)
+        $allowed | Should -Contain '*-512' -Because 'a built-in RID is the same in every domain'
+        $allowed | Should -Contain 'S-1-5-21-111-222-333-1104' -Because 'a group of the customer is specific to its domain'
+        $allowed | Should -Not -Contain 'S-1-5-21-111-222-333-512'
+        $rated = Invoke-GPOSecurityBenchmark -RunPath $other -CatalogPath $result.Path -Profile 'CUST-PORT' -OutputPath (Join-Path $TestDrive 'port-out') -Quiet
+        @($rated.Score)[0].Fail | Should -Be 0
+    }
+
     It 'detects when the effective policy changes against the customer baseline' {
         $changed = Join-Path $TestDrive 'corp.local\20261211-080000'
         Copy-Item -LiteralPath $script:Run -Destination $changed -Recurse

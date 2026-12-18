@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.19.1] - 2026-12-18
+
+### Changed
+
+- `New-GPOBenchmarkCatalog -RunPath`: user rights that name built-in domain groups (Domain Admins, Enterprise Admins and every other domain SID with a RID below 1000) are written as `*-RID` instead of the full domain SID, so a customer baseline also fits another domain. Groups of the customer (RID 1000 and up) keep their exact SID.
+
+### Documentation
+
+- [docs/benchmark.md](docs/benchmark.md): walkthrough in a test environment (export, catalog, live test of the real state, drift experiment) and the use cases "changes over time" and "compare one domain with another".
+
 ## [1.19.0] - 2026-12-18
 
 ### Added

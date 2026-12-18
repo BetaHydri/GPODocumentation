@@ -362,6 +362,65 @@ Ein Lauf, der gegen seine eigene Kunden-Baseline bewertet wird, besteht jede Pr�
 .\Examples\New-CustomerBaselineCatalog.sample.ps1 -RunPath $run -Name CUST-DC -CatalogFolder D:\Catalogs -Computer DC01, DC02 -ReadSystemState
 ```
 
+#### Durchlauf in einer Testumgebung: GPOs der Domain Controller exportieren, dann den Ist-Zustand dagegen testen
+
+In einer PowerShell mit erhöhten Rechten auf einem Domain Controller oder Verwaltungsserver mit RSAT ausführen, als Domain Admin (das Konto muss lokaler Administrator auf den gelesenen Systemen sein, WinRM muss erreichbar sein).
+
+```powershell
+Import-Module GPODocumentation
+
+# 1. Export: die GPOs dokumentieren (Einstellungen, Verknüpfungen, Rangfolge). In der Domäne wird nichts geändert.
+New-GPODocumentation -OutputPath C:\GPODoc -CustomerName 'Lab' -SkipBackup
+$run = (Get-ChildItem C:\GPODoc\*\* -Directory | Sort-Object Name | Select-Object -Last 1).FullName
+
+# 2. Katalog: das Ergebnis aller GPOs der Domain-Controller-OU nach Rangfolge wird die Lab-Baseline
+$catalog = New-GPOBenchmarkCatalog -RunPath $run -Name LAB-DC -OutputPath C:\Catalogs
+$catalog | Format-List Name, Rules, Conditional, Path
+
+# 3. Ist-Zustand testen: beide Sichten jedes Domain Controllers werden mit dem Katalog verglichen
+$result = Invoke-GPOSecurityBenchmark -Computer DC01, DC02 -CatalogPath $catalog.Path -Profile LAB-DC -ReadSystemState -OutputPath C:\Benchmark\before
+```
+
+Das Ergebnis steht in `C:\Benchmark\before\SecurityBenchmark.html` oder in `BenchmarkResults.csv` (Spalten `Status`, `SystemStatus`, `Consistency`). In einem gesunden Lab ist fast alles `Confirmed`: Die GPOs setzen den Wert und das System hat ihn. Weil der Katalog aus denselben GPOs entsteht, ist die GPO-Seite zwangsläufig erfüllt; getestet wird hier der **tatsächliche Zustand**.
+
+Um den Test in Aktion zu sehen, eine Einstellung auf einem Domain Controller absichtlich ändern und Schritt 3 erneut in einen anderen Ordner ausführen:
+
+```powershell
+# Beispiel: das System vom GPO abweichen lassen (danach zurücksetzen oder per gpupdate /force wiederherstellen)
+Invoke-Command -ComputerName DC01 -ScriptBlock {
+    Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name LmCompatibilityLevel -Value 1
+}
+Invoke-GPOSecurityBenchmark -Computer DC01 -CatalogPath $catalog.Path -Profile LAB-DC -ReadSystemState -OutputPath C:\Benchmark\after
+```
+
+Die Prüfung zu diesem Wert zeigt jetzt `Consistency` = `Drift` (GPO erfüllt, System nicht); `Drift`-Anzahl und Systemscore ändern sich in der Konsolenübersicht. Die `Drift`-Zeilen sind die Befunde: GPO noch nicht angewendet, lokal überschrieben oder nicht repliziert.
+
+Hat der Kunde oder haben Sie GPOs geändert, Schritte 1 und 2 mit neuem Namen (`LAB-DC-2`) wiederholen und den neuen Lauf offline gegen den alten Katalog bewerten, um zu sehen, welche Einstellungen der Richtlinie sich geändert haben (siehe Schritt 4 oben).
+
+#### Anwendungsfälle: Änderungen im Zeitverlauf und eine Domäne gegen eine andere
+
+**Änderungen im Zeitverlauf.** Den Katalog des vereinbarten Zustands (zum Beispiel `CUST-DC-2026Q4`) in der Versionsverwaltung halten. Jedes Quartal oder nach einer Änderung des Kunden die Domäne neu dokumentieren und den neuen Lauf dagegen bewerten:
+
+```powershell
+Invoke-GPOSecurityBenchmark -RunPath D:\Docs\corp.local\20270105-080000 -CatalogPath D:\Catalogs\CUST-DC-2026Q4.catalog.json -Profile CUST-DC-2026Q4
+```
+
+Jedes `Fail` ist eine Einstellung, deren wirksamer Wert sich seit der Baseline geändert hat, `NotConfigured` eine Einstellung, die keine GPO mehr setzt. Die Prüfung zeigt Soll- und Istwert und nennt die GPO, die den Sollwert gesetzt hat. War die Änderung gewollt, einen neuen Katalog mit neuem Namen erzeugen; der alte bleibt als Nachweis.
+
+**Eine Domäne gegen eine andere** (zum Beispiel Produktion gegen Test oder zwei Standorte eines Kunden, die gleich gehärtet sein sollen). Den Katalog aus Domäne A erzeugen und Domäne B dagegen bewerten; das geht offline aus einem Lauf und live:
+
+```powershell
+New-GPOBenchmarkCatalog -RunPath $runA -Name CORP-A -OutputPath D:\Catalogs
+
+# Offline, aus einem Dokumentationslauf der Domäne B
+Invoke-GPOSecurityBenchmark -RunPath $runB -CatalogPath D:\Catalogs\CORP-A.catalog.json -Profile CORP-A
+
+# Live, auf Wunsch mit dem tatsächlichen Zustand der Domain Controller der Domäne B
+Invoke-GPOSecurityBenchmark -Domain b.corp.local -Server dc1.b.corp.local -Credential (Get-Credential) -CatalogPath D:\Catalogs\CORP-A.catalog.json -Profile CORP-A
+```
+
+Das Ergebnis listet jede Einstellung von A, die B anders (`Fail`) oder gar nicht setzt (`NotConfigured`). Der Vergleich gilt in eine Richtung: Einstellungen, die nur B hat, erscheinen nicht; dafür einen Katalog aus B erzeugen und A dagegen bewerten. Eingebaute Domänengruppen bei Benutzerrechten (Domain Admins, Enterprise Admins usw.) werden über ihre RID verglichen und gelten daher in beiden Domänen als gleich. Eine Gruppe des Kunden, etwa `Tier0-Admins`, hat eine domänenspezifische SID und erscheint deshalb als Unterschied.
+
 ## Wie ein System bewertet wird
 
 1. **Wirksame Richtlinie:** Die GPOs, die auf das System wirken, werden wie in [Wirksame Richtlinie](effective-policy.de.md) ermittelt:
