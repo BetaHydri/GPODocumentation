@@ -125,6 +125,7 @@ flowchart TD
 | rate the hardening of domain controllers and member servers (score, report, CSV) | `Invoke-GPOSecurityBenchmark`, `New-GPODocumentation -Benchmark` | [Security benchmark](benchmark.md) |
 | rate an existing run again, offline, with another profile or baseline | `Invoke-GPOSecurityBenchmark -RunPath ...` | [RunPath or live](benchmark.md#-runpath-or-live-which-one) |
 | use the baseline of my Windows Server version, or a DISA STIG, and update it | `New-GPOBenchmarkCatalog`, `-CatalogPath` | [Keeping the benchmarks current](benchmark.md#keeping-the-benchmarks-current-baselines-stigs-and-own-catalogs) |
+| turn what the customer's GPOs really apply (Microsoft baseline plus own overrides) into the customer's own baseline and test systems live against it | `New-GPOBenchmarkCatalog -RunPath`, `Invoke-GPOSecurityBenchmark -Computer ... -CatalogPath` | [Customer baseline](benchmark.md#customer-baseline-from-the-effective-policy-of-your-gpos) |
 | see which GPOs apply to a computer or user | `Get-GPOEffectivePolicy` | [Effective policy](effective-policy.md) |
 | send changes and new critical findings to Teams, Slack or a ticket system | `Send-GPODocumentationNotification` | [Notifications](notifications.md) |
 | know who changed a GPO, when and on which DC | `New-GPODocumentation -ResolveChangedBy` | [Change origin](change-origin.md) |

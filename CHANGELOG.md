@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.19.0] - 2026-12-18
+
+### Added
+
+- `New-GPOBenchmarkCatalog -RunPath` (with `-TargetOu`, `-Role`, `-ExcludeConditional`): creates a **customer baseline** from the effective policy of an OU in a documentation run. The GPOs of the OU are resolved in precedence order (links, Enforced, Block Inheritance, disabled computer configuration, filtered GPOs as conditional); the winning value of every testable computer setting becomes a check that expects exactly that value. The reference of a check names the winning GPO and the GPOs it overrides, so an override of a Microsoft baseline by the customer's own GPOs is visible. For a domain controller the account policy only counts from GPOs linked at the domain. The catalog is used like any other: `Invoke-GPOSecurityBenchmark -Computer DC01 -CatalogPath <file> -Profile <Name> -ReadSystemState` tests systems live (with their real state), a newer run rated offline against it shows drift of the policy. The result object has the new property `Conditional`.
+- `Examples/New-CustomerBaselineCatalog.sample.ps1`: creates the customer baseline, lists what the customer overrides and optionally tests computers live.
+
+### Changed
+
+- The offline benchmark and the new conversion share one reader of a run folder (`Get-GPOBenchmarkRunInput`); the results of `Invoke-GPOSecurityBenchmark -RunPath` are unchanged.
+
+### Documentation
+
+- [docs/benchmark.md](docs/benchmark.md): "Customer baseline from the effective policy of your GPOs" (scenario, steps, what the conversion does and its limits), the task table of Getting started, the reference, both READMEs and the German twins.
+
 ## [1.18.1] - 2026-12-18
 
 ### Changed

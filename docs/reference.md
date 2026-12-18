@@ -30,7 +30,7 @@ need no domain. Details per comparison command: [Comparing](compare.md).
 | `Get-GPORegistryPolicy` | Reads a `registry.pol` file (key, value name, type, data) | [Settings](settings.md) |
 | `Get-GPOEffectivePolicy` | Shows which GPOs apply to computers or users, with security filtering (groups, deny entries), disabled sections and WMI filters; from AD, no access to the client | [Effective policy](effective-policy.md) |
 | `Invoke-GPOSecurityBenchmark` | Rates the hardening of domain controllers and member servers against Microsoft baseline, CIS, STIG or an imported baseline; score and grade, HTML report, CSV files for Excel; with `-ReadSystemState` also the real state of each system (`secedit`, `auditpol`) | [Security benchmark](benchmark.md) |
-| `New-GPOBenchmarkCatalog` | Converts a Microsoft baseline (GPO backups) or a DISA STIG (XCCDF or ZIP) into a catalog file for `-CatalogPath`; lists the STIG rules that cannot be tested with Group Policy | [Keeping the benchmarks current](benchmark.md#keeping-the-benchmarks-current-baselines-stigs-and-own-catalogs) |
+| `New-GPOBenchmarkCatalog` | Converts a Microsoft baseline (GPO backups), a DISA STIG (XCCDF or ZIP) or the effective policy of an OU in a documentation run (customer baseline) into a catalog file for `-CatalogPath`; lists the STIG rules that cannot be tested with Group Policy | [Keeping the benchmarks current](benchmark.md#keeping-the-benchmarks-current-baselines-stigs-and-own-catalogs) |
 | `Test-GPODocumentationIntegrity`, `Write-GPORunManifest` | Verify or write the SHA-256 manifest of a run | [Automation](automation.md) |
 | `Remove-GPOOldRun` | Deletes old runs, keeps the newest n | [Automation](automation.md) |
 | `Send-GPODocumentationNotification` | Sends changes and new critical findings to Teams, Slack, ServiceNow, Jira, PagerDuty, Opsgenie, Splunk or any JSON webhook | [Notifications](notifications.md) |
@@ -63,7 +63,8 @@ and `InModuleScope`. If you really need one, call it with `& (Get-Module GPODocu
 The release history is in [CHANGELOG.md](../CHANGELOG.md). Samples: the batch mode configuration
 [Examples/batch-config.sample.json](../Examples/batch-config.sample.json), the deviation register
 [Examples/benchmark-deviations.sample.csv](../Examples/benchmark-deviations.sample.csv) and the conversion of a STIG and a Microsoft baseline into catalogs with the rating of a run
-[Examples/New-BenchmarkCatalogs.sample.ps1](../Examples/New-BenchmarkCatalogs.sample.ps1).
+[Examples/New-BenchmarkCatalogs.sample.ps1](../Examples/New-BenchmarkCatalogs.sample.ps1) and the customer baseline from the effective policy
+[Examples/New-CustomerBaselineCatalog.sample.ps1](../Examples/New-CustomerBaselineCatalog.sample.ps1).
 
 ## Notes
 

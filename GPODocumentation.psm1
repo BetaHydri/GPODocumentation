@@ -8362,25 +8362,173 @@ function ConvertFrom-GPOStig {
     [pscustomobject]@{ Rule = $rule.ToArray(); Skipped = $skipped.ToArray(); Title = $title; Release = $release }
 }
 
+function Get-GPOBenchmarkRunInput {
+    # Everything an offline benchmark or catalog conversion needs from a run folder: GPOs with filters, effective order, link targets and settings by GPO id.
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param([Parameter(Mandatory)][string]$Path)
+
+    $run = Import-GPORun -Path $Path
+    $effectiveFile = Join-Path $run.Path 'EffectivePolicy.csv'
+    if (-not (Test-Path -LiteralPath $effectiveFile)) { throw "'$($run.Path)' has no EffectivePolicy.csv." }
+    $effective = @(Import-Csv -LiteralPath $effectiveFile -Delimiter ';' -Encoding UTF8)
+    $permissions = @{}
+    $permissionFile = Join-Path $run.Path 'Permissions.csv'
+    if (Test-Path -LiteralPath $permissionFile) {
+        foreach ($row in (Import-Csv -LiteralPath $permissionFile -Delimiter ';' -Encoding UTF8)) {
+            $key = $row.GpoId.ToLowerInvariant()
+            if (-not $permissions.ContainsKey($key)) { $permissions[$key] = [System.Collections.Generic.List[object]]::new() }
+            $permissions[$key].Add([pscustomobject]@{ Sid = $row.Sid; Name = $row.Name; Permission = $row.Permission; Denied = ($row.Denied -eq 'True') })
+        }
+    }
+    $inventory = @(foreach ($gpo in $run.Inventory) {
+            $key = $gpo.Id.ToLowerInvariant()
+            $copy = [ordered]@{}
+            foreach ($property in $gpo.PSObject.Properties) { $copy[$property.Name] = $property.Value }
+            if ($permissions.ContainsKey($key)) { $copy['Permissions'] = $permissions[$key].ToArray() }
+            if ($gpo.PSObject.Properties['SecurityFiltering']) { $copy['SecurityFiltering'] = @($gpo.SecurityFiltering) }
+            [pscustomobject]$copy
+        })
+    $linkTarget = @($run.LinkTargets | Where-Object { $_ })
+    if ($linkTarget.Count -eq 0 -or -not $linkTarget[0].PSObject.Properties['Scope']) {
+        throw "The run '$($run.Path)' was created by an older module version (LinkTargets.csv is missing or has no Scope column). Create a new documentation run and evaluate that."
+    }
+    $targetDn = @($linkTarget | Where-Object { $_.Scope -ne 'Site' } | ForEach-Object { $_.DistinguishedName })
+    $domainDn = @($linkTarget | Where-Object { $_.Scope -eq 'Domain' } | ForEach-Object { $_.DistinguishedName } | Select-Object -First 1)
+    if (-not $domainDn) { $domainDn = @($targetDn | Sort-Object Length | Select-Object -First 1) }
+    $settingsById = @{}
+    foreach ($row in $run.Settings) {
+        $key = ([string]$row.GpoId).ToLowerInvariant()
+        if (-not $settingsById.ContainsKey($key)) { $settingsById[$key] = [System.Collections.Generic.List[object]]::new() }
+        $settingsById[$key].Add($row)
+    }
+    [pscustomobject]@{ Run = $run; Effective = $effective; Inventory = $inventory; TargetDn = $targetDn; DomainDn = [string]$domainDn[0]; SettingsById = $settingsById }
+}
+
+function ConvertFrom-GPOEffectivePolicy {
+    <#
+    .SYNOPSIS
+        Turns the effective computer policy of an OU in a documentation run into benchmark rules (a customer baseline).
+    .DESCRIPTION
+        Resolves the GPOs that apply to the OU in precedence order (links, Enforced, Block Inheritance, disabled computer
+        configuration; filtered GPOs count as conditional) and takes the winning value of every testable computer setting.
+        Each of them becomes a rule that expects exactly that value (user rights: exactly those members). The GPO that wins
+        is the reference of the rule, the GPOs it overrides are named there, so an override of a Microsoft baseline by the
+        customer's own GPO is visible. For a domain controller the account policy counts only from GPOs linked at the domain.
+    .PARAMETER Path
+        Run folder of New-GPODocumentation.
+    .PARAMETER Name
+        Profile name of the rules.
+    .PARAMETER TargetOu
+        Distinguished name of the OU (default: the Domain Controllers OU of the run).
+    .PARAMETER Role
+        DomainController or MemberServer (default: DomainController for the Domain Controllers OU, otherwise MemberServer).
+    .PARAMETER ExcludeConditional
+        Leave out settings that only come from a conditional GPO (security filtering or WMI filter).
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject with Rule, Description, Conditional, Excluded and Overridden
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Name,
+        [string]$TargetOu,
+        [ValidateSet('DomainController', 'MemberServer')][string]$Role,
+        [switch]$ExcludeConditional
+    )
+
+    $runInput = Get-GPOBenchmarkRunInput -Path $Path
+    $ou = $TargetOu
+    if (-not $ou) {
+        $ou = [string](@($runInput.TargetDn | Where-Object { $_ -match '^OU=Domain Controllers,' } | Select-Object -First 1)[0])
+        if (-not $ou) { throw 'No OU to convert: specify -TargetOu (the Domain Controllers OU was not found in the run).' }
+    }
+    $known = @($runInput.TargetDn | Where-Object { $_ -eq $ou })
+    if ($known.Count -eq 0) { throw "The OU '$ou' is not a link target of the run. Link targets: $((@($runInput.TargetDn) | Select-Object -First 12) -join '; ')" }
+    $ou = [string]$known[0]
+    $ouRole = if ($Role) { $Role } elseif ($ou -match '^OU=Domain Controllers,') { 'DomainController' } else { 'MemberServer' }
+
+    $policy = @(Get-GPOOuPolicy -TargetDn $ou -EffectiveOrder $runInput.Effective -Inventory $runInput.Inventory -Role $ouRole)
+    $all = Get-GPOBenchmarkEffectiveSetting -Policy $policy -SettingsByGpoId $runInput.SettingsById
+    $domainOnly = if ($ouRole -eq 'DomainController' -and $runInput.DomainDn) {
+        Get-GPOBenchmarkEffectiveSetting -Policy $policy -SettingsByGpoId $runInput.SettingsById -OnlyLinkedAt $runInput.DomainDn
+    } else { $all }
+    $category = @{ Registry = 'Registry policy'; Account = 'Account policy'; SysAccess = 'Security options'; Right = 'User rights'; Audit = 'Audit policy'; Service = 'System services' }
+    $rule = [System.Collections.Generic.List[object]]::new()
+    $conditional = 0
+    $excluded = 0
+    $overriddenCount = 0
+    foreach ($key in @($all.Keys | Sort-Object)) {
+        $setting = $all[$key]
+        $domainLevel = [bool]($setting.Kind -eq 'Account' -and $ouRole -eq 'DomainController')
+        if ($domainLevel) {
+            if (-not $domainOnly.ContainsKey($key)) { continue }
+            $setting = $domainOnly[$key]
+        }
+        # Binary blobs (certificates) are no hardening setting.
+        if ($setting.Kind -eq 'Registry' -and [string]$setting.Value -match '^([0-9A-F]{2}-)+[0-9A-F]{2}( \.\.\. \(\d+ bytes\))?$') { continue }
+        if ($setting.Conditional) {
+            if ($ExcludeConditional) { $excluded++; continue }
+            $conditional++
+        }
+        $expect = switch ($setting.Kind) {
+            'Right' {
+                if (@($setting.Members).Count -eq 0) { @{ Operator = 'MembersEmpty' } } else { @{ Operator = 'MembersExact'; Allowed = @($setting.Members) } }
+            }
+            default { @{ Operator = 'Equals'; Value = $setting.Value } }
+        }
+        $expect.Profiles = @($Name)
+        $overridden = @($setting.Overridden | Select-Object -Unique)
+        if ($overridden.Count -gt 0) { $overriddenCount++ }
+        $reference = 'GPO "{0}"' -f $setting.GpoName
+        if ($overridden.Count -gt 0) { $reference += '; overrides: ' + ($overridden -join ', ') }
+        if ($setting.Conditional) { $reference += '; conditional (security or WMI filter)' }
+        $id = '{0}:{1}' -f $Name, $key
+        $rule.Add([pscustomobject]@{
+                Id = $id; Title = $setting.Display; Category = $category[$setting.Kind]; Roles = @($ouRole); Severity = 'Medium'
+                DomainLevelOnly = $domainLevel; MatchType = $setting.Kind; Key = $key; Match = (ConvertTo-GPOBenchmarkMatch -Setting $setting)
+                Expect = @(ConvertTo-GPOBenchmarkExpectation -Expect ([pscustomobject]$expect) -RuleId $id)
+                Remediation = ('Set the value in the GPO "{0}".' -f $setting.GpoName); Reference = $reference; Origin = ('Effective policy: {0}' -f $Name)
+            })
+    }
+    $order = @($policy | Where-Object { $_.State -ne 'NotApplied' } | Sort-Object { [int]$_.Precedence } | ForEach-Object { '{0}{1}' -f $_.GpoName, $(if ($_.State -eq 'Conditional') { ' (conditional)' } else { '' }) })
+    $description = 'Generated by New-GPOBenchmarkCatalog from the effective policy of "{0}" ({1}) in the run {2} of {3}. GPOs in precedence order: {4}. Every check expects exactly the value that wins.' -f
+    $ou, $ouRole, $runInput.Run.Label, $runInput.Run.Domain, $(if ($order.Count -gt 0) { $order -join ' > ' } else { '(none)' })
+    if ($description.Length -gt 1500) { $description = $description.Substring(0, 1497) + '...' }
+    [pscustomobject]@{ Rule = $rule.ToArray(); Description = $description; Conditional = $conditional; Excluded = $excluded; Overridden = $overriddenCount; Ou = $ou; Role = $ouRole }
+}
+
 function New-GPOBenchmarkCatalog {
     <#
     .SYNOPSIS
-        Creates a benchmark catalog file (JSON) from a Microsoft security baseline or a DISA STIG.
+        Creates a benchmark catalog file (JSON) from a Microsoft security baseline, a DISA STIG or the effective policy of your own GPOs.
     .DESCRIPTION
-        Converts the official, freely downloadable sources into the catalog format that Invoke-GPOSecurityBenchmark reads with -CatalogPath,
+        Converts the sources into the catalog format that Invoke-GPOSecurityBenchmark reads with -CatalogPath,
         so that you can keep, edit, version and share them and update them when a new baseline or STIG version is published.
-        Two sources, which are two parameter sets:
+        Three sources, which are three parameter sets:
         -BaselinePath: the GPO backups of a security baseline (for example the Microsoft Security Compliance Toolkit). Every computer setting
         that a benchmark can test becomes a check that expects exactly the baseline value; the GPO name decides the role.
         -StigPath: the XCCDF file of a DISA STIG, or the ZIP from public.cyber.mil. Registry values, audit subcategories, user rights and
         account policies become checks (CAT I, II, III become High, Medium, Low). Rules that cannot be tested with Group Policy are written
         to a CSV next to the catalog with the reason, so you know what stays a manual check.
+        -RunPath: a customer baseline from the effective policy. In a documentation run (New-GPODocumentation) the GPOs of an OU are resolved in precedence
+        order, for example a Microsoft baseline first and the customer's own GPOs that improve or override it; the winning value of every testable setting
+        becomes a check that expects exactly that value. The reference of a check names the GPO that wins and the GPOs it overrides.
         The catalog is not written when no check could be created; an existing file is only replaced with -Force.
         Use the result with: Invoke-GPOSecurityBenchmark -CatalogPath <file> -Profile <Name>.
     .PARAMETER BaselinePath
         Folder with the extracted baseline (the folder that contains the GPO backups, found by their gpreport.xml).
     .PARAMETER StigPath
         XCCDF file (*-xccdf.xml), folder or the STIG ZIP of one STIG.
+    .PARAMETER RunPath
+        Run folder of New-GPODocumentation (needs Settings.csv, Inventory.csv, EffectivePolicy.csv and LinkTargets.csv). The effective policy of one OU of it becomes the catalog.
+    .PARAMETER TargetOu
+        With -RunPath: distinguished name of the OU whose effective policy is converted, for example the OU of the domain controllers or of the member servers. Default: the Domain Controllers OU.
+    .PARAMETER Role
+        With -RunPath: DomainController or MemberServer. Default: DomainController for the Domain Controllers OU, otherwise MemberServer. For a domain controller the account policy counts only from GPOs linked at the domain.
+    .PARAMETER ExcludeConditional
+        With -RunPath: leave out settings that only come from a conditional GPO (security filtering or WMI filter), because they do not apply to every system of the OU.
     .PARAMETER Name
         Profile name of the new catalog, for example MS-WS2025 or STIG-WS2025. Letters, digits, dot, plus and hyphen; it is the name for -Profile and part of the file name.
     .PARAMETER OutputPath
@@ -8388,7 +8536,7 @@ function New-GPOBenchmarkCatalog {
     .PARAMETER Force
         Replaces an existing catalog file.
     .OUTPUTS
-        System.Management.Automation.PSCustomObject with Name, Path, Source, Rules, Skipped and SkippedPath
+        System.Management.Automation.PSCustomObject with Name, Path, Source, Rules, Skipped, SkippedPath and Conditional
     .EXAMPLE
         New-GPOBenchmarkCatalog -BaselinePath D:\Baselines\WS2025 -Name MS-WS2025 -OutputPath D:\Catalogs
 
@@ -8398,6 +8546,11 @@ function New-GPOBenchmarkCatalog {
         Invoke-GPOSecurityBenchmark -RunPath D:\Docs\corp.local\20261209-080000 -CatalogPath D:\Catalogs\STIG-WS2025.catalog.json -Profile STIG-WS2025
 
         Imports a DISA STIG and rates a documentation run against it; the rules that cannot be tested are in STIG-WS2025.catalog.skipped.csv.
+    .EXAMPLE
+        New-GPOBenchmarkCatalog -RunPath D:\Docs\corp.local\20261209-080000 -Name CUST-DC -OutputPath D:\Catalogs
+        Invoke-GPOSecurityBenchmark -Computer DC01, DC02 -CatalogPath D:\Catalogs\CUST-DC.catalog.json -Profile CUST-DC -ReadSystemState
+
+        Turns the effective policy of the Domain Controllers OU (Microsoft baseline plus the customer's own GPOs, precedence resolved) into the customer baseline CUST-DC and tests the domain controllers live against it.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     [OutputType([pscustomobject])]
@@ -8407,6 +8560,19 @@ function New-GPOBenchmarkCatalog {
 
         [Parameter(Mandatory, ParameterSetName = 'Stig')]
         [string]$StigPath,
+
+        [Parameter(Mandatory, ParameterSetName = 'Effective')]
+        [string]$RunPath,
+
+        [Parameter(ParameterSetName = 'Effective')]
+        [string]$TargetOu,
+
+        [Parameter(ParameterSetName = 'Effective')]
+        [ValidateSet('DomainController', 'MemberServer')]
+        [string]$Role,
+
+        [Parameter(ParameterSetName = 'Effective')]
+        [switch]$ExcludeConditional,
 
         [Parameter(Mandatory)]
         [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._+-]*$')]
@@ -8418,6 +8584,7 @@ function New-GPOBenchmarkCatalog {
     )
 
     $skipped = @()
+    $conditionalCount = 0
     if ($PSCmdlet.ParameterSetName -eq 'Stig') {
         $converted = ConvertFrom-GPOStig -Path $StigPath -Name $Name
         $rule = @($converted.Rule)
@@ -8425,6 +8592,16 @@ function New-GPOBenchmarkCatalog {
         $source = 'Stig'
         $description = 'Generated by New-GPOBenchmarkCatalog from the DISA STIG "{0}" ({1}). Rules that cannot be tested with Group Policy are not part of it.' -f $converted.Title, $converted.Release
         $origin = $StigPath
+    } elseif ($PSCmdlet.ParameterSetName -eq 'Effective') {
+        $effectiveParameter = @{ Path = $RunPath; Name = $Name; ExcludeConditional = $ExcludeConditional }
+        if ($TargetOu) { $effectiveParameter.TargetOu = $TargetOu }
+        if ($Role) { $effectiveParameter.Role = $Role }
+        $converted = ConvertFrom-GPOEffectivePolicy @effectiveParameter
+        $rule = @($converted.Rule)
+        $conditionalCount = $converted.Conditional
+        $source = 'Effective'
+        $description = $converted.Description
+        $origin = $RunPath
     } else {
         $rule = @(ConvertFrom-GPOBaseline -Path $BaselinePath -Name $Name)
         $source = 'Baseline'
@@ -8450,7 +8627,7 @@ function New-GPOBenchmarkCatalog {
     Write-Verbose ('{0} checks written, {1} rules not converted.' -f $rule.Count, $skipped.Count)
     [pscustomobject]@{
         Name = $Name; Path = $target; Source = $source; Rules = $rule.Count; Skipped = $skipped.Count
-        SkippedPath = $(if ($skipped.Count -gt 0) { $skippedPath } else { $null })
+        SkippedPath = $(if ($skipped.Count -gt 0) { $skippedPath } else { $null }); Conditional = $conditionalCount
     }
 }
 
@@ -10081,47 +10258,21 @@ function Invoke-GPOSecurityBenchmark {
     }
 
     if ($RunPath) {
-        $run = Import-GPORun -Path $RunPath
+        $runInput = Get-GPOBenchmarkRunInput -Path $RunPath
+        $run = $runInput.Run
         $info.Domain = $run.Domain
-        $effectiveFile = Join-Path $run.Path 'EffectivePolicy.csv'
-        if (-not (Test-Path -LiteralPath $effectiveFile)) { throw "'$($run.Path)' has no EffectivePolicy.csv." }
-        $effective = @(Import-Csv -LiteralPath $effectiveFile -Delimiter ';' -Encoding UTF8)
-        $permissions = @{}
-        $permissionFile = Join-Path $run.Path 'Permissions.csv'
-        if (Test-Path -LiteralPath $permissionFile) {
-            foreach ($row in (Import-Csv -LiteralPath $permissionFile -Delimiter ';' -Encoding UTF8)) {
-                $key = $row.GpoId.ToLowerInvariant()
-                if (-not $permissions.ContainsKey($key)) { $permissions[$key] = [System.Collections.Generic.List[object]]::new() }
-                $permissions[$key].Add([pscustomobject]@{ Sid = $row.Sid; Name = $row.Name; Permission = $row.Permission; Denied = ($row.Denied -eq 'True') })
-            }
-        }
-        $inventory = @(foreach ($gpo in $run.Inventory) {
-                $key = $gpo.Id.ToLowerInvariant()
-                $copy = [ordered]@{}
-                foreach ($property in $gpo.PSObject.Properties) { $copy[$property.Name] = $property.Value }
-                if ($permissions.ContainsKey($key)) { $copy['Permissions'] = $permissions[$key].ToArray() }
-                if ($gpo.PSObject.Properties['SecurityFiltering']) { $copy['SecurityFiltering'] = @($gpo.SecurityFiltering) }
-                [pscustomobject]$copy
-            })
-        $linkTargets = @($run.LinkTargets | Where-Object { $_ })
-        if ($linkTargets.Count -eq 0 -or -not $linkTargets[0].PSObject.Properties['Scope']) {
-            throw "The run '$($run.Path)' was created by an older module version (LinkTargets.csv is missing or has no Scope column). Create a new documentation run and evaluate that."
-        }
-        $targetDn = @($linkTargets | Where-Object { $_.Scope -ne 'Site' } | ForEach-Object { $_.DistinguishedName })
-        $domainDn = @($linkTargets | Where-Object { $_.Scope -eq 'Domain' } | ForEach-Object { $_.DistinguishedName } | Select-Object -First 1)
-        if (-not $domainDn) { $domainDn = @($targetDn | Sort-Object Length | Select-Object -First 1) }
+        $effective = $runInput.Effective
+        $inventory = $runInput.Inventory
+        $targetDn = $runInput.TargetDn
+        $domainDn = $runInput.DomainDn
         $ou = if ($TargetOu) { $TargetOu } else { @($targetDn | Where-Object { $_ -match '^OU=Domain Controllers,' } | Select-Object -First 1) }
         if (-not $ou) { throw 'No OU to evaluate: specify -TargetOu (the Domain Controllers OU was not found in the run).' }
         if ($Recurse) { $ou = @(Get-GPOBenchmarkSubOu -TargetOu $ou -KnownDn $targetDn) }
-        $settingsById = @{}
-        foreach ($row in $run.Settings) {
-            if (-not $settingsById.ContainsKey($row.GpoId)) { $settingsById[$row.GpoId] = [System.Collections.Generic.List[object]]::new() }
-            $settingsById[$row.GpoId].Add($row)
-        }
+        $settingsById = $runInput.SettingsById
         $reader = New-GPOSettingReader -Lookup $settingsById -AsArray
         $roleParameter = @{}
         if ($Role) { $roleParameter.Role = $Role }
-        $assessment = Invoke-GPOBenchmarkAssessment -TargetOu $ou @roleParameter -Inventory $inventory -EffectiveOrder $effective -ContainerDn $targetDn -DomainDn ([string]$domainDn[0]) `
+        $assessment = Invoke-GPOBenchmarkAssessment -TargetOu $ou @roleParameter -Inventory $inventory -EffectiveOrder $effective -ContainerDn $targetDn -DomainDn $domainDn `
             -GetSetting $reader -Rule $set.Rule -Profile $set.Profile -Deviation $deviation
         if (-not $OutputPath) { $OutputPath = Join-Path $run.Path 'Benchmark' }
     } else {

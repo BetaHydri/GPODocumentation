@@ -32,7 +32,7 @@ arbeiten nur mit lokalen Dateien und brauchen keine Domäne. Details zu den Verg
 | `Get-GPORegistryPolicy` | Liest eine `registry.pol` (Schlüssel, Wertname, Typ, Daten) | [Einstellungen](settings.de.md) |
 | `Get-GPOEffectivePolicy` | Zeigt, welche GPOs auf Computer oder Benutzer wirken, mit Sicherheitsfilterung (Gruppen, Deny), deaktivierten Bereichen und WMI-Filtern; aus dem AD, ohne Zugriff auf den Client | [Wirksame Richtlinie](effective-policy.de.md) |
 | `Invoke-GPOSecurityBenchmark` | Bewertet die Härtung von Domain Controllern und Member Servern gegen Microsoft-Baseline, CIS, STIG oder eine importierte Baseline; Score und Note, HTML-Bericht, CSV-Dateien für Excel; mit `-ReadSystemState` auch der tatsächliche Zustand jedes Systems (`secedit`, `auditpol`) | [Security-Benchmark](benchmark.de.md) |
-| `New-GPOBenchmarkCatalog` | Wandelt eine Microsoft-Baseline (GPO-Backups) oder eine DISA-STIG (XCCDF oder ZIP) in eine Katalogdatei für `-CatalogPath` um; listet die STIG-Regeln, die sich mit Gruppenrichtlinien nicht prüfen lassen | [Benchmarks aktuell halten](benchmark.de.md#benchmarks-aktuell-halten-baselines-stigs-und-eigene-kataloge) |
+| `New-GPOBenchmarkCatalog` | Wandelt eine Microsoft-Baseline (GPO-Backups), eine DISA-STIG (XCCDF oder ZIP) oder die wirksame Richtlinie einer OU in einem Dokumentationslauf (Kunden-Baseline) in eine Katalogdatei für `-CatalogPath` um; listet die STIG-Regeln, die sich mit Gruppenrichtlinien nicht prüfen lassen | [Benchmarks aktuell halten](benchmark.de.md#benchmarks-aktuell-halten-baselines-stigs-und-eigene-kataloge) |
 | `Test-GPODocumentationIntegrity`, `Write-GPORunManifest` | SHA-256-Manifest eines Laufs prüfen bzw. schreiben | [Automatisierung](automation.de.md) |
 | `Remove-GPOOldRun` | Löscht alte Läufe, behält die neuesten n | [Automatisierung](automation.de.md) |
 | `Send-GPODocumentationNotification` | Sendet Änderungen und neue kritische Findings an Teams, Slack, ServiceNow, Jira, PagerDuty, Opsgenie, Splunk oder einen beliebigen JSON-Webhook | [Benachrichtigungen](notifications.de.md) |
@@ -65,7 +65,8 @@ Befehle oben. Sie sind für Entwickler gedacht; die Tests erreichen sie über `T
 Die Versionshistorie steht in [CHANGELOG.md](../CHANGELOG.md). Beispiele: die Konfiguration für den Batch-Betrieb
 [Examples/batch-config.sample.json](../Examples/batch-config.sample.json), das Abweichungsregister
 [Examples/benchmark-deviations.sample.csv](../Examples/benchmark-deviations.sample.csv) und die Umwandlung einer STIG und einer Microsoft-Baseline in Kataloge mit der Bewertung eines Laufs
-[Examples/New-BenchmarkCatalogs.sample.ps1](../Examples/New-BenchmarkCatalogs.sample.ps1).
+[Examples/New-BenchmarkCatalogs.sample.ps1](../Examples/New-BenchmarkCatalogs.sample.ps1) und die Kunden-Baseline aus der wirksamen Richtlinie
+[Examples/New-CustomerBaselineCatalog.sample.ps1](../Examples/New-CustomerBaselineCatalog.sample.ps1).
 
 ## Hinweise
 

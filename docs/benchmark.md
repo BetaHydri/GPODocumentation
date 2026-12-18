@@ -310,6 +310,57 @@ The catalogs are plain JSON; the format is described under [Own catalogs](#own-c
 
 Do not edit a generated file: the next conversion with `-Force` replaces it. Put exceptions into the [deviation register](#deviation-register) and own additions into a separate catalog file that you pass together with the generated one.
 
+### Customer baseline from the effective policy of your GPOs
+
+A customer usually applies several GPOs to its servers: first a Microsoft baseline, then its own GPOs that improve or override single settings. What counts is the result **after precedence**.
+`New-GPOBenchmarkCatalog -RunPath` makes exactly that result a catalog, the customer's own baseline, against which the systems can be tested live.
+
+**What you need:** a documentation run of the domain (`New-GPODocumentation`, `-SkipBackup` is fine). It holds the GPOs, their links and their settings; nothing else is downloaded.
+
+```powershell
+# 1. Document the domain (once; again after the customer changed GPOs)
+New-GPODocumentation -OutputPath D:\Docs -CustomerName 'Contoso' -SkipBackup
+$run = 'D:\Docs\corp.local\20261209-080000'
+
+# 2. Effective policy of the Domain Controllers OU -> customer baseline (member servers: -TargetOu 'OU=Server,DC=corp,DC=local')
+New-GPOBenchmarkCatalog -RunPath $run -Name CUST-DC -OutputPath D:\Catalogs
+```
+
+```text
+Name        : CUST-DC
+Path        : D:\Catalogs\CUST-DC.catalog.json
+Source      : Effective
+Rules       : 312
+Skipped     : 0
+SkippedPath :
+Conditional : 4
+```
+
+*(Example values.)* `Rules` is the number of checks, `Conditional` how many of them come from a GPO with security filtering or a WMI filter (see below).
+
+```powershell
+# 3. Test the domain controllers live against the customer baseline, including the real state of each system
+Invoke-GPOSecurityBenchmark -Computer DC01, DC02 -CatalogPath D:\Catalogs\CUST-DC.catalog.json -Profile CUST-DC -ReadSystemState
+
+# 4. Later: rate a newer run offline against the same baseline; every changed setting is a deviation (policy drift)
+Invoke-GPOSecurityBenchmark -RunPath D:\Docs\corp.local\20270105-080000 -CatalogPath D:\Catalogs\CUST-DC.catalog.json -Profile CUST-DC
+```
+
+How the conversion works:
+
+- The GPOs of the OU are resolved in **precedence order** like in the benchmark itself (links, Enforced, Block Inheritance, a disabled computer configuration). For every testable computer setting (registry values, account policy, security options, user rights, audit policy, services) the winning value becomes a check that expects exactly that value; for user rights exactly those members.
+- The **reference** of a check names the winning GPO and the GPOs it overrides, for example `GPO "Customer Hardening"; overrides: MS Baseline DC`. So you see what the customer changed on purpose compared with the baseline below it. The example script lists these overrides.
+- A setting that only comes from a GPO with security filtering or a WMI filter is **conditional**: the OU model cannot know which computers get it. It stays in the catalog and is marked in the reference. With `-ExcludeConditional` such settings are left out.
+- For a **domain controller** the account policy (password, lockout, Kerberos) only counts from GPOs linked at the domain, as in the rest of the benchmark. The role comes from the OU (Domain Controllers OU: domain controller, otherwise member server) or from `-Role`.
+- Only the **computer configuration** is used. The result is a model from the links of the OU, not the RSoP of one computer: local policies and settings that Group Policy sets without a testable value are not part of it. For one specific computer, convert an OU that contains only comparable computers, or test live with `-ReadSystemState`: it reads what the system really has.
+- The catalog is not edited by hand: when the customer changes GPOs, document again and convert again with a new name (for example `CUST-DC-2027Q1`). Rating a newer run against the older baseline shows what changed.
+
+A run rated against its own customer baseline passes every check (tested on real runs). Deviations only appear when systems or a later policy differ. The same steps as a script, including the list of overrides and the live test: [Examples/New-CustomerBaselineCatalog.sample.ps1](../Examples/New-CustomerBaselineCatalog.sample.ps1).
+
+```powershell
+.\Examples\New-CustomerBaselineCatalog.sample.ps1 -RunPath $run -Name CUST-DC -CatalogFolder D:\Catalogs -Computer DC01, DC02 -ReadSystemState
+```
+
 ## How a system is evaluated
 
 1. **Effective policy:** the GPOs that apply to the system are resolved like in [Effective policy](effective-policy.md): links,

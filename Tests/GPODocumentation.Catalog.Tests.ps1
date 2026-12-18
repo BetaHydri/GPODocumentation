@@ -125,7 +125,7 @@ Describe 'New-GPOBenchmarkCatalog from a baseline' {
         { New-GPOBenchmarkCatalog -BaselinePath (Join-Path $TestDrive 'missing') -Name 'X' -OutputPath $TestDrive } | Should -Throw '*is not a folder*'
         { New-GPOBenchmarkCatalog -BaselinePath $script:BaselineRoot -StigPath $script:BaselineRoot -Name 'X' } | Should -Throw
         $command = Get-Command New-GPOBenchmarkCatalog
-        @($command.ParameterSets.Name | Sort-Object) | Should -Be @('Baseline', 'Stig')
+        @($command.ParameterSets.Name | Sort-Object) | Should -Be @('Baseline', 'Effective', 'Stig')
         $command.DefaultParameterSet | Should -BeNullOrEmpty -Because 'a default set with a mandatory path would prompt in unattended runs'
     }
 }
@@ -323,6 +323,134 @@ Describe 'Converted catalogs in a benchmark run and the sample script' {
         Join-Path $script:Run 'BenchmarkCatalogs\SecurityBenchmark.html' | Should -Exist
         { & $script:Sample -StigZip $script:Stig -CatalogFolder $out 6>$null } | Should -Throw '*already exists*'
         { & $script:Sample } | Should -Throw '*Specify -StigZip and/or -BaselineFolder*'
+    }
+}
+
+Describe 'New-GPOBenchmarkCatalog from the effective policy of a run (customer baseline)' {
+    BeforeAll {
+        $dc = 'OU=Domain Controllers,DC=corp,DC=local'
+        $srv = 'OU=Server,DC=corp,DC=local'
+        $domain = 'DC=corp,DC=local'
+        $baseline = 'aaaaaaaa-0000-0000-0000-000000000001'
+        $customer = 'bbbbbbbb-0000-0000-0000-000000000002'
+        $filtered = 'cccccccc-0000-0000-0000-000000000003'
+        $default = 'dddddddd-0000-0000-0000-000000000004'
+        $run = Join-Path $TestDrive 'corp.local\20261210-080000'
+        $null = New-Item -ItemType Directory -Path $run -Force
+        $gpo = {
+            param($id, $name, $wmi)
+            [pscustomobject]@{ Id = $id; DisplayName = $name; Status = 'AllSettingsEnabled'; WmiFilterName = $wmi; SecurityFiltering = 'Authenticated Users' }
+        }
+        Write-CsvFile -Path (Join-Path $run 'Inventory.csv') -InputObject @(
+            (& $gpo $baseline 'MS Baseline DC' ''), (& $gpo $customer 'Customer Hardening' ''), (& $gpo $filtered 'Customer Extra' 'Only Win2025'), (& $gpo $default 'Default Domain Policy' ''))
+        Write-CsvFile -Path (Join-Path $run 'Links.csv') -InputObject @(
+            [pscustomobject]@{ Scope = 'OU'; TargetName = 'Domain Controllers'; Target = $dc; InheritanceBlocked = 'False'; Order = '1'; GpoId = $customer; GpoName = 'Customer Hardening'; Enabled = 'True'; Enforced = 'False' })
+        Write-CsvFile -Path (Join-Path $run 'LinkTargets.csv') -InputObject @(
+            [pscustomobject]@{ Scope = 'Domain'; Name = 'corp.local'; DistinguishedName = $domain; BlockInheritance = 'False'; LinkCount = '1' }
+            [pscustomobject]@{ Scope = 'OU'; Name = 'Domain Controllers'; DistinguishedName = $dc; BlockInheritance = 'False'; LinkCount = '3' }
+            [pscustomobject]@{ Scope = 'OU'; Name = 'Server'; DistinguishedName = $srv; BlockInheritance = 'False'; LinkCount = '1' })
+        $order = {
+            param($target, $name, $precedence, $id, $gpoName, $linkedAt)
+            [pscustomobject]@{ Target = $target; TargetName = $name; Precedence = "$precedence"; GpoId = $id; GpoName = $gpoName; LinkedAt = $linkedAt; LinkOrder = '1'; Enforced = 'False' }
+        }
+        Write-CsvFile -Path (Join-Path $run 'EffectivePolicy.csv') -InputObject @(
+            (& $order $dc 'Domain Controllers' 1 $customer 'Customer Hardening' $dc), (& $order $dc 'Domain Controllers' 2 $baseline 'MS Baseline DC' $dc)
+            (& $order $dc 'Domain Controllers' 3 $filtered 'Customer Extra' $dc), (& $order $dc 'Domain Controllers' 4 $default 'Default Domain Policy' $domain)
+            (& $order $srv 'Server' 1 $customer 'Customer Hardening' $srv))
+        $row = {
+            param($id, $name, $category, $setting, $value)
+            [pscustomobject]@{ GpoId = $id; GpoName = $name; Scope = 'Computer'; Category = $category; Extension = 'x'; Setting = $setting; Value = $value; Comment = '' }
+        }
+        $reg = 'Registry-Werte'
+        $sec = 'Sicherheitseinstellungen'
+        Write-CsvFile -Path (Join-Path $run 'Settings.csv') -InputObject @(
+            (& $row $baseline 'MS Baseline DC' $reg 'HKLM\System\CurrentControlSet\Control\Lsa\NoLMHash' 'REG_DWORD = 1')
+            (& $row $baseline 'MS Baseline DC' $reg 'HKLM\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel' 'REG_DWORD = 3')
+            (& $row $baseline 'MS Baseline DC' $sec 'SeDebugPrivilege' 'Member/SID=S-1-5-32-544; Member/Name=BUILTIN\Administrators')
+            (& $row $customer 'Customer Hardening' $reg 'HKLM\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel' 'REG_DWORD = 5')
+            (& $row $customer 'Customer Hardening' $reg 'HKLM\Software\Microsoft\Windows\CurrentVersion\policies\Explorer\NoDriveTypeAutoRun' 'REG_DWORD = 255')
+            (& $row $customer 'Customer Hardening' $sec 'PasswordHistorySize' 'SettingNumber=5; Type=Password')
+            (& $row $filtered 'Customer Extra' $reg 'HKLM\Software\Policies\Microsoft\Windows\System\EnableSmartScreen' 'REG_DWORD = 1')
+            (& $row $default 'Default Domain Policy' $sec 'MinimumPasswordLength' 'SettingNumber=14; Type=Password'))
+        $script:Run = $run
+        $script:Out = Join-Path $TestDrive 'effective'
+    }
+
+    It 'resolves the precedence: the customer GPO overrides the baseline, and the catalog names both' {
+        $result = New-GPOBenchmarkCatalog -RunPath $script:Run -Name 'CUST-DC' -OutputPath $script:Out
+        $result.Source | Should -Be 'Effective'
+        $result.Rules | Should -Be 6
+        $result.Conditional | Should -Be 1
+        $result.Skipped | Should -Be 0
+        $loaded = @(Get-GPOBenchmarkCatalog -Path $result.Path)
+        $lm = $loaded | Where-Object Key -eq 'reg:hklm\system\currentcontrolset\control\lsa\lmcompatibilitylevel'
+        $lm.Expect[0].Operator | Should -Be 'Equals'
+        $lm.Expect[0].Value | Should -Be 5 -Because 'the customer GPO has the higher precedence'
+        $lm.Reference | Should -Match 'GPO "Customer Hardening"; overrides: MS Baseline DC'
+        $lm.Roles | Should -Be @('DomainController')
+        $lm.Expect[0].Profiles | Should -Be 'CUST-DC'
+        ($loaded | Where-Object Key -eq 'reg:hklm\system\currentcontrolset\control\lsa\nolmhash').Reference | Should -Be 'GPO "MS Baseline DC"'
+        ($loaded | Where-Object Key -eq 'right:sedebugprivilege').Expect[0].Operator | Should -Be 'MembersExact'
+        ($loaded | Where-Object Key -eq 'right:sedebugprivilege').Expect[0].Allowed | Should -Be 'S-1-5-32-544'
+    }
+
+    It 'takes account policy of a domain controller only from a GPO linked at the domain' {
+        $loaded = @(Get-GPOBenchmarkCatalog -Path (Join-Path $script:Out 'CUST-DC.catalog.json'))
+        $loaded | Where-Object Key -eq 'account:passwordhistorysize' | Should -BeNullOrEmpty -Because 'it is set in a GPO of the domain controller OU only'
+        $length = $loaded | Where-Object Key -eq 'account:minimumpasswordlength'
+        $length.Expect[0].Value | Should -Be 14
+        $length.DomainLevelOnly | Should -BeTrue
+    }
+
+    It 'marks settings of a filtered GPO as conditional and can leave them out' {
+        $loaded = @(Get-GPOBenchmarkCatalog -Path (Join-Path $script:Out 'CUST-DC.catalog.json'))
+        ($loaded | Where-Object Key -like '*enablesmartscreen').Reference | Should -Match 'conditional'
+        $without = New-GPOBenchmarkCatalog -RunPath $script:Run -Name 'CUST-DC2' -OutputPath $script:Out -ExcludeConditional
+        $without.Rules | Should -Be 5
+        $without.Conditional | Should -Be 0
+    }
+
+    It 'a run rated against its own customer baseline passes every check' {
+        $result = Invoke-GPOSecurityBenchmark -RunPath $script:Run -CatalogPath (Join-Path $script:Out 'CUST-DC.catalog.json') -Profile 'CUST-DC' -OutputPath (Join-Path $TestDrive 'own-out') -Quiet
+        $score = @($result.Score)[0]
+        $score.Checks | Should -Be 6
+        $score.Pass | Should -Be 6
+        $score.Fail | Should -Be 0
+        $score.NotConfigured | Should -Be 0
+    }
+
+    It 'detects when the effective policy changes against the customer baseline' {
+        $changed = Join-Path $TestDrive 'corp.local\20261211-080000'
+        Copy-Item -LiteralPath $script:Run -Destination $changed -Recurse
+        $settings = Import-Csv -LiteralPath (Join-Path $changed 'Settings.csv') -Delimiter ';' -Encoding UTF8
+        ($settings | Where-Object { $_.Setting -like '*LmCompatibilityLevel' -and $_.GpoName -eq 'Customer Hardening' }).Value = 'REG_DWORD = 3'
+        Write-CsvFile -Path (Join-Path $changed 'Settings.csv') -InputObject $settings
+        $result = Invoke-GPOSecurityBenchmark -RunPath $changed -CatalogPath (Join-Path $script:Out 'CUST-DC.catalog.json') -Profile 'CUST-DC' -OutputPath (Join-Path $TestDrive 'changed-out') -Quiet
+        $fail = @($result.Result | Where-Object Status -eq 'Fail')
+        $fail.Count | Should -Be 1
+        $fail[0].Title | Should -Match 'LmCompatibilityLevel'
+        $fail[0].Expected | Should -Be '= 5'
+        $fail[0].Actual | Should -Be '3'
+    }
+
+    It 'has a sample script that creates the customer baseline and lists what the customer overrides' {
+        $sample = Join-Path (Split-Path -Path $PSScriptRoot -Parent) 'Examples\New-CustomerBaselineCatalog.sample.ps1'
+        $folder = Join-Path $TestDrive 'sample-customer'
+        $stream = @(& $sample -RunPath $script:Run -Name 'CUST-SAMPLE' -CatalogFolder $folder 6>&1)
+        $text = (@($stream | Where-Object { $_ -is [System.Management.Automation.InformationRecord] }) | ForEach-Object { "$($_.MessageData)" }) -join "`n"
+        Join-Path $folder 'CUST-SAMPLE.catalog.json' | Should -Exist
+        $text | Should -Match '1 of 6 checks override a setting of another GPO'
+        $text | Should -Match 'Customer Hardening'
+        { & $sample -RunPath $script:Run -Name 'CUST-SAMPLE' -CatalogFolder $folder 6>$null } | Should -Throw '*already exists*'
+    }
+
+    It 'uses the member server role for another OU and rejects an OU that is not in the run' {
+        $result = New-GPOBenchmarkCatalog -RunPath $script:Run -Name 'CUST-MS' -TargetOu 'OU=Server,DC=corp,DC=local' -OutputPath $script:Out
+        $result.Rules | Should -Be 3 -Because 'registry values plus the account policy of the GPO, which counts for a member server OU'
+        $loaded = @(Get-GPOBenchmarkCatalog -Path $result.Path)
+        @($loaded | ForEach-Object { $_.Roles } | Select-Object -Unique) | Should -Be 'MemberServer'
+        { New-GPOBenchmarkCatalog -RunPath $script:Run -Name 'X' -TargetOu 'OU=Nope,DC=corp,DC=local' -OutputPath $TestDrive } | Should -Throw '*not a link target of the run*'
+        { New-GPOBenchmarkCatalog -RunPath (Join-Path $TestDrive 'missing') -Name 'X' -OutputPath $TestDrive } | Should -Throw
     }
 }
 

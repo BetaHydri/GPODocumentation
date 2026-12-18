@@ -125,6 +125,7 @@ flowchart TD
 | die Härtung von Domain Controllern und Member Servern bewerten (Score, Bericht, CSV) | `Invoke-GPOSecurityBenchmark`, `New-GPODocumentation -Benchmark` | [Security-Benchmark](benchmark.de.md) |
 | einen vorhandenen Lauf offline mit anderem Profil oder anderer Baseline erneut bewerten | `Invoke-GPOSecurityBenchmark -RunPath ...` | [RunPath oder live](benchmark.de.md#-runpath-oder-live-was-wann) |
 | die Baseline meiner Windows-Server-Version oder eine DISA-STIG verwenden und aktualisieren | `New-GPOBenchmarkCatalog`, `-CatalogPath` | [Benchmarks aktuell halten](benchmark.de.md#benchmarks-aktuell-halten-baselines-stigs-und-eigene-kataloge) |
+| das, was die GPOs des Kunden wirklich anwenden (Microsoft-Baseline plus eigene Überschreibungen), zur eigenen Baseline des Kunden machen und Systeme live dagegen testen | `New-GPOBenchmarkCatalog -RunPath`, `Invoke-GPOSecurityBenchmark -Computer ... -CatalogPath` | [Kunden-Baseline](benchmark.de.md#kunden-baseline-aus-der-wirksamen-richtlinie-ihrer-gpos) |
 | sehen, welche GPOs auf einen Computer oder Benutzer wirken | `Get-GPOEffectivePolicy` | [Wirksame Richtlinie](effective-policy.de.md) |
 | Änderungen und neue kritische Findings an Teams, Slack oder ein Ticketsystem senden | `Send-GPODocumentationNotification` | [Benachrichtigungen](notifications.de.md) |
 | wissen, wer eine GPO wann und auf welchem DC geändert hat | `New-GPODocumentation -ResolveChangedBy` | [Änderungsherkunft](change-origin.de.md) |

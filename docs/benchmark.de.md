@@ -311,6 +311,57 @@ Die Kataloge sind einfaches JSON; das Format steht unter [Eigene Kataloge](#eige
 
 Eine erzeugte Datei nicht bearbeiten: Die nächste Umwandlung mit `-Force` ersetzt sie. Ausnahmen gehören ins [Abweichungsregister](#abweichungsregister), eigene Ergänzungen in eine separate Katalogdatei, die Sie zusammen mit der erzeugten übergeben.
 
+### Kunden-Baseline aus der wirksamen Richtlinie Ihrer GPOs
+
+Ein Kunde wendet auf seine Server meist mehrere GPOs an: zuerst eine Microsoft-Baseline, danach eigene GPOs, die einzelne Einstellungen verbessern oder überschreiben. Entscheidend ist das Ergebnis **nach der Rangfolge**.
+`New-GPOBenchmarkCatalog -RunPath` macht genau dieses Ergebnis zu einem Katalog, der eigenen Baseline des Kunden, gegen die sich die Systeme live testen lassen.
+
+**Was Sie brauchen:** einen Dokumentationslauf der Domäne (`New-GPODocumentation`, `-SkipBackup` genügt). Er enthält die GPOs, ihre Verknüpfungen und Einstellungen; heruntergeladen wird nichts.
+
+```powershell
+# 1. Die Domäne dokumentieren (einmal; erneut, wenn der Kunde GPOs geändert hat)
+New-GPODocumentation -OutputPath D:\Docs -CustomerName 'Contoso' -SkipBackup
+$run = 'D:\Docs\corp.local\20261209-080000'
+
+# 2. Wirksame Richtlinie der Domain-Controller-OU -> Kunden-Baseline (Member Server: -TargetOu 'OU=Server,DC=corp,DC=local')
+New-GPOBenchmarkCatalog -RunPath $run -Name CUST-DC -OutputPath D:\Catalogs
+```
+
+```text
+Name        : CUST-DC
+Path        : D:\Catalogs\CUST-DC.catalog.json
+Source      : Effective
+Rules       : 312
+Skipped     : 0
+SkippedPath :
+Conditional : 4
+```
+
+*(Beispielwerte.)* `Rules` ist die Zahl der Prüfungen, `Conditional` wie viele davon aus einer GPO mit Sicherheitsfilterung oder WMI-Filter stammen (siehe unten).
+
+```powershell
+# 3. Die Domain Controller live gegen die Kunden-Baseline testen, einschließlich des tatsächlichen Zustands jedes Systems
+Invoke-GPOSecurityBenchmark -Computer DC01, DC02 -CatalogPath D:\Catalogs\CUST-DC.catalog.json -Profile CUST-DC -ReadSystemState
+
+# 4. Später: einen neueren Lauf offline gegen dieselbe Baseline bewerten; jede geänderte Einstellung ist eine Abweichung (Drift der Richtlinie)
+Invoke-GPOSecurityBenchmark -RunPath D:\Docs\corp.local\20270105-080000 -CatalogPath D:\Catalogs\CUST-DC.catalog.json -Profile CUST-DC
+```
+
+So arbeitet die Umwandlung:
+
+- Die GPOs der OU werden wie im Benchmark selbst in **Rangfolge** aufgelöst (Verknüpfungen, Enforced, Block Inheritance, deaktivierte Computerkonfiguration). Für jede prüfbare Computereinstellung (Registry-Werte, Kontorichtlinie, Sicherheitsoptionen, Benutzerrechte, Überwachungsrichtlinie, Dienste) wird der gewinnende Wert zu einer Prüfung, die genau diesen Wert erwartet; bei Benutzerrechten genau diese Mitglieder.
+- Die **Referenz** einer Prüfung nennt die gewinnende GPO und die GPOs, die sie überschreibt, zum Beispiel `GPO "Customer Hardening"; overrides: MS Baseline DC`. So sehen Sie, was der Kunde gegenüber der Baseline darunter bewusst geändert hat. Das Beispielskript listet diese Überschreibungen auf.
+- Eine Einstellung, die nur aus einer GPO mit Sicherheitsfilterung oder WMI-Filter kommt, ist **bedingt**: Das OU-Modell kann nicht wissen, welche Computer sie bekommen. Sie bleibt im Katalog und ist in der Referenz markiert. Mit `-ExcludeConditional` werden solche Einstellungen weggelassen.
+- Bei einem **Domain Controller** zählt die Kontorichtlinie (Kennwort, Sperre, Kerberos) nur aus GPOs, die an die Domäne verknüpft sind, wie im übrigen Benchmark. Die Rolle ergibt sich aus der OU (Domain-Controller-OU: Domain Controller, sonst Member Server) oder aus `-Role`.
+- Verwendet wird nur die **Computerkonfiguration**. Das Ergebnis ist ein Modell aus den Verknüpfungen der OU, nicht das RSoP eines einzelnen Computers: lokale Richtlinien und Einstellungen ohne prüfbaren Wert gehören nicht dazu. Für einen bestimmten Computer eine OU umwandeln, die nur vergleichbare Computer enthält, oder live mit `-ReadSystemState` testen: Das liest, was das System wirklich hat.
+- Der Katalog wird nicht von Hand bearbeitet: Ändert der Kunde GPOs, erneut dokumentieren und mit neuem Namen umwandeln (zum Beispiel `CUST-DC-2027Q1`). Ein neuerer Lauf gegen die ältere Baseline bewertet zeigt, was sich geändert hat.
+
+Ein Lauf, der gegen seine eigene Kunden-Baseline bewertet wird, besteht jede Prüfung (an echten Läufen getestet). Abweichungen erscheinen erst, wenn Systeme oder eine spätere Richtlinie abweichen. Dieselben Schritte als Skript, einschließlich der Liste der Überschreibungen und des Live-Tests: [Examples/New-CustomerBaselineCatalog.sample.ps1](../Examples/New-CustomerBaselineCatalog.sample.ps1).
+
+```powershell
+.\Examples\New-CustomerBaselineCatalog.sample.ps1 -RunPath $run -Name CUST-DC -CatalogFolder D:\Catalogs -Computer DC01, DC02 -ReadSystemState
+```
+
 ## Wie ein System bewertet wird
 
 1. **Wirksame Richtlinie:** Die GPOs, die auf das System wirken, werden wie in [Wirksame Richtlinie](effective-policy.de.md) ermittelt:
