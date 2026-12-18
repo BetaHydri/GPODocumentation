@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.18.1] - 2026-12-18
+
+### Changed
+
+- `New-GPODocumentation -Benchmark` now shows the result in the console: a table "Security benchmark" with score and grade per system and profile at the end of the run (not with `-Quiet`). Before, the benchmark was only visible in the files, so a run with and without a working benchmark looked the same.
+- A benchmark that could not be produced is no longer only a warning that scrolls by: the console ends with `[WARN] The benchmark was requested but not produced` and the reason, `Summary.json` has `BenchmarkError` (instead of `Benchmark`) and the result object has the property `BenchmarkError`. The documentation is still written.
+- The release workflow creates the GitHub release of a version tag (with the CHANGELOG section as its notes) after the module was published to the PowerShell Gallery (`tools/Get-ChangelogSection.ps1`). The missing releases v1.15.1 to v1.18.0 were created from the CHANGELOG.
+
+### Fixed
+
+- Title of the built-in check AUD-014: "Audit Policy Change (audit subcategory)" instead of "Audit Audit Policy Change".
+
+### Tests
+
+- Console output and `BenchmarkError` of a documentation run with a working and a failing benchmark, the release notes script, and parameter-set tests that no longer depend on the UI language of the system.
+
 ## [1.18.0] - 2026-12-18
 
 ### Added

@@ -235,6 +235,54 @@ Describe 'Module hygiene' {
     }
 }
 
+Describe 'Release notes from the CHANGELOG' {
+    BeforeAll {
+        $script:Tool = Join-Path $script:ModuleRoot 'tools\Get-ChangelogSection.ps1'
+        $script:Changelog = Join-Path $TestDrive 'CHANGELOG.md'
+        @'
+# Changelog
+
+## [Unreleased]
+
+## [1.2.0] - 2026-01-02
+
+### Added
+
+- A new thing, see [the docs](docs/thing.md) and [the site](https://example.com/x) and [top](#top).
+
+## [1.1.0] - 2026-01-01
+
+### Fixed
+
+- An old thing.
+'@ | Set-Content -LiteralPath $script:Changelog -Encoding UTF8
+    }
+
+    It 'returns only the section of the requested version' {
+        $text = & $script:Tool -Version 1.2.0 -ChangelogPath $script:Changelog
+        $text | Should -Match '### Added'
+        $text | Should -Not -Match 'An old thing'
+        (& $script:Tool -Version 1.1.0 -ChangelogPath $script:Changelog) | Should -Match 'An old thing'
+    }
+
+    It 'makes relative links absolute for a tag and leaves absolute links and anchors alone' {
+        $text = & $script:Tool -Version 1.2.0 -Tag v1.2.0 -Repository 'owner/repo' -ChangelogPath $script:Changelog
+        $text | Should -Match '\(https://github.com/owner/repo/blob/v1.2.0/docs/thing.md\)'
+        $text | Should -Match '\(https://example.com/x\)'
+        $text | Should -Match '\(#top\)'
+    }
+
+    It 'has a section for the version of the manifest in the real CHANGELOG' {
+        $manifest = Import-PowerShellDataFile -Path (Join-Path $script:ModuleRoot 'GPODocumentation.psd1')
+        (& $script:Tool -Version $manifest.ModuleVersion).Length | Should -BeGreaterThan 20
+    }
+
+    It 'rejects a version that is not in the changelog or not a version' {
+        { & $script:Tool -Version 9.9.9 -ChangelogPath $script:Changelog } | Should -Throw '*not in the changelog*'
+        { & $script:Tool -Version 'x' -ChangelogPath $script:Changelog } | Should -Throw '*is not a version*'
+    }
+}
+
 Describe 'Parameter validation (foolproof input handling)' {
     BeforeAll {
         $script:Pw = ConvertTo-SecureString 'x' -AsPlainText -Force
@@ -475,6 +523,35 @@ Describe 'End to end with contract-enforcing mocks' {
         Test-Path (Join-Path $broken.RunPath 'index.html') | Should -BeTrue
         Test-Path (Join-Path $broken.RunPath 'SecurityBenchmark.html') | Should -BeFalse
         { New-GPODocumentation -OutputPath $out -Domain 'f.local' -Quiet -BenchmarkProfile CIS-L1 } | Should -Throw '*need -Benchmark*'
+    }
+
+    It 'shows the benchmark in the console and names the reason when it could not be produced' {
+        $text = {
+            param($stream)
+            (@($stream | Where-Object { $_ -is [System.Management.Automation.InformationRecord] }) | ForEach-Object { "$($_.MessageData)" }) -join "`n"
+        }
+        $ok = @(New-GPODocumentation -OutputPath (Join-Path $TestDrive 'bench-console') -Domain 'f.local' -SkipSysvolScan -Benchmark -BenchmarkTargetOu 'OU=Clients,DC=f,DC=local' -BenchmarkProfile CIS-L1 6>&1)
+        $okText = & $text $ok
+        $okText | Should -Match 'Security benchmark'
+        $okText | Should -Match 'CIS-L1'
+        $okText | Should -Match 'SecurityBenchmark\.html'
+        $okResult = $ok | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] } | Select-Object -Last 1
+        $okResult.BenchmarkError | Should -BeNullOrEmpty
+        @($okResult.Benchmark).Count | Should -Be 1
+
+        $broken = @(New-GPODocumentation -OutputPath (Join-Path $TestDrive 'bench-console-broken') -Domain 'f.local' -SkipSysvolScan -Benchmark -BenchmarkTargetOu 'OU=Clients,DC=f,DC=local' -BenchmarkProfile Nope 6>&1 3>$null)
+        $brokenText = & $text $broken
+        $brokenText | Should -Match 'requested but not produced'
+        $brokenText | Should -Match 'Unknown benchmark profile'
+        $brokenResult = $broken | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] } | Select-Object -Last 1
+        $brokenResult.BenchmarkError | Should -Match 'Unknown benchmark profile'
+        $summary = Get-Content -LiteralPath (Join-Path $brokenResult.RunPath 'Summary.json') -Raw | ConvertFrom-Json
+        $summary.BenchmarkError | Should -Match 'Unknown benchmark profile'
+        $summary.PSObject.Properties['Benchmark'] | Should -BeNullOrEmpty
+
+        $plain = New-GPODocumentation -OutputPath (Join-Path $TestDrive 'bench-none') -Domain 'f.local' -Quiet -SkipSysvolScan
+        $plain.BenchmarkError | Should -BeNullOrEmpty
+        (Get-Content -LiteralPath (Join-Path $plain.RunPath 'Summary.json') -Raw) | Should -Not -Match 'BenchmarkError'
     }
 
     It 'documents every domain of the forest with -Forest and reports a failing domain without stopping the others' {

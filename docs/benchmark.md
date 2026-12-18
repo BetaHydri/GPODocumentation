@@ -373,7 +373,7 @@ The CSV files use a semicolon and UTF-8 with BOM, so Excel opens them directly. 
 count of `RuleId`; or rows = `Target`, columns = `Profile`, values = average of `Compliant`. Score columns in `BenchmarkScores.csv`
 use the decimal separator of the machine that wrote the file.
 
-In a documentation run the files are written into the run folder, `index.html` links the report and `Summary.json` has a `Benchmark` section.
+In a documentation run the files are written into the run folder, `index.html` links the report and `Summary.json` has a `Benchmark` section. At the end of the run (without `-Quiet`) the console shows the table "Security benchmark" with the score and grade per system and profile. A failing benchmark never stops the documentation: the console then shows `[WARN] The benchmark was requested but not produced` with the reason, `Summary.json` has `BenchmarkError` instead of `Benchmark`, and the result object has `BenchmarkError` (it is empty when the benchmark ran).
 
 The search field and the status and severity buttons of the report sit in a bar at the top of the page that stays pinned while you scroll; the table headers stick directly below it. With several profiles or systems the bar also has "Profil" and "System" buttons; the status numbers then count only the selected profile or system (without a selection they add up all profiles and systems, so the same check is counted once per profile). Example: click `Deviation` and type `smb` to see only the failed SMB checks; the bars of the categories follow the filter.
 

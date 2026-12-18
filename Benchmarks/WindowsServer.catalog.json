@@ -588,7 +588,7 @@
             "Expect": [ { "Profiles": ["MS-Baseline", "CIS-L1", "STIG"], "Operator": "AuditFlags", "Value": "Success" } ]
         },
         {
-            "Id": "AUD-014", "Title": "Audit Audit Policy Change", "Category": "Audit policy",
+            "Id": "AUD-014", "Title": "Audit Policy Change (audit subcategory)", "Category": "Audit policy",
             "Match": { "Type": "Audit", "Guid": "0CCE922F-69AE-11D9-BED3-505054503030" },
             "Expect": [
                 { "Profiles": ["MS-Baseline", "CIS-L1"], "Operator": "AuditFlags", "Value": "Success" },

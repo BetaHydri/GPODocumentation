@@ -374,7 +374,7 @@ Die CSV-Dateien verwenden Semikolon und UTF-8 mit BOM, Excel öffnet sie direkt.
 `RuleId`; oder Zeilen = `Target`, Spalten = `Profile`, Werte = Mittelwert von `Compliant`. Die Score-Spalten in `BenchmarkScores.csv` verwenden
 das Dezimaltrennzeichen des Rechners, der die Datei geschrieben hat.
 
-In einem Dokumentationslauf landen die Dateien im Lauf-Ordner, `index.html` verlinkt den Bericht und `Summary.json` hat einen Abschnitt `Benchmark`.
+In einem Dokumentationslauf landen die Dateien im Lauf-Ordner, `index.html` verlinkt den Bericht und `Summary.json` hat einen Abschnitt `Benchmark`. Am Ende des Laufs (ohne `-Quiet`) zeigt die Konsole die Tabelle "Security benchmark" mit Score und Note je System und Profil. Ein fehlgeschlagener Benchmark bricht die Dokumentation nie ab: Die Konsole zeigt dann `[WARN] The benchmark was requested but not produced` mit dem Grund, `Summary.json` hat statt `Benchmark` den Eintrag `BenchmarkError`, und das Ergebnisobjekt hat `BenchmarkError` (leer, wenn der Benchmark lief).
 
 Suchfeld und Knöpfe für Status und Kritikalität des Berichts sitzen in einer Leiste am Seitenanfang, die beim Scrollen angeheftet bleibt; die Tabellenköpfe haften direkt darunter. Bei mehreren Profilen oder Systemen enthält die Leiste zusätzlich Knöpfe für „Profil“ und „System“; die Status-Zahlen zählen dann nur das gewählte Profil beziehungsweise System (ohne Auswahl summieren sie alle Profile und Systeme, dieselbe Prüfung wird also je Profil einmal gezählt). Beispiel: `Abweichung` anklicken und `smb` eintippen, um nur die fehlgeschlagenen SMB-Prüfungen zu sehen; die Balken der Kategorien folgen dem Filter.
 

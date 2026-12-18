@@ -6909,7 +6909,16 @@ function New-GPODocumentation {
         $script:RecordedBy = $null
         $script:ReportLanguage = 'de'
     }
-    if (-not $Quiet -and $result) { Show-GPODocumentationSummary -RunPath $result.RunPath -Heading $heading }
+    if (-not $Quiet -and $result) {
+        Show-GPODocumentationSummary -RunPath $result.RunPath -Heading $heading
+        if (@($result.Benchmark).Count -gt 0) {
+            $overall = @($result.Benchmark | ForEach-Object { $_ | Select-Object -Property *, @{ Name = 'Category'; Expression = { '(All)' } } })
+            Show-GPOBenchmarkSummary -Assessment ([pscustomobject]@{ Score = $overall }) -Path $result.BenchmarkPath
+        } elseif ($Benchmark) {
+            Write-ConsoleSection -Title 'Security benchmark'
+            Write-ConsoleStatus -Status WARN -Message 'The benchmark was requested but not produced, only the documentation was written.' -Detail ([string]$result.BenchmarkError)
+        }
+    }
     $result
     if ($result -and $FailOnFinding.Count -gt 0) {
         $matching = @($result.Findings | Where-Object { $_.Code -in $FailOnFinding })
@@ -7122,6 +7131,7 @@ function Invoke-GPODocumentationCore {
 
     $benchmarkSummary = ''
     $benchmarkRun = $null
+    $benchmarkError = ''
     if ($Benchmark) {
         Write-Verbose 'Rating the hardening against the benchmark profiles'
         try {
@@ -7130,7 +7140,8 @@ function Invoke-GPODocumentationCore {
                 -BaselinePath $BaselinePath -BaselineName $BaselineName -CatalogPath $CatalogPath -DeviationFile $DeviationFile -EvaluateWmi:$EvaluateWmiFilter -Language $Language
             $benchmarkSummary = $benchmarkRun.Summary
         } catch {
-            Write-Warning "The security benchmark failed and was skipped: $($_.Exception.Message)"
+            $benchmarkError = [string]$_.Exception.Message
+            Write-Warning "The security benchmark failed and was skipped: $benchmarkError"
         }
     }
 
@@ -7242,6 +7253,8 @@ function Invoke-GPODocumentationCore {
                     NotConfigured = $_.NotConfigured; Accepted = $_.Accepted; Score = $_.Score; ScoreConfigured = $_.ScoreConfigured; Grade = $_.Grade
                 }
             })
+    } elseif ($Benchmark) {
+        $summary['BenchmarkError'] = $benchmarkError
     }
     Write-Utf8File -Path (Join-Path $runPath 'Summary.json') -Content ($summary | ConvertTo-Json -Depth 6)
     & $step 7 'Writing pages, CSV files, Summary.json and manifest' ('{0} GPO pages' -f $pageById.Count)
@@ -7264,6 +7277,7 @@ function Invoke-GPODocumentationCore {
         DomainController = $Server
         ConflictCount = $conflicts.Count
         BenchmarkPath = $(if ($benchmarkRun) { $benchmarkRun.Files.Html } else { $null })
+        BenchmarkError = $(if ($Benchmark -and -not $benchmarkRun) { $benchmarkError } else { $null })
         Benchmark     = @(if ($benchmarkRun) { $benchmarkRun.Assessment.Score | Where-Object { $_.Category -eq '(All)' } | Select-Object Target, Role, Profile, Checks, Pass, Fail, NotConfigured, Accepted, Score, ScoreConfigured, Grade })
         ChangeLogPath = $changeLogPath
         MetadataPath  = $metadataPath

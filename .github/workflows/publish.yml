@@ -1,6 +1,7 @@
 name: Publish
 
-# Publishes the module to the PowerShell Gallery when a version tag (v1.2.3) is pushed.
+# Publishes the module to the PowerShell Gallery when a version tag (v1.2.3) is pushed, then creates the GitHub release
+# for the tag with the matching CHANGELOG section as its notes.
 # One-time setup (GitHub repository > Settings):
 #   1. Environments > New environment "PSGallery" > Required reviewers: add yourself (the publish job then waits for
 #      your approval) > Environment secrets > "PSGALLERY_API_KEY" = the PowerShell Gallery API key.
@@ -55,3 +56,28 @@ jobs:
         env:
           GALLERY_API_KEY: ${{ secrets.PSGALLERY_API_KEY }}
         run: ./tools/Publish-GPODocumentation.ps1 -StagingPath "$env:GITHUB_WORKSPACE/output" -Tag $env:GITHUB_REF_NAME -Publish
+
+  release:
+    name: GitHub release
+    needs: publish
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Create the GitHub release with the CHANGELOG section (skipped when it already exists)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $version = $tag.TrimStart('v')
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) { Write-Host "Release $tag already exists."; exit 0 }
+          $notes = ./tools/Get-ChangelogSection.ps1 -Version $version -Tag $tag
+          Set-Content -LiteralPath release-notes.md -Value $notes -Encoding utf8
+          gh release create $tag --verify-tag --title "GPODocumentation $version" --notes-file release-notes.md
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed ($LASTEXITCODE)" }
