@@ -192,10 +192,10 @@ Wert und ist damit strenger als eine CIS-Regel wie „mindestens 14“. Die Base
 
 ## Benchmarks aktuell halten: Baselines, STIGs und eigene Kataloge
 
-Die Bewertung selbst ist für jede Windows-Server-Version gleich, **was ein Benchmark verlangt, aber nicht**: Eine Baseline für Windows Server 2022 kennt Einstellungen nicht,
-die erst 2025 neu sind, und erwartet Einstellungen, die 2025 geändert oder entfernt hat. Gegen 2025-Server bewertet, liefert sie falsche `Fail`- und `NotConfigured`-Ergebnisse.
-Jede Server-Generation also mit der Baseline der eigenen Version bewerten und aktualisieren, wenn der Hersteller eine neue veröffentlicht. Der eingebaute Katalog ist ein
-versionsunabhängiger Startersatz (gegen die Listen für Windows Server 2022 abgeglichen); er ersetzt die Baseline Ihrer Version nicht.
+Die Bewertung selbst funktioniert für jede Windows-Server-Version gleich, **der Inhalt eines Benchmarks ist aber je Version verschieden**: Eine Baseline für Windows Server 2022 kennt Einstellungen nicht,
+die erst mit 2025 neu sind, und verlangt Einstellungen, die 2025 geändert oder entfernt hat. Gegen 2025-Server bewertet, liefert sie falsche `Fail`- und `NotConfigured`-Ergebnisse.
+Bewerten Sie deshalb jede Server-Generation mit der Baseline der eigenen Version und aktualisieren Sie sie, wenn der Hersteller eine neue veröffentlicht. Der eingebaute Katalog ist ein
+versionsunabhängiger Startersatz (gegen die Listen für Windows Server 2022 abgeglichen); er ersetzt nicht die Baseline Ihrer Version.
 
 ### Was herunterzuladen ist
 
