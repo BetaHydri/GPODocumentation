@@ -13,7 +13,7 @@ objects: `New-GPODocumentation` (banner with forest, domain, DC and account, six
 findings), `Compare-GPODocumentation` (changes per area with `[ADD ]` / `[DEL ]` / `[CHG ]` markers),
 `Compare-GPO` and `Compare-GroupPolicySettings` (settings table). The output is plain ASCII (boxes, tables and
 markers), so it looks the same in Windows PowerShell 5.1 and PowerShell 7 in any console font or code page.
-The console texts are English, the HTML reports are German.
+The console texts are English. The HTML reports are German by default and English with `-Language en` (see [Output](output.md#language-of-the-generated-pages)).
 
 The object returned by `New-GPODocumentation` shows only the key properties (domain, paths, counts, duration). The
 findings are in `$result.Findings` (`GpoName`, `Code`, `Finding` as plain text), for example

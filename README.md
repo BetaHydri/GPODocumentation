@@ -13,8 +13,11 @@ It can document another forest/domain from an admin forest account.
 
 - **Documentation** of a domain: index with search, one page per GPO (with settings search), native reports, backup, CSV files, change log
   ([Output](docs/output.md))
-- **Compare** two assessments, two GPOs, GPOs from files and baselines, and the GPOs that apply to two servers (remote query from the admin host)
+- **Compare** two assessments, two GPOs, GPOs from files and baselines, and the GPOs that apply to two servers (remote query from the admin host);
+  what changed between runs is found whatever language each run was written in
   ([Comparing](docs/compare.md))
+- **German or English**: `-Language en` writes the HTML pages, the benchmark report and the finding texts in English (default `de`)
+  ([Output](docs/output.md#language-of-the-generated-pages))
 - **Security and hygiene checks** (`cpassword`, delegation, dangling links) and setting conflicts
   ([Findings](docs/findings.md))
 - **Registry values** (key, value name, type, data) of administrative templates ([Settings](docs/settings.md))
@@ -35,7 +38,7 @@ It can document another forest/domain from an admin forest account.
 
 ## Screenshots
 
-Reports from a test environment (the report language follows the system language, here German):
+Reports from a test environment (German, the default; `-Language en` writes them in English):
 
 | Documentation index (`index.html`) | Security benchmark (`SecurityBenchmark.html`) |
 | --- | --- |
@@ -49,6 +52,10 @@ Changes since the last release (details in the [Changelog](CHANGELOG.md)):
 
 | New | Example | Documentation |
 | --- | --- | --- |
+| **Whole documentation in English**: index, GPO pages, benchmark report and finding texts; the comparison of runs is not affected by the language | `New-GPODocumentation -Language en` (batch: `"language": "en"`) | [Output](docs/output.md#language-of-the-generated-pages) |
+| English reports for the comparison commands | `Compare-GPODocumentation -DomainPath D:\Docs\customer.local -Language en` | [Comparing](docs/compare.md#changes-between-runs-and-the-language) |
+| Benchmark report: filter buttons **Profile** and **System**; the status counts follow the selection instead of adding up all profiles | Open `SecurityBenchmark.html` | [Output](docs/benchmark.md#output) |
+| `Invoke-GPOSecurityBenchmark` has the parameter sets `Run` (offline, `-RunPath`) and `Live` | `Get-Help Invoke-GPOSecurityBenchmark` | [Offline run or live query](docs/benchmark.md#offline-run-or-live-query) |
 | Benchmark reads the **real state of each system** (`secedit`, `auditpol`, registry, services) and compares it with the GPO result (`Confirmed`, `Drift`, `SystemBetter`, `Gap`); needs local admin and WinRM per system | `Invoke-GPOSecurityBenchmark -Computer DC01, SRV01 -ReadSystemState` | [Reading the system state](docs/benchmark.md#reading-the-system-state) |
 | The same for a server of another domain with an admin account | `Invoke-GPOSecurityBenchmark -Domain child.corp.local -Server dc1.child.corp.local -Computer SRV07 -ReadSystemState -Credential (Get-Credential)` | [Security benchmark](docs/benchmark.md) |
 | Benchmark report: **filter bar pinned** at the top while scrolling, table headers below it, score colors stay on hover, legend collapsed | Open `SecurityBenchmark.html` | [Output](docs/benchmark.md#output) |

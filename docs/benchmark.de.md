@@ -272,11 +272,27 @@ Es ist eine technische Vorprüfung und kein zertifiziertes Audit.
 
 ## Sprache des Berichts
 
-Der Benchmark-Bericht `SecurityBenchmark.html` ist standardmäßig deutsch. Mit `-Language en` (`Invoke-GPOSecurityBenchmark`), `-BenchmarkLanguage en` (`New-GPODocumentation -Benchmark`) oder `"benchmarkLanguage": "en"` (Batch-Konfiguration) entsteht er komplett auf Englisch: Oberfläche, Legende, Statusnamen, Methodik und die BSI-Anforderungen (Titel, Hinweise, Bausteine). Die Prüfungstitel der Kataloge sind ohnehin englisch. Die CSV-Dateien behalten Spaltennamen und Werte; nur `Title` und `Hint` in `BenchmarkBsi.csv` folgen der Sprache.
+Der Benchmark-Bericht `SecurityBenchmark.html` ist standardmäßig deutsch. Mit `-Language en` entsteht er komplett auf Englisch: Oberfläche, Legende, Statusnamen, Methodik und die BSI-Anforderungen (Titel, Hinweise, Bausteine). Die Prüfungstitel der Kataloge sind ohnehin englisch. Die CSV-Dateien behalten Spaltennamen und Werte; nur `Title` und `Hint` in `BenchmarkBsi.csv` folgen der Sprache.
+
+- `Invoke-GPOSecurityBenchmark -Language en`
+- `New-GPODocumentation -Benchmark -Language en`: ein Parameter für alles, der Benchmark-Bericht folgt ihm. `-BenchmarkLanguage` ändert nur den Bericht, wenn er abweichen soll.
+- Batch-Betrieb: `"language": "en"` (und optional `"benchmarkLanguage"`)
 
 ```powershell
 Invoke-GPOSecurityBenchmark -RunPath .\GPODocumentation\corp.local\20261209-080000 -Profile MS-Baseline, BSI -Language en
 ```
+
+## Offline-Lauf oder Live-Abfrage
+
+`Invoke-GPOSecurityBenchmark` hat zwei Parametersätze, `Get-Help Invoke-GPOSecurityBenchmark` zeigt daher beide Syntaxformen:
+
+| Satz | Parameter nur in diesem Satz | Verwendung |
+| --- | --- | --- |
+| `Run` | `-RunPath` | Einen vorhandenen Dokumentationslauf offline bewerten (nur OUs) |
+| `Live` (Standard) | `-Computer`, `-Domain`, `-Server`, `-Credential`, `-EvaluateWmiFilter`, `-ReadSystemState` | Die Domäne abfragen und Computer einzeln bewerten |
+
+Der Rest (`-TargetOu`, `-Recurse`, `-Role`, `-Profile`, `-BaselinePath`, `-BaselineName`, `-CatalogPath`, `-DeviationFile`, `-OutputPath`, `-CustomerName`, `-Language`,
+`-Quiet`) gilt in beiden. Wer die Sätze mischt, zum Beispiel `-RunPath` mit `-Computer`, bekommt „Parameter set cannot be resolved“.
 
 ## Eigene Kataloge
 

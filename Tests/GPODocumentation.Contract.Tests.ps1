@@ -17,23 +17,23 @@ BeforeAll {
     # Parameters of the external commands as documented on Microsoft Learn (GroupPolicy) and as installed (AD).
     # A real cmdlet on the machine always wins over this table.
     $script:Contract = [ordered]@{
-        'Get-GPO'                      = @{ Params = 'Guid', 'Name', 'Domain', 'Server'; Switches = 'All' }
-        'Get-GPPermission'             = @{ Params = 'Guid', 'Name', 'TargetName', 'TargetType', 'DomainName', 'Server'; Switches = 'All' }
-        'Get-GPInheritance'            = @{ Params = 'Target', 'Domain', 'Server'; Switches = @() }
-        'Get-GPOReport'                = @{ Params = 'Guid', 'Name', 'ReportType', 'Path', 'Domain', 'Server'; Switches = 'All' }
-        'Backup-GPO'                   = @{ Params = 'Guid', 'Name', 'Path', 'Comment', 'Domain', 'Server'; Switches = 'All' }
-        'Get-GPResultantSetOfPolicy'   = @{ Params = 'Computer', 'User', 'ReportType', 'Path'; Switches = @() }
-        'Get-ADDomain'                 = @{ Params = 'Identity', 'Server', 'Credential'; Switches = 'Current' }
-        'Get-ADDomainController'       = @{ Params = 'Identity', 'DomainName', 'Service', 'SiteName', 'Server', 'Credential'; Switches = 'Discover', 'ForceDiscover', 'NextClosestSite' }
-        'Get-ADOrganizationalUnit'     = @{ Params = 'Identity', 'Filter', 'LDAPFilter', 'SearchBase', 'SearchScope', 'Properties', 'Server', 'Credential'; Switches = @() }
-        'Get-ADRootDSE'                = @{ Params = 'Server', 'Credential'; Switches = @() }
-        'Get-ADForest'                 = @{ Params = 'Identity', 'Server', 'Credential'; Switches = 'Current' }
-        'Get-ADObject'                 = @{ Params = 'Identity', 'Filter', 'LDAPFilter', 'SearchBase', 'SearchScope', 'Properties', 'Server', 'Credential'; Switches = @() }
-        'Get-ADComputer'               = @{ Params = 'Identity', 'Filter', 'LDAPFilter', 'SearchBase', 'SearchScope', 'Properties', 'Server', 'Credential'; Switches = @() }
-        'Get-ADUser'                   = @{ Params = 'Identity', 'Filter', 'LDAPFilter', 'SearchBase', 'SearchScope', 'Properties', 'Server', 'Credential'; Switches = @() }
-        'Get-CimInstance'              = @{ Params = 'ClassName', 'Query', 'Namespace', 'ComputerName', 'CimSession', 'Filter', 'Property', 'QueryDialect', 'OperationTimeoutSec'; Switches = @() }
+        'Get-GPO'                            = @{ Params = 'Guid', 'Name', 'Domain', 'Server'; Switches = 'All' }
+        'Get-GPPermission'                   = @{ Params = 'Guid', 'Name', 'TargetName', 'TargetType', 'DomainName', 'Server'; Switches = 'All' }
+        'Get-GPInheritance'                  = @{ Params = 'Target', 'Domain', 'Server'; Switches = @() }
+        'Get-GPOReport'                      = @{ Params = 'Guid', 'Name', 'ReportType', 'Path', 'Domain', 'Server'; Switches = 'All' }
+        'Backup-GPO'                         = @{ Params = 'Guid', 'Name', 'Path', 'Comment', 'Domain', 'Server'; Switches = 'All' }
+        'Get-GPResultantSetOfPolicy'         = @{ Params = 'Computer', 'User', 'ReportType', 'Path'; Switches = @() }
+        'Get-ADDomain'                       = @{ Params = 'Identity', 'Server', 'Credential'; Switches = 'Current' }
+        'Get-ADDomainController'             = @{ Params = 'Identity', 'DomainName', 'Service', 'SiteName', 'Server', 'Credential'; Switches = 'Discover', 'ForceDiscover', 'NextClosestSite' }
+        'Get-ADOrganizationalUnit'           = @{ Params = 'Identity', 'Filter', 'LDAPFilter', 'SearchBase', 'SearchScope', 'Properties', 'Server', 'Credential'; Switches = @() }
+        'Get-ADRootDSE'                      = @{ Params = 'Server', 'Credential'; Switches = @() }
+        'Get-ADForest'                       = @{ Params = 'Identity', 'Server', 'Credential'; Switches = 'Current' }
+        'Get-ADObject'                       = @{ Params = 'Identity', 'Filter', 'LDAPFilter', 'SearchBase', 'SearchScope', 'Properties', 'Server', 'Credential'; Switches = @() }
+        'Get-ADComputer'                     = @{ Params = 'Identity', 'Filter', 'LDAPFilter', 'SearchBase', 'SearchScope', 'Properties', 'Server', 'Credential'; Switches = @() }
+        'Get-ADUser'                         = @{ Params = 'Identity', 'Filter', 'LDAPFilter', 'SearchBase', 'SearchScope', 'Properties', 'Server', 'Credential'; Switches = @() }
+        'Get-CimInstance'                    = @{ Params = 'ClassName', 'Query', 'Namespace', 'ComputerName', 'CimSession', 'Filter', 'Property', 'QueryDialect', 'OperationTimeoutSec'; Switches = @() }
         'Get-ADReplicationAttributeMetadata' = @{ Params = 'Object', 'Server', 'Properties', 'Credential'; Switches = 'ShowAllLinkedValues' }
-        'Get-WinEvent'                 = @{ Params = 'LogName', 'ProviderName', 'Path', 'ComputerName', 'Credential', 'MaxEvents', 'FilterXPath', 'FilterHashtable', 'FilterXml'; Switches = 'Oldest', 'Force', 'ListLog', 'ListProvider' }
+        'Get-WinEvent'                       = @{ Params = 'LogName', 'ProviderName', 'Path', 'ComputerName', 'Credential', 'MaxEvents', 'FilterXPath', 'FilterHashtable', 'FilterXml'; Switches = 'Oldest', 'Force', 'ListLog', 'ListProvider' }
     }
     $script:CommonParameter = [System.Management.Automation.Cmdlet]::CommonParameters +
     [System.Management.Automation.Cmdlet]::OptionalCommonParameters
@@ -43,7 +43,8 @@ BeforeAll {
         $real = Get-Command -Name $Name -CommandType Cmdlet -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($real) {
             $names = @($real.Parameters.Keys) + @($real.Parameters.Values | ForEach-Object { $_.Aliases })
-        } else {
+        }
+        else {
             $names = @($script:Contract[$Name].Params) + @($script:Contract[$Name].Switches)
         }
         @($names) + @($script:CommonParameter) + 'WhatIf', 'Confirm'
@@ -83,7 +84,8 @@ Describe 'Static contract: calls to GroupPolicy and ActiveDirectory cmdlets' {
                     $left.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and
                     $left.Expression.VariablePath.UserPath -eq $VariableName) {
                     $left.Member.Value
-                } elseif ($left -is [System.Management.Automation.Language.VariableExpressionAst] -and
+                }
+                elseif ($left -is [System.Management.Automation.Language.VariableExpressionAst] -and
                     $left.VariablePath.UserPath -eq $VariableName) {
                     $hashtables = $assignment.Right.FindAll({ param($h) $h -is [System.Management.Automation.Language.HashtableAst] }, $true)
                     foreach ($hashtable in $hashtables) {
@@ -109,7 +111,8 @@ Describe 'Static contract: calls to GroupPolicy and ActiveDirectory cmdlets' {
                     if ($element.ParameterName -notin $allowed) {
                         $script:Violations.Add("$name -$($element.ParameterName) (line $($element.Extent.StartLineNumber))")
                     }
-                } elseif ($element -is [System.Management.Automation.Language.VariableExpressionAst] -and $element.Splatted) {
+                }
+                elseif ($element -is [System.Management.Automation.Language.VariableExpressionAst] -and $element.Splatted) {
                     foreach ($key in (Get-SplatKey -FunctionAst $function -VariableName $element.VariablePath.UserPath)) {
                         if ($key -notin $allowed) {
                             $script:Violations.Add("$name @$($element.VariablePath.UserPath) contains key '$key' (line $($element.Extent.StartLineNumber))")
@@ -156,8 +159,8 @@ Describe 'Publish script' {
         $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:PublishScript, [ref]$tokens, [ref]$errors)
         $parameterNames = @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath.ToLowerInvariant() })
         $assigned = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true) |
-                ForEach-Object { $_.Left } | Where-Object { $_ -is [System.Management.Automation.Language.VariableExpressionAst] } |
-                ForEach-Object { $_.VariablePath.UserPath.ToLowerInvariant() })
+            ForEach-Object { $_.Left } | Where-Object { $_ -is [System.Management.Automation.Language.VariableExpressionAst] } |
+            ForEach-Object { $_.VariablePath.UserPath.ToLowerInvariant() })
         @($assigned | Where-Object { $_ -in $parameterNames }) | Should -BeNullOrEmpty
     }
 
@@ -167,7 +170,8 @@ Describe 'Publish script' {
         $env:GALLERY_API_KEY_TEST = 'secret'
         try {
             & $script:PublishScript -StagingPath (Join-Path $TestDrive 'stage') -Tag "v$script:ManifestVersion" -Publish -ApiKeyVariable GALLERY_API_KEY_TEST 6>$null
-        } finally {
+        }
+        finally {
             Remove-Item Env:\GALLERY_API_KEY_TEST
         }
         Should -Invoke Publish-Module -Times 1 -Exactly -ParameterFilter { $Repository -eq 'PSGallery' -and $Path -like '*GPODocumentation' }
@@ -181,7 +185,8 @@ Describe 'Publish script' {
         $env:GALLERY_API_KEY_TEST = 'secret'
         try {
             & $script:PublishScript -StagingPath (Join-Path $TestDrive 'stage2') -Publish -ApiKeyVariable GALLERY_API_KEY_TEST 6>$null
-        } finally {
+        }
+        finally {
             Remove-Item Env:\GALLERY_API_KEY_TEST
         }
         Should -Invoke Publish-Module -Times 0 -Exactly
@@ -318,7 +323,8 @@ Describe 'Parameter validation (foolproof input handling)' {
         Push-Location (Join-Path $TestDrive 'rel')
         try {
             $result = @(Compare-GPODocumentation -ReferencePath .\runA -DifferencePath .\runB -OutputPath .\out)
-        } finally {
+        }
+        finally {
             Pop-Location
         }
         $result.Count | Should -Be 0
@@ -362,15 +368,15 @@ Describe 'End to end with contract-enforcing mocks' {
         Mock -ModuleName GPODocumentation Get-ADObject { }
         Mock -ModuleName GPODocumentation Get-ADObject {
             [pscustomobject]@{
-                Name = '{AAAAAAAA-0000-0000-0000-000000000001}'
+                Name                     = '{AAAAAAAA-0000-0000-0000-000000000001}'
                 gPCMachineExtensionNames = '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F72-3407-48AE-BA88-E8213C6761F1}][{11111111-2222-3333-4444-555555555555}{22222222-2222-3333-4444-555555555555}]'
-                gPCUserExtensionNames = $null
+                gPCUserExtensionNames    = $null
             }
         } -ParameterFilter { $LDAPFilter -like '*groupPolicyContainer*' }
         Mock -ModuleName GPODocumentation Get-ADReplicationAttributeMetadata {
             [pscustomobject]@{
-                AttributeName = @($Properties)[0]
-                LastOriginatingChangeTime = [datetime]'2026-12-07 10:12:30'
+                AttributeName                                = @($Properties)[0]
+                LastOriginatingChangeTime                    = [datetime]'2026-12-07 10:12:30'
                 LastOriginatingChangeDirectoryServerIdentity = 'CN=NTDS Settings,CN=DC2,CN=Servers,CN=Site1,CN=Sites,CN=Configuration,DC=f,DC=local'
             }
         }
@@ -449,7 +455,7 @@ Describe 'End to end with contract-enforcing mocks' {
         $script:Console = @(New-GPODocumentation -OutputPath $script:Out -Domain 'f.local' -WarningVariable script:Warnings 6>&1)
         $script:Run1 = $script:Console | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] } | Select-Object -Last 1
         $script:ConsoleText = (@($script:Console | Where-Object { $_ -is [System.Management.Automation.InformationRecord] }) |
-                ForEach-Object { "$($_.MessageData)" }) -join "`n"
+            ForEach-Object { "$($_.MessageData)" }) -join "`n"
     }
 
     It 'rates the hardening with -Benchmark, links the report in the index and never breaks the documentation' {
@@ -551,9 +557,9 @@ Describe 'End to end with contract-enforcing mocks' {
 
     It 'reads the extension GUIDs of every GPO and ignores the standard registry extensions' {
         $inventory = @(Get-GPOInventory -Domain 'f.local' -Server 'dc1.f.local' 3>$null)
-        $baseline = $inventory | Where-Object DisplayName -eq 'Baseline'
+        $baseline = $inventory | Where-Object DisplayName -EQ 'Baseline'
         @($baseline.ExtensionGuid) | Should -Be @('{11111111-2222-3333-4444-555555555555}', '{22222222-2222-3333-4444-555555555555}')
-        @(($inventory | Where-Object DisplayName -eq 'Unlinked').ExtensionGuid).Count | Should -Be 0
+        @(($inventory | Where-Object DisplayName -EQ 'Unlinked').ExtensionGuid).Count | Should -Be 0
     }
 
     It 'passes the right domain parameter to every external cmdlet' {
@@ -582,20 +588,20 @@ Describe 'End to end with contract-enforcing mocks' {
         $returned = @($script:Run1.Findings)
         $returned.Count | Should -Be $findings.Count
         ($returned | Out-String) | Should -Not -Match '&[a-z]+;'
-        ($returned | Where-Object Code -eq 'EmptyLinked').Finding | Should -Match 'verkn.pft, enth.lt aber keine'
+        ($returned | Where-Object Code -EQ 'EmptyLinked').Finding | Should -Match 'verkn.pft, enth.lt aber keine'
         $listing = $script:Run1 | Format-List | Out-String
         $listing | Should -Match 'FindingCount'
         $listing | Should -Not -Match 'Findings\s*:'
         ($findings | Where-Object { $_.GpoName -eq 'Unlinked' }).Code | Should -Contain 'NonAdminEdit'
         ($findings | Where-Object { $_.GpoName -eq 'Baseline' }).Code | Should -Not -Contain 'NonAdminEdit'
         $inventory = @(Import-Csv -LiteralPath (Join-Path $run 'Inventory.csv') -Delimiter ';')
-        ($inventory | Where-Object DisplayName -eq 'Baseline').Description | Should -Match 'Baseline for clients'
+        ($inventory | Where-Object DisplayName -EQ 'Baseline').Description | Should -Match 'Baseline for clients'
         $settings = @(Import-Csv -LiteralPath (Join-Path $run 'Settings.csv') -Delimiter ';')
         $settings[0].PSObject.Properties.Name | Should -Contain 'Comment'
         ($settings | Where-Object { $_.GpoName -eq 'Baseline' -and $_.Extension -eq 'Registry' }).Comment | Should -Be 'Why this setting exists'
         ($settings | Where-Object { $_.GpoName -eq 'Baseline' -and $_.Extension -eq 'Registry' }).Value | Should -Not -Match 'Why this setting'
         ($settings | Where-Object { $_.GpoName -eq 'Baseline' -and $_.Extension -eq 'registry.pol' }).Setting |
-            Should -Be 'HKLM\Software\Policies\Microsoft\Edge\HomepageLocation'
+        Should -Be 'HKLM\Software\Policies\Microsoft\Edge\HomepageLocation'
         $registry = @(Import-Csv -LiteralPath (Join-Path $run 'RegistryValues.csv') -Delimiter ';')
         $registry.Count | Should -Be 1
         $registry[0].Key | Should -Be 'Software\Policies\Microsoft\Edge'
@@ -633,7 +639,7 @@ Describe 'End to end with contract-enforcing mocks' {
     It 'reports security filtering, links, effective order and the empty linked GPO' {
         $run = $script:Run1.RunPath
         (Import-Csv -LiteralPath (Join-Path $run 'Inventory.csv') -Delimiter ';').SecurityFiltering | Select-Object -Unique |
-            Should -Be 'Authenticated Users'
+        Should -Be 'Authenticated Users'
         @(Import-Csv -LiteralPath (Join-Path $run 'Links.csv') -Delimiter ';').Count | Should -Be 2
         @(Import-Csv -LiteralPath (Join-Path $run 'EffectivePolicy.csv') -Delimiter ';').GpoName | Should -Contain 'Baseline'
         $findings = @(Import-Csv -LiteralPath (Join-Path $run 'Findings.csv') -Delimiter ';')
@@ -655,7 +661,7 @@ Describe 'End to end with contract-enforcing mocks' {
         $w2 | Should -BeNullOrEmpty
         $second.ChangeCount | Should -BeGreaterThan 0
         # The result carries the changes of this run, ready for Send-GPODocumentationNotification.
-        @($second.Changes | Where-Object Type -eq 'SettingsChanged').ChangedOnDc | Should -Be 'DC2'
+        @($second.Changes | Where-Object Type -EQ 'SettingsChanged').ChangedOnDc | Should -Be 'DC2'
         $second.Forest | Should -Be 'f.local'
         $second.DomainController | Should -Be 'dc1.f.local'
         Mock -ModuleName GPODocumentation Invoke-RestMethod { $global:GpoDocFake.WebhookBody = [System.Text.Encoding]::UTF8.GetString($Body); 'ok' }
@@ -678,7 +684,7 @@ Describe 'End to end with contract-enforcing mocks' {
         $diffText | Should -Match 'Changes between two assessments'
         $diff = @($diffAll | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] })
         @(Compare-GPODocumentation -DomainPath (Join-Path $script:Out 'f.local') -Quiet 6>&1 |
-                Where-Object { $_ -is [System.Management.Automation.InformationRecord] }).Count | Should -Be 0
+            Where-Object { $_ -is [System.Management.Automation.InformationRecord] }).Count | Should -Be 0
         ($diff | Where-Object { $_.Area -eq 'GPO' -and $_.Change -eq 'Removed' }).GpoName | Should -Be 'Unlinked'
         $setting = $diff | Where-Object { $_.Area -eq 'Setting' -and $_.Change -eq 'Changed' }
         $setting.OldValue | Should -Match 'Enabled'
@@ -733,11 +739,12 @@ Describe 'End to end with contract-enforcing mocks' {
         $global:GpoDocFake.Dangling = $true
         try {
             $run = New-GPODocumentation -OutputPath $out -Domain 'f.local' -Quiet -SkipSysvolScan
-            $finding = @(Import-Csv -LiteralPath (Join-Path $run.RunPath 'Findings.csv') -Delimiter ';') | Where-Object Code -eq 'DanglingLink'
+            $finding = @(Import-Csv -LiteralPath (Join-Path $run.RunPath 'Findings.csv') -Delimiter ';') | Where-Object Code -EQ 'DanglingLink'
             @($finding).Count | Should -BeGreaterThan 0
             $finding[0].Finding | Should -Match 'dddddddd-0000-0000-0000-000000000004'
             $finding[0].Finding | Should -Match 'nicht lesbare GPO'
-        } finally {
+        }
+        finally {
             $global:GpoDocFake.Dangling = $false
         }
     }

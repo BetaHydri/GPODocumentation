@@ -58,7 +58,7 @@ Befehle oben. Sie sind für Entwickler gedacht; die Tests erreichen sie über `T
 | Laufvergleich | `Import-GPORun`, `Compare-GPORunData`, `New-GPORunComparePage` | Zwei Läufe laden und vergleichen |
 | Benachrichtigungen | `New-GPONotice`, `New-GPONotificationPayload`, `Get-GPONotificationState` | Meldungen und Payloads bauen, Dedup-Gedächtnis |
 | Batch | `Read-GPOBatchConfig`, `Resolve-GPOBatchReference` | JSON-Konfiguration prüfen, Geheimnis-Verweise auflösen |
-| HTML-Ausgabe | `New-GPODocumentPage`, `New-GPOIndexPage`, `New-GPOComparePage` | Seiten rendern |
+| HTML-Ausgabe | `New-GPODocumentPage`, `New-GPOIndexPage`, `New-GPOComparePage`, `Get-GPOText`, `Get-GPOBenchmarkText` | Seiten rendern; die Texte beider Sprachen (`-Language` `de` oder `en`) stehen in zwei Tabellen |
 | Helfer | `ConvertTo-SafeFileName`, `Write-Utf8File`, `Assert-*` | Dateinamen, UTF-8-Ausgabe, Eingabeprüfung |
 
 Die Versionshistorie steht in [CHANGELOG.md](../CHANGELOG.md). Eine Beispielkonfiguration für den Batch-Betrieb steht in
@@ -75,6 +75,12 @@ Die Versionshistorie steht in [CHANGELOG.md](../CHANGELOG.md). Eine Beispielkonf
 - GPOs lassen sich nur mit **Domäne, OUs und Sites** verknüpfen, nicht mit anderen AD-Containern wie `CN=Users`. Das
   Tool nennt diese drei daher *Verknüpfungsziele* (nicht „Container“); nur sie werden gelesen.
 - „Erstellt von“ ist der Owner der GPO.
+- Parametersätze gibt es dort, wo ein Befehl sich ausschließende Betriebsarten hat: `Compare-GPODocumentation` (`Runs` / `Latest`) und
+  `Invoke-GPOSecurityBenchmark` (`Run` / `Live`). `New-GPODocumentation` hat bewusst keine: `-Forest` und `-Benchmark` sind unabhängige Optionen, die sich
+  kombinieren lassen; Parametersätze könnten das nur mit Pflicht-Schaltern ausdrücken, und ein Pflicht-Schalter lässt PowerShell in einem unbeaufsichtigten Lauf
+  *nachfragen*. Die Abhängigkeiten (`-ExcludeDomain` braucht `-Forest`, die Benchmark-Parameter brauchen `-Benchmark`) werden daher zur Laufzeit mit klarer Meldung geprüft.
+- Die HTML-Seiten und die Finding-Texte gibt es auf Deutsch und Englisch (`-Language`, siehe [Ausgabe](output.de.md#sprache-der-erzeugten-seiten)). Die Daten, die die
+  Änderungserkennung liest, sind sprachneutral, siehe [Vergleichen](compare.de.md#änderungen-zwischen-läufen-und-die-sprache).
 - Die effektive Reihenfolge berücksichtigt Enforced und Block Inheritance. Sicherheitsfilterung, WMI-Filter und
   Site-Links fließen nicht in die Berechnung ein.
 - Einstellungswerte werden generisch abgeflacht (`Pfad=Wert`), damit jeder Erweiterungstyp abgedeckt ist. Für die
@@ -96,6 +102,8 @@ Links und das deutsche/englische Gegenstück jedes Dokuments). Alle Testskripte 
 - `Tests/GPODocumentation.EffectivePolicy.Tests.ps1`: Wirksame Richtlinie (Sicherheitsfilterung, WMI-Filter, Token-Gruppen).
 - `Tests/GPODocumentation.Benchmark.Tests.ps1`: Security-Benchmark (Katalog, Auswertung, Score, Bericht, BSI-Sicht, Rekursion).
 - `Tests/GPODocumentation.SystemState.Tests.ps1`: `-ReadSystemState` (Parser für `secedit` und `auditpol` mit deutschen und englischen Beispielen, Konsistenz, Score, CSV und Bericht).
+- `Tests/GPODocumentation.Language.Tests.ps1`: deutsche und englische Texte (gleiche Schlüssel, jeder Schlüssel genutzt), Seiten auf Englisch, Laufvergleich unabhängig von der Sprache.
+- `Tests/GPODocumentation.ParameterSets.Tests.ps1`: Parametersätze von `Invoke-GPOSecurityBenchmark` und `Compare-GPODocumentation`, keine Befehle, die nachfragen.
 - `Tests/GPODocumentation.Contract.Tests.ps1`: schützt davor, `GroupPolicy`-/`ActiveDirectory`-Cmdlets mit nicht
   existierenden Parametern aufzurufen. Eine statische Prüfung parst das Modul und gleicht jeden benannten und
   gesplatteten Parameter mit dem echten Cmdlet ab (oder mit der dokumentierten Parameterliste, wenn RSAT fehlt).

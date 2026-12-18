@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.17.0] - 2026-12-18
+
+### Added
+
+- `-Language de|en` (default `de`) for the whole documentation: `New-GPODocumentation` writes the HTML pages (index, GPO pages, benchmark report), the finding texts, the change log labels and the display names of the setting categories in English. The same parameter exists on `Compare-GPODocumentation`, `Compare-GPO`, `Compare-GPOReportFile` and `Compare-GroupPolicySettings` (HTML report and result labels). Batch configuration: `"language": "en"`. `-BenchmarkLanguage` stays and only overrides the language of the benchmark report. See [docs/output.md](docs/output.md#language-of-the-generated-pages).
+- Tests that the comparison of two runs finds the same changes whichever language each run was written in (`Tests/GPODocumentation.Language.Tests.ps1`), and that German and English texts have the same keys.
+
+### Changed
+
+- `Invoke-GPOSecurityBenchmark` has the parameter sets `Run` (`-RunPath`, offline) and `Live` (default; `-Computer`, `-Domain`, `-Server`, `-Credential`, `-EvaluateWmiFilter`, `-ReadSystemState`). Mixing them now fails with PowerShell's "Parameter set cannot be resolved" instead of the former custom message. `New-GPODocumentation` keeps its run-time checks on purpose: a mandatory switch in a parameter set would make PowerShell prompt in unattended runs.
+
+### Fixed
+
+- Benchmark report in English: the note "the actual state could not be read from the system" was still German.
+
+### Documentation
+
+- Language, comparison across languages, parameter sets and the new tests are described in [docs/output.md](docs/output.md), [docs/compare.md](docs/compare.md), [docs/benchmark.md](docs/benchmark.md), [docs/batch.md](docs/batch.md), [docs/reference.md](docs/reference.md), [docs/console-and-validation.md](docs/console-and-validation.md) and the README, each with its German twin.
 ## [1.16.0] - 2026-12-17
 
 ### Added

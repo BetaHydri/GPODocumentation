@@ -135,6 +135,7 @@ Describe 'Batch configuration' {
 
     It 'rejects <Name>' -ForEach @(
         @{ Name = 'a profile that is not a list of texts'; Json = '{ "outputPath": "x", "targets": [ { "name": "A", "benchmark": true, "benchmarkProfile": [ 1 ] } ] }'; Match = "*'benchmarkProfile'*non-empty list of texts*" }
+        @{ Name = 'an unknown language'; Json = '{ "outputPath": "x", "targets": [ { "name": "A", "language": "fr" } ] }'; Match = "*language*'de' or 'en'*" }
         @{ Name = 'an empty baseline path'; Json = '{ "outputPath": "x", "targets": [ { "name": "A", "benchmark": true, "baselinePath": "" } ] }'; Match = "*'baselinePath'*non-empty text*" }
         @{ Name = 'a baseline folder that does not exist'; Json = '{ "outputPath": "x", "targets": [ { "name": "A", "benchmark": true, "baselinePath": "Z:\\nope\\baseline" } ] }'; Match = "*does not exist*" }
         @{ Name = 'benchmark settings without "benchmark": true'; Json = '{ "outputPath": "x", "targets": [ { "name": "A", "benchmarkProfile": [ "CIS-L1" ] } ] }'; Match = "*but not 'benchmark': true*" }

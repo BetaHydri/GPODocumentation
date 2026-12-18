@@ -271,11 +271,27 @@ It is a technical pre-check and not a certified audit.
 
 ## Report language
 
-The benchmark report `SecurityBenchmark.html` is German by default. `-Language en` (`Invoke-GPOSecurityBenchmark`), `-BenchmarkLanguage en` (`New-GPODocumentation -Benchmark`) or `"benchmarkLanguage": "en"` (batch config) write it completely in English: interface, legend, status names, method section and the BSI requirements (titles, hints, building blocks). The check titles of the catalogs are English anyway. The CSV files keep their column names and values; only the `Title` and `Hint` of `BenchmarkBsi.csv` follow the language.
+The benchmark report `SecurityBenchmark.html` is German by default. `-Language en` writes it completely in English: interface, legend, status names, method section and the BSI requirements (titles, hints, building blocks). The check titles of the catalogs are English anyway. The CSV files keep their column names and values; only the `Title` and `Hint` of `BenchmarkBsi.csv` follow the language.
+
+- `Invoke-GPOSecurityBenchmark -Language en`
+- `New-GPODocumentation -Benchmark -Language en`: one parameter for everything, the benchmark report follows it. `-BenchmarkLanguage` changes only the report if it should differ.
+- batch mode: `"language": "en"` (and optionally `"benchmarkLanguage"`)
 
 ```powershell
 Invoke-GPOSecurityBenchmark -RunPath .\GPODocumentation\corp.local\20261209-080000 -Profile MS-Baseline, BSI -Language en
 ```
+
+## Offline run or live query
+
+`Invoke-GPOSecurityBenchmark` has two parameter sets, so `Get-Help Invoke-GPOSecurityBenchmark` shows both syntaxes:
+
+| Set | Parameters only in this set | Use |
+| --- | --- | --- |
+| `Run` | `-RunPath` | Rate an existing documentation run offline (OUs only) |
+| `Live` (default) | `-Computer`, `-Domain`, `-Server`, `-Credential`, `-EvaluateWmiFilter`, `-ReadSystemState` | Query the domain and rate computers one by one |
+
+The rest (`-TargetOu`, `-Recurse`, `-Role`, `-Profile`, `-BaselinePath`, `-BaselineName`, `-CatalogPath`, `-DeviationFile`, `-OutputPath`, `-CustomerName`, `-Language`,
+`-Quiet`) works in both. Mixing the sets, for example `-RunPath` with `-Computer`, fails with "Parameter set cannot be resolved".
 
 ## Own catalogs
 

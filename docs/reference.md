@@ -56,7 +56,7 @@ and `InModuleScope`. If you really need one, call it with `& (Get-Module GPODocu
 | Run comparison | `Import-GPORun`, `Compare-GPORunData`, `New-GPORunComparePage` | Load and compare two runs |
 | Notifications | `New-GPONotice`, `New-GPONotificationPayload`, `Get-GPONotificationState` | Build notices and payloads, dedup memory |
 | Batch | `Read-GPOBatchConfig`, `Resolve-GPOBatchReference` | Validate the JSON configuration, resolve secret references |
-| HTML output | `New-GPODocumentPage`, `New-GPOIndexPage`, `New-GPOComparePage` | Render the pages |
+| HTML output | `New-GPODocumentPage`, `New-GPOIndexPage`, `New-GPOComparePage`, `Get-GPOText`, `Get-GPOBenchmarkText` | Render the pages; the texts of both languages (`-Language` `de` or `en`) are in two tables |
 | Helpers | `ConvertTo-SafeFileName`, `Write-Utf8File`, `Assert-*` | File names, UTF-8 output, input validation |
 
 The release history is in [CHANGELOG.md](../CHANGELOG.md). A sample configuration for the batch mode is in
@@ -72,6 +72,12 @@ The release history is in [CHANGELOG.md](../CHANGELOG.md). A sample configuratio
 - GPOs can only be linked to the **domain, OUs and sites**, not to other AD containers such as `CN=Users`. The tool
   therefore calls these three *link targets* (not "containers"); only they are read.
 - "Created by" is the GPO owner.
+- Parameter sets are used where a command has mutually exclusive modes: `Compare-GPODocumentation` (`Runs` / `Latest`) and
+  `Invoke-GPOSecurityBenchmark` (`Run` / `Live`). `New-GPODocumentation` deliberately has none: `-Forest` and `-Benchmark` are independent options that
+  can be combined, which sets can only express with mandatory switches, and a mandatory switch makes PowerShell *prompt* in an unattended run. The
+  dependencies (`-ExcludeDomain` needs `-Forest`, the benchmark parameters need `-Benchmark`) are therefore checked at run time with a clear message.
+- The HTML pages and the finding texts exist in German and English (`-Language`, see [Output](output.md#language-of-the-generated-pages)). The data the
+  change detection reads is language neutral, see [Comparing](compare.md#changes-between-runs-and-the-language).
 - Effective precedence considers Enforced and Block Inheritance. Security filtering, WMI filters and site
   links are not part of that calculation.
 - Setting values are flattened generically (`path=value`), so every extension type is covered. Use the native
@@ -93,6 +99,8 @@ the German/English twin of every document). All test scripts are in the [Tests](
 - `Tests/GPODocumentation.EffectivePolicy.Tests.ps1`: effective policy (security filtering, WMI filters, token groups).
 - `Tests/GPODocumentation.Benchmark.Tests.ps1`: security benchmark (catalog, evaluation, score, report, BSI view, recursion).
 - `Tests/GPODocumentation.SystemState.Tests.ps1`: `-ReadSystemState` (parsers for `secedit` and `auditpol` with German and English samples, consistency, score, CSV and report).
+- `Tests/GPODocumentation.Language.Tests.ps1`: German and English texts (same keys, every key used), pages in English, comparison of runs independent of the language.
+- `Tests/GPODocumentation.ParameterSets.Tests.ps1`: parameter sets of `Invoke-GPOSecurityBenchmark` and `Compare-GPODocumentation`, no prompting commands.
 - `Tests/GPODocumentation.Contract.Tests.ps1`: protects against calling `GroupPolicy`/`ActiveDirectory` cmdlets with
   parameters that do not exist. A static check parses the module and verifies every named and splatted parameter
   against the real cmdlet (or the documented parameter list when RSAT is not installed). End-to-end tests run the

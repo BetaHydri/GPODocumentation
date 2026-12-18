@@ -328,7 +328,7 @@ Describe 'System score, files and report' {
 
 Describe 'Invoke-GPOSecurityBenchmark -ReadSystemState' {
     It 'cannot be combined with an offline run folder' {
-        { Invoke-GPOSecurityBenchmark -RunPath $TestDrive -ReadSystemState } | Should -Throw '*evaluated offline*'
+        { Invoke-GPOSecurityBenchmark -RunPath $TestDrive -ReadSystemState } | Should -Throw '*Parameter set cannot be resolved*'
     }
 
     It 'needs computers: an OU as a whole has no system to read' {

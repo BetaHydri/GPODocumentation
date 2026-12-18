@@ -55,6 +55,22 @@ Auswirkungen, Test und Freigabe, Change Log sowie Rollback.
 
 ![GPO-Seite der Default Domain Controllers Policy](images/gpo-page.png)
 
+## Sprache der erzeugten Seiten
+
+`New-GPODocumentation -Language en` schreibt alles auf Englisch, Standard ist `de` (Deutsch). `-Language` gilt für:
+
+- die HTML-Seiten: `index.html`, eine Seite je GPO und den Benchmark-Bericht `SecurityBenchmark.html`,
+- die Texte der Findings (`Findings.csv`, Tabelle **Hinweise** im Index, Benachrichtigungen),
+- die Bezeichnungen im Change Log und die Anzeigenamen der Einstellungskategorien („Security settings“ statt „Sicherheitseinstellungen“).
+
+Im Batch-Betrieb `"language": "en"` setzen ([Batch-Betrieb](batch.de.md)). `-BenchmarkLanguage` ändert nur die Sprache des Benchmark-Berichts, zum Beispiel
+um den Bericht in einer englischen Dokumentation deutsch zu lassen.
+
+Nicht übersetzt, damit die Daten zwischen Läufen vergleichbar bleiben: die Spaltennamen und Codes in den CSV-Dateien und in `Summary.json`, die in `Settings.csv`
+gespeicherten Kategorienamen, die Spaltennamen von `GPOMetadata.csv` (die Datei, die Sie pflegen) und die Konsolentexte (immer englisch).
+Was sich zwischen zwei Läufen geändert hat, wird unabhängig von der Sprache jedes Laufs gefunden, siehe [Vergleichen](compare.de.md#änderungen-zwischen-läufen-und-die-sprache).
+Trotzdem je Domäne bei einer Sprache bleiben, weil die Texte der Findings in der Sprache des Laufs gespeichert werden.
+
 ## Eingabedatei des Benchmarks: das Abweichungsregister
 
 Das Modul schreibt die oben genannten Benchmark-Dateien, liest aber auch eine Datei, die Sie selbst pflegen: das **Abweichungsregister**, eine CSV

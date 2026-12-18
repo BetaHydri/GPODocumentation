@@ -79,6 +79,20 @@ was called `Containers.csv` and is still read) can be compared as
 well. In that case settings are matched via the GPO name, and changes of link targets are limited to Block Inheritance
 of OUs that have links.
 
+### Changes between runs and the language
+
+The comparison reads data that does not depend on the language: `Inventory.csv`, `Links.csv`, `LinkTargets.csv`, `Settings.csv` (setting
+names, values and the stored category names), the snapshots in `State\` and the type codes of `ChangeLog.csv`. A run written with `-Language en`
+therefore compares cleanly with an earlier run in German: nothing is reported as changed just because the language differs (tests check this).
+
+Only display texts follow the language: the labels of the result (`Link order` / `Link-Order`, the summary "n settings" / "n Einstellungen" of an added
+or removed GPO) and the HTML report. All four comparison commands accept `-Language de|en` for their report; the default is `de`:
+
+```powershell
+Compare-GPODocumentation -DomainPath D:\Docs\customer.local -OutputPath D:\Reports -Language en
+Compare-GPO -ReferenceName 'A' -DifferenceName 'B' -OutputPath D:\Reports -Language en
+```
+
 ## Compare GPOs from files (offline, baselines)
 
 `Compare-GPOReportFile` compares two GPOs without a domain, a domain controller or the GroupPolicy module. Each path is

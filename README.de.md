@@ -15,7 +15,10 @@ Admin-Forest einen anderen Forest bzw. eine andere Domäne dokumentieren.
 - **Dokumentation** einer Domäne: Index mit Suche, eine Seite je GPO (mit Einstellungssuche), native Reports, Backup, CSV-Dateien, Change Log
   ([Ausgabe](docs/output.de.md))
 - **Vergleichen** von zwei Assessments, zwei GPOs, GPOs aus Dateien und Baselines sowie den GPOs, die auf zwei Server wirken
-  (Remote-Abfrage vom Admin-Host) ([Vergleichen](docs/compare.de.md))
+  (Remote-Abfrage vom Admin-Host); was sich zwischen Läufen geändert hat, wird unabhängig von der Sprache des jeweiligen Laufs gefunden
+  ([Vergleichen](docs/compare.de.md))
+- **Deutsch oder Englisch**: `-Language en` schreibt die HTML-Seiten, den Benchmark-Bericht und die Finding-Texte auf Englisch (Standard `de`)
+  ([Ausgabe](docs/output.de.md#sprache-der-erzeugten-seiten))
 - **Sicherheits- und Hygiene-Prüfungen** (`cpassword`, Delegation, hängende Links) und Einstellungskonflikte
   ([Prüfungen](docs/findings.de.md))
 - **Registry-Werte** (Schlüssel, Wertname, Typ, Daten) Administrativer Vorlagen ([Einstellungen](docs/settings.de.md))
@@ -36,7 +39,7 @@ Admin-Forest einen anderen Forest bzw. eine andere Domäne dokumentieren.
 
 ## Screenshots
 
-Berichte aus einer Testumgebung:
+Berichte aus einer Testumgebung (deutsch, der Standard; mit `-Language en` entstehen sie auf Englisch):
 
 | Dokumentationsindex (`index.html`) | Security-Benchmark (`SecurityBenchmark.html`) |
 | --- | --- |
@@ -50,6 +53,10 @@ Weiteres: [eine Seite je GPO](docs/output.de.md#ausgabe-von-new-gpodocumentation
 
 | Neu | Beispiel | Dokumentation |
 | --- | --- | --- |
+| **Die ganze Dokumentation auf Englisch**: Index, GPO-Seiten, Benchmark-Bericht und Finding-Texte; der Vergleich von Läufen ist von der Sprache nicht betroffen | `New-GPODocumentation -Language en` (Batch: `"language": "en"`) | [Ausgabe](docs/output.de.md#sprache-der-erzeugten-seiten) |
+| Englische Berichte für die Vergleichsbefehle | `Compare-GPODocumentation -DomainPath D:\Docs\customer.local -Language en` | [Vergleichen](docs/compare.de.md#änderungen-zwischen-läufen-und-die-sprache) |
+| Benchmark-Bericht: Filterknöpfe **Profil** und **System**; die Status-Zahlen folgen der Auswahl, statt alle Profile zu addieren | `SecurityBenchmark.html` öffnen | [Ausgabe](docs/benchmark.de.md#ausgabe) |
+| `Invoke-GPOSecurityBenchmark` hat die Parametersätze `Run` (offline, `-RunPath`) und `Live` | `Get-Help Invoke-GPOSecurityBenchmark` | [Offline-Lauf oder Live-Abfrage](docs/benchmark.de.md#offline-lauf-oder-live-abfrage) |
 | Der Benchmark liest den **tatsächlichen Zustand jedes Systems** (`secedit`, `auditpol`, Registry, Dienste) und vergleicht ihn mit dem GPO-Ergebnis (`Confirmed`, `Drift`, `SystemBetter`, `Gap`); braucht lokalen Admin und WinRM je System | `Invoke-GPOSecurityBenchmark -Computer DC01, SRV01 -ReadSystemState` | [Systemzustand lesen](docs/benchmark.de.md#systemzustand-lesen) |
 | Dasselbe für einen Server einer anderen Domäne mit einem Admin-Konto | `Invoke-GPOSecurityBenchmark -Domain child.corp.local -Server dc1.child.corp.local -Computer SRV07 -ReadSystemState -Credential (Get-Credential)` | [Security-Benchmark](docs/benchmark.de.md) |
 | Benchmark-Bericht: **Filterleiste oben angeheftet** beim Scrollen, Tabellenköpfe darunter, Score-Farben bleiben beim Überfahren, Legende eingeklappt | `SecurityBenchmark.html` öffnen | [Ausgabe](docs/benchmark.de.md#ausgabe) |

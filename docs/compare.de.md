@@ -81,6 +81,20 @@ Läufe der Version 1.0.0 (ohne `GpoId` in `Settings.csv` und ohne `LinkTargets.c
 vergleichen. Dann werden Einstellungen über den GPO-Namen zugeordnet, und Änderungen der Verknüpfungsziele beschränken sich auf
 Block Inheritance von OUs mit Links.
 
+### Änderungen zwischen Läufen und die Sprache
+
+Der Vergleich liest Daten, die nicht von der Sprache abhängen: `Inventory.csv`, `Links.csv`, `LinkTargets.csv`, `Settings.csv` (Einstellungsnamen, Werte und die
+gespeicherten Kategorienamen), die Snapshots in `State\` und die Typ-Codes von `ChangeLog.csv`. Ein mit `-Language en` geschriebener Lauf lässt sich daher sauber
+mit einem früheren deutschen Lauf vergleichen: nichts wird nur deshalb als geändert gemeldet, weil die Sprache abweicht (Tests prüfen das).
+
+Nur Anzeigetexte folgen der Sprache: die Bezeichnungen im Ergebnis (`Link order` / `Link-Order`, die Zusammenfassung „n settings“ / „n Einstellungen“ einer neuen
+oder entfernten GPO) und der HTML-Bericht. Alle vier Vergleichsbefehle akzeptieren `-Language de|en` für ihren Bericht; Standard ist `de`:
+
+```powershell
+Compare-GPODocumentation -DomainPath D:\Docs\customer.local -OutputPath D:\Reports -Language en
+Compare-GPO -ReferenceName 'A' -DifferenceName 'B' -OutputPath D:\Reports -Language en
+```
+
 ## GPOs aus Dateien vergleichen (offline, Baselines)
 
 `Compare-GPOReportFile` vergleicht zwei GPOs ohne Domäne, Domänencontroller oder GroupPolicy-Modul. Jeder Pfad ist

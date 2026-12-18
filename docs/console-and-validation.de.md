@@ -14,7 +14,7 @@ liefert weiterhin seine Objekte: `New-GPODocumentation` (Banner mit Forest, Dom�
 Fortschrittsschritte, Zusammenfassung der Hinweise), `Compare-GPODocumentation` (Änderungen je Bereich mit den
 Markern `[ADD ]` / `[DEL ]` / `[CHG ]`), `Compare-GPO` und `Compare-GroupPolicySettings` (Einstellungstabelle). Die
 Ausgabe ist reines ASCII (Rahmen, Tabellen und Marker) und sieht daher in Windows PowerShell 5.1 und PowerShell 7 in
-jeder Konsolenschrift und Codepage gleich aus. Die Texte der Konsole sind englisch, die HTML-Berichte deutsch.
+jeder Konsolenschrift und Codepage gleich aus. Die Texte der Konsole sind englisch. Die HTML-Berichte sind standardmäßig deutsch und mit `-Language en` englisch (siehe [Ausgabe](output.de.md#sprache-der-erzeugten-seiten)).
 
 Das von `New-GPODocumentation` zurückgegebene Objekt zeigt nur die wichtigsten Eigenschaften (Domäne, Pfade, Anzahlen,
 Dauer). Die Findings stehen in `$result.Findings` (`GpoName`, `Code`, `Finding` als Klartext), z. B.

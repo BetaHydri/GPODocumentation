@@ -131,7 +131,8 @@ A complete example is in [Examples/batch-config.sample.json](../Examples/batch-c
 | `benchmark`, `evaluateWmiFilter`, `benchmarkRecurse` | defaults or target | true / false: rate the hardening against security benchmarks ([Security benchmark](benchmark.md)); `"benchmark": false` on a target switches it off even when the defaults enable it; `benchmarkRecurse` rates all Windows servers below each `benchmarkTargetOu` one by one |
 | `benchmarkProfile`, `benchmarkComputer`, `benchmarkTargetOu` | defaults or target | Lists of texts (profiles, computers, OU distinguished names); need `"benchmark": true` |
 | `baselinePath`, `baselineName`, `deviationFile` | defaults or target | Texts (`%ENV%` is expanded): folder with the baseline GPO backups, its profile name, CSV with justified deviations; the paths must exist (also checked by `-ValidateOnly`) |
-| `benchmarkLanguage` | defaults or target | `de` (default) or `en`: language of the benchmark report `SecurityBenchmark.html` ([Report language](benchmark.md#report-language)) |
+| `benchmarkLanguage` | defaults or target | `de` (default) or `en`: language of the benchmark report `SecurityBenchmark.html` only, if it should differ from `language` ([Report language](benchmark.md#report-language)) |
+| `language` | defaults or target | `de` (default) or `en`: language of all generated pages and finding texts, like `-Language` ([Output](output.md#language-of-the-generated-pages)); it does not need `benchmark` |
 | `failOnFinding` | defaults or target | Finding codes that mark the target as failed (`FindingsExceeded`) for `-FailOnError`; the documentation is still written |
 | `notification` | defaults or target | `format`, `uri`, `credential`, `headers`, `options`, `notifyOn`, `criticalFinding`, `repeat`, `maxItem` as for `Send-GPODocumentationNotification`, plus `onFailure` (default true) and `enabled`; `false` switches it off for a target |
 
