@@ -7445,6 +7445,8 @@ function ConvertTo-GPOBenchmarkSetting {
             $match = [regex]::Match($text, '^(REG_[A-Z_]+) = (.*)$', [System.Text.RegularExpressions.RegexOptions]::Singleline)
             if (-not $match.Success -or -not $setting.StartsWith('HKLM\', [System.StringComparison]::OrdinalIgnoreCase)) { return }
             $type = $match.Groups[1].Value
+            # REG_NONE only creates an empty key (for example SystemCertificates\EFS\CRLs); there is no value to test.
+            if ($type -eq 'REG_NONE') { return }
             $value = $match.Groups[2].Value
             if ($type -in 'REG_DWORD', 'REG_QWORD') {
                 $value = ConvertTo-GPOBenchmarkNumber $value

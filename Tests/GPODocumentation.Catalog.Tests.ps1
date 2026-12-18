@@ -435,6 +435,18 @@ Describe 'New-GPOBenchmarkCatalog from the effective policy of a run (customer b
         @($rated.Score)[0].Fail | Should -Be 0
     }
 
+    It 'does not turn an empty policy key (REG_NONE) into a check' {
+        $other = Join-Path $TestDrive 'corp.local\20261213-080000'
+        Copy-Item -LiteralPath $script:Run -Destination $other -Recurse
+        $settings = @(Import-Csv -LiteralPath (Join-Path $other 'Settings.csv') -Delimiter ';' -Encoding UTF8)
+        $settings += [pscustomobject]@{ GpoId = 'aaaaaaaa-0000-0000-0000-000000000001'; GpoName = 'MS Baseline DC'; Scope = 'Computer'; Category = 'Registry-Werte'; Extension = 'x'
+            Setting = 'HKLM\Software\Policies\Microsoft\SystemCertificates\EFS\CRLs'; Value = 'REG_NONE = '; Comment = '' }
+        Write-CsvFile -Path (Join-Path $other 'Settings.csv') -InputObject $settings
+        $result = New-GPOBenchmarkCatalog -RunPath $other -Name 'CUST-NONE' -OutputPath (Join-Path $TestDrive 'none')
+        $result.Rules | Should -Be 6
+        @(Get-GPOBenchmarkCatalog -Path $result.Path | Where-Object Key -like '*efs\crls') | Should -BeNullOrEmpty
+    }
+
     It 'detects when the effective policy changes against the customer baseline' {
         $changed = Join-Path $TestDrive 'corp.local\20261211-080000'
         Copy-Item -LiteralPath $script:Run -Destination $changed -Recurse

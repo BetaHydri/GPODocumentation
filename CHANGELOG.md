@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.19.2] - 2026-12-18
+
+### Fixed
+
+- `New-GPOBenchmarkCatalog -RunPath`: a registry entry of the type `REG_NONE` (an empty policy key such as `SystemCertificates\EFS\CRLs` and `\CTLs` in the Default Domain Policy) no longer becomes a check. There is no value to test, so a live test with `-ReadSystemState` reported it as `Drift` although nothing was wrong.
+
 ## [1.19.1] - 2026-12-18
 
 ### Changed
